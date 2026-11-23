@@ -95,3 +95,5 @@ nav{flex-wrap:wrap}
 .capture-hotspot:hover,.capture-hotspot:focus-visible{background:#153f4650;z-index:1}
 .capture-hotspot.selected{background:#0c61614a;outline-color:#85e3d4}
 .capture-hotspot.canvas-pinned::after{position:absolute;top:0;right:0;margin:0}
+#capture-captions:not([hidden]){display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:0 14px 12px;color:#a0b2c4;font-size:11px}
+#capture-captions button{background:#182634;color:#dce6ee;border:1px solid #344759;border-radius:5px;padding:5px 8px;text-align:left;overflow-wrap:anywhere}

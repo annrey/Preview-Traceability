@@ -130,6 +130,13 @@ struct Node {
     label: String,
     kind: NodeKind,
     #[serde(
+        rename = "contextLabel",
+        default,
+        deserialize_with = "deserialize_context_label",
+        skip_serializing_if = "Option::is_none"
+    )]
+    context_label: Option<String>,
+    #[serde(
         default,
         deserialize_with = "present_option",
         skip_serializing_if = "Option::is_none"
@@ -137,6 +144,25 @@ struct Node {
     status: Option<Option<NodeStatus>>,
     #[serde(default, skip_serializing)]
     source: Option<Value>,
+}
+
+fn single_line_label(value: &Value, max_chars: usize) -> Option<&str> {
+    let label = value.as_str()?;
+    if label
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return None;
+    }
+    let label = label.trim();
+    (!label.is_empty() && label.chars().take(max_chars + 1).count() <= max_chars).then_some(label)
+}
+
+fn deserialize_context_label<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(single_line_label(&value, 120).map(str::to_owned))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -525,6 +551,52 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::{inspect, review, validate, ReviewError};
+
+    #[test]
+    fn review_includes_only_a_valid_context_label_and_keeps_original_object_label() {
+        let finding = serde_json::json!({
+            "schemaVersion":1,"anchor":{"snapshotId":"v","objectId":"obj"},
+            "title":"Check","reproduction":"Open","expected":"A","actual":"B"
+        });
+        for (candidate, expected) in [
+            (
+                serde_json::json!("  Settings / Account  "),
+                Some("Settings / Account"),
+            ),
+            (serde_json::json!(null), None),
+            (serde_json::json!({"secret":"do not expose"}), None),
+            (serde_json::json!("hidden\nline"), None),
+            (serde_json::json!("\u{754c}".repeat(121)), None),
+            (serde_json::json!("  "), None),
+        ] {
+            let data = serde_json::json!({"schemaVersion":1,"versions":[{
+                "id":"v","label":"T","nodes":[{
+                    "id":"obj","label":"Save","kind":"target",
+                    "contextLabel":candidate,"source":"secret source","content":"secret content"
+                }],"edges":[]
+            }]});
+            let bytes = serde_json::to_vec(&data).unwrap();
+            validate(&bytes).unwrap();
+            let bundle = serde_json::from_slice(&bytes).unwrap();
+            let report = serde_json::to_value(
+                review(&bundle, &serde_json::to_vec(&finding).unwrap()).unwrap(),
+            )
+            .unwrap();
+            let object = &report["object"];
+            assert_eq!(object["id"], "obj");
+            assert_eq!(object["label"], "Save");
+            assert_eq!(
+                object
+                    .get("contextLabel")
+                    .and_then(serde_json::Value::as_str),
+                expected
+            );
+            assert_eq!(
+                object.as_object().unwrap().len(),
+                3 + usize::from(expected.is_some())
+            );
+        }
+    }
 
     #[test]
     fn review_validates_anchor_and_reports_only_explicit_direct_record_ids() {

@@ -5,7 +5,7 @@ import { explicitNodeLinks, resolveCanvasIntent, type CanvasTool } from './canva
 import { hotspotPercent, readCapture } from './capture';
 import { createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
-import { edgeColor, edgeGroup, group, isRecord, neighborhood, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
+import { displayContextLabel, edgeColor, edgeGroup, group, isRecord, neighborhood, nodeCaption, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
 type BundleVersion = Version & {capture?:unknown};
 type Bundle = {schemaVersion:number;versions:BundleVersion[]};
 const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -53,7 +53,7 @@ function renderFinding(){
   const labels=['Title','Steps to reproduce','Expected result','Actual result'];
   findingEditor.hidden=false;
   findingEditor.innerHTML=`<details${open?' open':''}><summary>Log a finding</summary>
-    <p class="finding-anchor"><strong>${esc(node.label)}</strong><br><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
+    <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><br><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
     <p>Drafts stay in this page until it closes or reloads. Nothing is uploaded.</p>
     <form>
       ${findingFields.map((key,i)=>`<label>${labels[i]}
@@ -217,21 +217,30 @@ function renderCapture(){
     viewer.innerHTML=shell+'<p class="empty">This capture is invalid. No image or hotspots are shown.</p>'+dock;
     return;
   }
-  const labels=new Map(version.nodes.map(node=>[node.id,node.label]));
+  const nodes=new Map(version.nodes.map(node=>[node.id,node]));
+  const hotspots=capture.hotspots.map(box=>({box,node:nodes.get(box.nodeId)!}));
+  const contextual=hotspots.filter(({node})=>displayContextLabel(node.contextLabel));
   viewer.innerHTML=shell+`<p id="capture-status" class="capture-status" role="status">Stored pixels only. ${capture.hotspots.length?'Select one of the explicitly mapped regions.':'No regions are mapped in this snapshot.'}</p>
     <div id="capture-frame" style="aspect-ratio:${capture.width}/${capture.height}">
       <img id="capture-image" src="${capture.imageSrc}" alt="Stored screenshot of ${esc(version.label)}">
-      ${capture.hotspots.map(box=>{
-        const caption=esc(labels.get(box.nodeId)+' · '+box.nodeId);
+      ${hotspots.map(({box,node})=>{
+        const caption=esc(nodeCaption(node)+' · '+node.id);
         const {left,top,width,height}=hotspotPercent(box,capture);
         return `<button class="capture-hotspot canvas-pin-target" type="button" data-node="${esc(box.nodeId)}"
           aria-label="${caption}" title="${caption}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%"></button>`;
       }).join('')}
-    </div>${dock}`;
+    </div>
+    ${contextual.length?`<div id="capture-captions" role="group" aria-label="Mapped objects">
+      <span>Mapped objects</span>
+      ${contextual.map(({node})=>`<button type="button" data-node="${esc(node.id)}"
+        aria-label="${esc(nodeCaption(node)+' · '+node.id)}">${esc(nodeCaption(node))}</button>`).join('')}
+    </div>`:''}${dock}`;
   const image=viewer.querySelector<HTMLImageElement>('#capture-image')!;
   const showImageError=()=>{
     if(!image.isConnected)return;
     viewer.querySelector<HTMLElement>('#capture-frame')!.hidden=true;
+    const captions=viewer.querySelector<HTMLElement>('#capture-captions');
+    if(captions)captions.hidden=true;
     viewer.querySelector('#capture-status')!.textContent='The stored screenshot could not be decoded. No hotspots are shown.';
   };
   image.onerror=showImageError;
@@ -284,7 +293,7 @@ function inspectLogic(){
   document.querySelector<HTMLButtonElement>('[data-mode="logic"]')!.click();
   document.querySelector<HTMLSelectElement>('#graph-filter')?.focus();
 }
-const nodeButton=(node:Node)=>`<button data-node="${esc(node.id)}" title="${esc(node.kind)}"><i class="dot" style="background:${nodeColor(node)}"></i>${esc(node.label)}<span>${esc(node.kind)}</span></button>`;
+const nodeButton=(node:Node)=>`<button data-node="${esc(node.id)}" title="${esc(node.kind)}"><i class="dot" style="background:${nodeColor(node)}"></i>${esc(nodeCaption(node))}<span>${esc(node.kind)}</span></button>`;
 function renderDetail(){
   const node=version.nodes.find(n=>n.id===selected);
   if(!node){detail.innerHTML='<p>Select a target in the preview.</p>';return;}
@@ -303,9 +312,9 @@ function renderDetail(){
   const {incoming,outgoing}=explicitNodeLinks(version,node.id);
   const byId=new Map(version.nodes.map(item=>[item.id,item]));
   const linkButton=(id:string,type:string)=>`<button type="button" data-node="${esc(id)}">
-    ${esc(byId.get(id)?.label??id)}<span>${esc(type)}</span></button>`;
+    ${esc(nodeCaption(byId.get(id)??{label:id}))}<span>${esc(type)}</span></button>`;
   document.querySelector('#count')!.textContent=String(records.length).padStart(2,'0');
-  detail.innerHTML=`<div class="selected-heading"><span class="eyebrow">${esc(node.kind)} / ${esc(version.label)}</span><h2>${esc(node.label)}</h2><code>${esc(node.id)}</code></div><p class="description">${esc(node.description||'No description provided for this node.')}</p>${!evidenceSelection&&sourceHint?`<p class="source">Source hint: ${esc(sourceHint)}</p>`:''}<div class="status ${missing?'warning':''}">${missing?'◌ Evidence gap detected':'✓ Supporting records available'}<small>${missing?'Missing records are not inferred or fabricated.':'Linked records are not independently verified.'}</small></div>
+  detail.innerHTML=`<div class="selected-heading"><span class="eyebrow">${esc(node.kind)} / ${esc(version.label)}</span><h2>${esc(nodeCaption(node))}</h2><code>${esc(node.id)}</code></div><p class="description">${esc(node.description||'No description provided for this node.')}</p>${!evidenceSelection&&sourceHint?`<p class="source">Source hint: ${esc(sourceHint)}</p>`:''}<div class="status ${missing?'warning':''}">${missing?'◌ Evidence gap detected':'✓ Supporting records available'}<small>${missing?'Missing records are not inferred or fabricated.':'Linked records are not independently verified.'}</small></div>
     <h3>${evidenceSelection?'Selected development record':'Supporting evidence'}</h3>
     ${records.map(n=>`<article class="record ${n.status==='missing'?'missing':''}"><button class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(typeof n.source==='string'&&n.source?n.source:'SOURCE NOT PROVIDED')}</div><p>${esc(n.content||n.description||'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('')||'<div class="empty">No development records are reachable from this node.</div>'}
     <h3>${evidenceSelection?'Affected targets and logic nodes · reverse trace':'Decision path'}</h3><div class="path">${links.map(nodeButton).join('')||'<p class="muted">No linked records in this snapshot.</p>'}</div>
@@ -336,7 +345,7 @@ function renderImpactControl(){
   impactNode=node;
   impactPanel.hidden=false;
   impactPanel.innerHTML=`<button type="button" id="find-dependents">Find dependents</button>
-    <span class="muted">of ${esc(node.label)}</span>
+    <span class="muted">of ${esc(nodeCaption(node))}</span>
     <p id="impact-status" class="muted" role="status"></p>
     <div id="impact-results"></div>`;
   const button=impactPanel.querySelector<HTMLButtonElement>('#find-dependents')!;
@@ -417,7 +426,7 @@ function renderProjectMap(){
       }
       results.innerHTML=Array.from(groups,([kind,items])=>`<section><h3>${esc(kind)}</h3>
         <div class="project-items">${items.map(item=>`<button type="button" data-node="${esc(item.id)}">
-          <strong>${esc(item.label)}</strong><code>${esc(item.id)}</code>
+          <strong>${esc(nodeCaption(item))}</strong><code>${esc(item.id)}</code>
           ${item.source?`<small>${esc(item.source)}</small>`:''}</button>`).join('')}</div></section>`).join('');
       if(selected)choose(selected);
     }catch(error){
@@ -504,7 +513,7 @@ function renderRelationships(){
   const {nodes,edges,limited}=currentGraph();
   const byId=new Map(nodes.map(n=>[n.id,n]));
   document.querySelector('#graph-scope')!.textContent=`${nodes.length} nodes · ${edges.length} edges · up to 2 hops${limited?' · limited view':''}`;
-  document.querySelector('#graph-relationships')!.innerHTML=`<details class="graph-links" open><summary>Relationship list</summary>${edges.map(e=>`<div class="graph-link"><button data-node="${esc(e.from)}">${esc(byId.get(e.from)!.label)}</button><code style="color:${edgeColor(e)}">${esc(e.type)} →</code><button data-node="${esc(e.to)}">${esc(byId.get(e.to)!.label)}</button></div>`).join('')||'<p class="muted">No connections match this filter for the selected node.</p>'}</details>`;
+  document.querySelector('#graph-relationships')!.innerHTML=`<details class="graph-links" open><summary>Relationship list</summary>${edges.map(e=>`<div class="graph-link"><button data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)} →</code><button data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('')||'<p class="muted">No connections match this filter for the selected node.</p>'}</details>`;
   wire();
 }
 function renderLogicMap(){
@@ -526,7 +535,8 @@ function renderLogicMap(){
   const trunc=(s:string,len:number)=>s.length>len?s.slice(0,len-1)+'…':s;
   const cards=nodes.map(n=>{
     const {x,y}=positions.get(n.id)!;
-    return `<g class="map-node" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(n.label)}" transform="translate(${x-87} ${y-22})"><title>${esc(n.label)} · ${esc(n.id)}</title><rect width="174" height="44" rx="6" stroke="${nodeColor(n)}"/><text x="10" y="15" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="10" y="32" class="map-title">${esc(trunc(n.label,25))}</text></g>`;
+    const caption=nodeCaption(n);
+    return `<g class="map-node" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}" transform="translate(${x-87} ${y-22})"><title>${esc(caption)} · ${esc(n.id)}</title><rect width="174" height="44" rx="6" stroke="${nodeColor(n)}"/><text x="10" y="15" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="10" y="32" class="map-title">${esc(trunc(caption,25))}</text></g>`;
   }).join('');
   const mount=document.querySelector('#logic-map')!;
   mount.innerHTML=`<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94aabd"/></marker></defs>${layers.map((label,i)=>`<rect class="map-column" x="${i*255+15}" y="11" width="240" height="${height-23}" rx="8"/><text class="map-layer" text-anchor="middle" x="${i*255+135}" y="36">${label}</text>`).join('')}${connections}${cards}</svg>`;
@@ -591,7 +601,7 @@ async function render3D(gen:number){
         resources.push(g,m);mesh.position.copy(pos);mesh.userData.id=node.id;
         mesh.scale.setScalar(node.id===selected?1.45:1);
         objects.push(mesh);graph.add(mesh);
-        const label=sprite(node.label,nodeColor(node),3.3);
+        const label=sprite(nodeCaption(node),nodeColor(node),3.3);
         label.position.copy(pos);label.position.y+=.74;
       });
     });

@@ -60,7 +60,7 @@ Browse the selected snapshot in **Project Map** or query it with `cargo run --lo
 ## Review new and existing software
 
 - **New feature:** use the built-in auto-assembly prototype, then open Inspect Logic to explain the observed result.
-- **Existing project:** serve a user-selected bundle to review mapped objects and evidence without executing the original app. Try the synthetic [captured-orders bundle](examples/captured-orders.bundle.json) to inspect two same-label controls with explicitly mapped image hotspots.
+- **Existing project:** serve a user-selected bundle to review mapped objects and evidence without executing the original app. Try the synthetic [captured-orders bundle](examples/captured-orders.bundle.json) to inspect two same-label controls with distinct review context and explicitly mapped image hotspots.
 - **CLI:** use `validate <bundle.json>`, `inspect <bundle.json> <version-id> <object-id>`, or `serve [bundle.json]` after `cargo run --locked --`.
 - **Agent workflow:** use the [opt-in review skill](skills/preview-traceability/SKILL.md) and [review guide](docs/review-workflow.md) with a selected bundle. They do not launch an agent or scan session directories.
 

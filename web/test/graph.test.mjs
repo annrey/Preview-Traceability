@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { neighborhood, trace } from '../src/graph.ts';
+import { nodeCaption, neighborhood, trace } from '../src/graph.ts';
 
 const demo = JSON.parse(readFileSync(new URL('../../examples/demo.bundle.json', import.meta.url), 'utf8'));
 const version = demo.versions.find(({id}) => id === 'v2');
@@ -40,4 +40,21 @@ test('affects edges retain their recorded direction but normalize during travers
   assert(trace([edge], edge.from, 'evidence', true).has(edge.to));
   const graph = {nodes:[{id:edge.from},{id:edge.to}],edges:[edge]};
   assert.deepEqual(neighborhood(graph, edge.to, 'all').edges,[edge]);
+});
+
+test('optional context distinguishes equal labels without changing node identities or legacy labels',()=>{
+  const draft={id:'target:draft',label:'Review',contextLabel:' Queue draft '};
+  const ready={id:'target:ready',label:'Review',contextLabel:'Open ready order'};
+  assert.equal(nodeCaption(draft),'Review · Queue draft');
+  assert.equal(nodeCaption(ready),'Review · Open ready order');
+  assert.equal(draft.label,'Review');
+  assert.equal(draft.id,'target:draft');
+  assert.equal(nodeCaption({label:'Review'}),'Review');
+});
+
+test('context must be a bounded single line of Unicode scalar values',()=>{
+  const qualify=contextLabel=>nodeCaption({label:'Review',contextLabel});
+  for(const raw of [null,{},' ','\tQueue','Queue\n','Queue\u2028draft','Queue\u2029draft','\ud800','\u{1F6F6}'.repeat(121)])
+    assert.equal(qualify(raw),'Review');
+  assert.equal(qualify('\u{1F6F6}'.repeat(120)),'Review · '+'\u{1F6F6}'.repeat(120));
 });

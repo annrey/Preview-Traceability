@@ -51,3 +51,9 @@ The contract accepts only raw Base64 PNG, no external URLs, HTML, or SVG. It bou
 | [Mozilla source-map](https://github.com/mozilla/source-map) | Resolve a generated source location to its original location when the user supplies its matching map. | A source map alone identifies the code behind a screenshot pixel. |
 
 These references do not run inside this workbench. No upstream application or code has been added.
+
+### Distinguish identical presentation labels without changing the artifact
+
+A node can declare a separate `contextLabel` for the reviewer. The two **Review** labels remain unchanged in the synthetic screenshot and in the original node labels. The workbench names the upper hotspot **Queue draft** and the lower one **Open ready order**. Search, inspection, and finding entry can use this context; the actual links still use stable node IDs.
+
+Searching for `Review` still returns both targets. Searching for `Queue draft` prioritizes the target with that explicit context. This is a deterministic search over supplied metadata. It does not create a mapping, certify a candidate, or replace the currently selected target.

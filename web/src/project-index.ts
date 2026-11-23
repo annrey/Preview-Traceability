@@ -1,6 +1,6 @@
 import type {Node} from './graph';
 
-type Item = Pick<Node,'id'|'label'|'kind'|'source'>;
+type Item = Pick<Node,'id'|'label'|'kind'|'source'|'contextLabel'>;
 type ProjectIndex = {schemaVersion:1;snapshotId:string;query:string;total:number;items:Item[]};
 
 export async function loadProjectIndex(snapshotId:string, query:string, signal:AbortSignal):Promise<ProjectIndex>{

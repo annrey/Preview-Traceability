@@ -1,7 +1,17 @@
-export type Node = {id:string;label:string;kind:string;description?:string;status?:string;content?:string;source?:string};
+export type Node = {id:string;label:string;kind:string;contextLabel?:string;description?:string;status?:string;content?:string;source?:string};
 export type Edge = {from:string;to:string;type:string};
 export type Version = {id:string;label:string;nodes:Node[];edges:Edge[]};
 export type GraphFilter = 'all'|'logic'|'evidence';
+
+export function displayContextLabel(value:unknown):string|undefined{
+  if(typeof value!=='string'||/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value))return;
+  const trimmed=value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,'');
+  if(trimmed&&[...trimmed].length<=120)return trimmed;
+}
+export function nodeCaption(node:Pick<Node,'label'|'contextLabel'>):string{
+  const context=displayContextLabel(node.contextLabel);
+  return context?`${node.label} · ${context}`:node.label;
+}
 
 const logic = new Set(['dependsOn','readsFrom','calls']);
 const provenance = new Set(['supportedBy','derivedFrom','affects','documentedBy','recordedIn','performedBy']);

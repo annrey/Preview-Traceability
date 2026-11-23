@@ -40,3 +40,13 @@ test('structured errors stay visible, invalid response and wrong snapshot do not
   fetch.mock.mockImplementation(async()=>Response.json({...index,total:0}));
   await assert.rejects(loadProjectIndex(index.snapshotId,index.query,signal()),/does not match this snapshot/);
 });
+
+test('preserves optional context and distinct IDs for same-label results',async t=>{
+  const nodes=[
+    {id:'target:draft',label:'Review',kind:'target',contextLabel:'Queue draft'},
+    {id:'target:ready',label:'Review',kind:'target',contextLabel:'Open ready order'}
+  ];
+  const result={...index,total:2,items:nodes};
+  endpoint(t,async()=>Response.json(result));
+  assert.deepEqual((await loadProjectIndex(result.snapshotId,result.query,signal())).items,nodes);
+});
