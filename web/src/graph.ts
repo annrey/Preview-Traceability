@@ -34,9 +34,10 @@ export function diffVersions(from:Version,to:Version):VersionDiff{
     const a=before.get(id);if(!a)return false;const b=after.get(id)!;
     return a.label!==b.label||a.kind!==b.kind||a.status!==b.status
       ||(a.description??'')!==(b.description??'')
+      ||(a.content??'')!==(b.content??'')||(a.source??'')!==(b.source??'')
       ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
   });
-  const edgeKey=(e:Edge)=>`${e.from}→${e.to}→${e.type}`;
+  const edgeKey=(e:Edge)=>`${e.from}→${e.to}→${e.type}→${e.inferred?1:0}`;
   const beforeEdges=new Map(from.edges.map(e=>[edgeKey(e),e])),afterEdges=new Map(to.edges.map(e=>[edgeKey(e),e]));
   const addedEdges=[...afterEdges.values()].filter(e=>!beforeEdges.has(edgeKey(e))&&after.has(e.from)&&after.has(e.to));
   const removedEdges=[...beforeEdges.values()].filter(e=>!afterEdges.has(edgeKey(e))&&before.has(e.from)&&before.has(e.to));
