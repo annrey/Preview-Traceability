@@ -27,3 +27,27 @@ A minimal sidecar describes the selected snapshot, a stable object ID, the artif
 3. Try a static syntax adapter only when a concrete mapping task needs it. Use parsed facts as structural leads; preserve file/range and extractor identity. Treat OCR, string similarity, and visual matches as optional candidate ranking, never automatic confirmation. Do not add a vector store or run-time hooks for the first import.
 
 References: the [W3C Web Annotation Data Model](https://www.w3.org/TR/annotation-model/) separates selectors from the state of the target; [Tree-sitter queries](https://tree-sitter.github.io/tree-sitter/using-parsers/queries/1-syntax.html) provide syntax matches, not execution evidence; [Graphify](https://github.com/Graphify-Labs/graphify) separates extracted and inferred relationships. These are design references, not bundled dependencies.
+
+## Captured screenshot: first supported locator
+
+```sh
+cargo run --locked -- validate examples/captured-orders.bundle.json
+cargo run --locked -- serve examples/captured-orders.bundle.json
+```
+
+The example is synthetic. In the read-only capture, the two controls are both labeled **Review**. The upper hotspot resolves to `target:review-draft`, then to `reviewDraft`; the lower hotspot resolves to `target:review-ready`, then to `reviewReady`. The corresponding functions are supplied as separate fixture source. The canvas does not execute them.
+
+An optional snapshot `capture` contains `pngBase64`, `width`, `height`, and `hotspots`. Each hotspot contains `nodeId`, `x`, `y`, `width`, and `height`. Coordinates are integer pixels from the upper-left of the native image; the viewer scales each rectangle relative to the frame. A hotspot requires an explicit, unique target ID in the snapshot, not a unique visual label. Use is disabled; Select and Mark are available.
+
+The contract accepts only raw Base64 PNG, no external URLs, HTML, or SVG. It bounds the encoded image to 1 MiB, dimensions to 4096 pixels per side, and hotspots to 1000. It compares the declared size with the PNG header and validates rectangles against that size; decoding the actual image remains the browser's responsibility. The index, inspect, and review reports do not copy the capture bytes.
+
+### What to borrow from open source
+
+| Reference | Reuse the idea | Do not assume |
+| --- | --- | --- |
+| [Label Studio](https://github.com/HumanSignal/label-studio) and its [rectangle format](https://labelstud.io/tags/rectanglelabels) | Preserve native dimensions and scale the boxes separately. | A region label establishes code identity. |
+| [Annotorious](https://github.com/annotorious/annotorious) | Keep image annotations separate from the raster; consider it when freehand region editing is needed. | Existing graph objects need a generic annotation editor in this increment. |
+| [ast-grep](https://github.com/ast-grep/ast-grep) | Search selected source by syntactic shape and provide candidate locations. | A syntax pattern automatically binds a hotspot to an implementation. |
+| [Mozilla source-map](https://github.com/mozilla/source-map) | Resolve a generated source location to its original location when the user supplies its matching map. | A source map alone identifies the code behind a screenshot pixel. |
+
+These references do not run inside this workbench. No upstream application or code has been added.

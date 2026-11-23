@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tower_http::services::ServeDir;
 
+mod capture;
 mod impact;
 mod project_index;
 
@@ -120,6 +121,7 @@ struct Version {
     label: String,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
+    capture: Option<capture::Capture>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -232,6 +234,11 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
                     version.id, node.id
                 ));
             }
+        }
+        if let Some(capture) = &version.capture {
+            capture
+                .validate(&nodes)
+                .map_err(|error| format!("version {} capture: {error}", version.id))?;
         }
         for (index, edge) in version.edges.iter().enumerate() {
             let kind = |id: &str| {

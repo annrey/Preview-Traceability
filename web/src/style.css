@@ -86,3 +86,12 @@ nav{flex-wrap:wrap}
 .canvas-pin-target.canvas-pinned::after{content:"PIN";display:inline-block;width:max-content;margin-left:8px;padding:2px 4px;border-radius:3px;background:#f1cb7f;color:#362b14;font:9px ui-monospace,monospace}
 .local-pin-reference{border-left:2px solid #e7c98f;padding:6px 9px;color:#e7c98f;font-size:11px;line-height:1.5}
 .canvas-tools button:disabled{opacity:.5;cursor:default}
+
+/* Declared screenshot-pixel boxes scale with the raster frame, not the viewport. */
+.capture-status{margin:10px 14px;color:#a0b2c4;font-size:11px;line-height:1.5}
+#capture-frame{position:relative;width:100%;max-width:1000px;margin:0 auto 10px}
+#capture-image{position:absolute;inset:0;width:100%;height:100%;display:block}
+.capture-hotspot{position:absolute;background:transparent;border:1px dashed #85e3d4;border-radius:2px;padding:0}
+.capture-hotspot:hover,.capture-hotspot:focus-visible{background:#153f4650;z-index:1}
+.capture-hotspot.selected{background:#0c61614a;outline-color:#85e3d4}
+.capture-hotspot.canvas-pinned::after{position:absolute;top:0;right:0;margin:0}

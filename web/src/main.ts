@@ -2,12 +2,14 @@ import './style.css';
 import { loadProjectIndex } from './project-index';
 import { loadImpact } from './impact';
 import { explicitNodeLinks, resolveCanvasIntent, type CanvasTool } from './canvas';
+import { hotspotPercent, readCapture } from './capture';
 import { createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
 import { edgeColor, edgeGroup, group, isRecord, neighborhood, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
-type Bundle = {schemaVersion:number;versions:Version[]};
+type BundleVersion = Version & {capture?:unknown};
+type Bundle = {schemaVersion:number;versions:BundleVersion[]};
 const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-let bundle:Bundle, version:Version, selected='', mode='html', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
+let bundle:Bundle, version:BundleVersion, selected='', mode='html', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
 let previewMode:string|null=null;
 let canvasTool:CanvasTool='use';
 const canvasPins=new Map<string,Set<string>>();
@@ -17,7 +19,7 @@ app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></
 const viewer=document.querySelector<HTMLDivElement>('#viewer')!;
 const detail=document.querySelector<HTMLDivElement>('#detail')!;
 const runs=new Map<string,AssemblyRun>();
-const canRunAssembly=()=>isAssemblySnapshot(previewMode,version);
+const canRunAssembly=()=>version.capture==null&&isAssemblySnapshot(previewMode,version);
 const currentRun=()=>canRunAssembly()?runs.get(version.id):undefined;
 let runNumber=0;
 const findingEditor=document.querySelector<HTMLElement>('#finding-editor')!;
@@ -207,6 +209,33 @@ function renderCanvasDock(){
     :canvasTool==='select'?'Inspect a mapped object without running it.':'Pin a mapped object and open its local finding draft.');
   const count=canvasPins.get(version.id)?.size??0;
   viewer.querySelector('#canvas-count')!.textContent=`${count} local ${count===1?'pin':'pins'}`;
+}
+function renderCapture(){
+  const capture=readCapture(version.capture,version.nodes);
+  const shell='<div class="flow-caption">CAPTURED PNG / READ-ONLY</div>';
+  if(!capture){
+    viewer.innerHTML=shell+'<p class="empty">This capture is invalid. No image or hotspots are shown.</p>'+dock;
+    return;
+  }
+  const labels=new Map(version.nodes.map(node=>[node.id,node.label]));
+  viewer.innerHTML=shell+`<p id="capture-status" class="capture-status" role="status">Stored pixels only. ${capture.hotspots.length?'Select one of the explicitly mapped regions.':'No regions are mapped in this snapshot.'}</p>
+    <div id="capture-frame" style="aspect-ratio:${capture.width}/${capture.height}">
+      <img id="capture-image" src="${capture.imageSrc}" alt="Stored screenshot of ${esc(version.label)}">
+      ${capture.hotspots.map(box=>{
+        const caption=esc(labels.get(box.nodeId)+' · '+box.nodeId);
+        const {left,top,width,height}=hotspotPercent(box,capture);
+        return `<button class="capture-hotspot canvas-pin-target" type="button" data-node="${esc(box.nodeId)}"
+          aria-label="${caption}" title="${caption}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%"></button>`;
+      }).join('')}
+    </div>${dock}`;
+  const image=viewer.querySelector<HTMLImageElement>('#capture-image')!;
+  const showImageError=()=>{
+    if(!image.isConnected)return;
+    viewer.querySelector<HTMLElement>('#capture-frame')!.hidden=true;
+    viewer.querySelector('#capture-status')!.textContent='The stored screenshot could not be decoded. No hotspots are shown.';
+  };
+  image.onerror=showImageError;
+  if(image.complete&&image.naturalWidth===0)showImageError();
 }
 function wireCanvasDock(){
   if(!canRunAssembly()&&canvasTool==='use')canvasTool='select';
@@ -406,9 +435,13 @@ async function renderView(){if(!bundle)return;projectRequest?.abort();clearImpac
 const targets=version.nodes.filter(n=>n.kind==='target');document.querySelector('#targets')!.innerHTML=version.nodes.map(nodeButton).join('');
 const initial=version.nodes.some(node=>node.id===selected)?selected:targets[0]?.id||version.nodes[0]?.id||'';
 selected=initial;
+document.querySelector('.top-right .badge')!.textContent=previewMode==='assembly-demo'&&version.capture==null
+  ?'BUILT-IN SYNTHETIC DEMO':'LOCAL READ-ONLY REVIEW';
 renderFinding();
 if(mode==='html'){
-  if(canRunAssembly()){
+  if(version.capture!=null){
+    renderCapture();
+  }else if(canRunAssembly()){
   const hero=nodeFor(0),cta=nodeFor(1),flow=nodeFor(2);
   viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / launch-preview</span><b>RUNNABLE PROTOTYPE</b></div>
     <div class="mock">
@@ -609,7 +642,6 @@ async function init(){
     if(loaded?.schemaVersion!==1||!Array.isArray(loaded.versions)||!loaded.versions.length)throw new Error('Expected schemaVersion 1 with nonempty versions');
     bundle=loaded;
     previewMode=response.headers.get('X-Preview-Mode');
-    document.querySelector('.top-right .badge')!.textContent=previewMode==='assembly-demo'?'BUILT-IN SYNTHETIC DEMO':'LOCAL READ-ONLY REVIEW';
     version=bundle.versions.find(v=>v.id==='v2')??bundle.versions[0];
     const select=document.querySelector<HTMLSelectElement>('#version')!;
     select.innerHTML=bundle.versions.map(v=>`<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
