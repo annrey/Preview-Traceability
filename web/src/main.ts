@@ -5,17 +5,19 @@ import { explicitNodeLinks, resolveCanvasIntent, type CanvasTool } from './canva
 import { hotspotPercent, readCapture } from './capture';
 import { createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
-import { displayContextLabel, edgeColor, edgeGroup, group, isRecord, neighborhood, nodeCaption, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
+import { displayContextLabel, diffVersions, edgeColor, edgeGroup, group, isInferredEdge, isRecord, neighborhood, nodeCaption, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
+import { createSpace, type SpaceHandle, type SpaceOptions } from './space';
 type BundleVersion = Version & {capture?:unknown};
 type Bundle = {schemaVersion:number;versions:BundleVersion[]};
 const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-let bundle:Bundle, version:BundleVersion, selected='', mode='canvas', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
+let bundle:Bundle, version:BundleVersion, selected='', mode='space', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
+let spaceHandle:SpaceHandle|undefined, spaceCompare='', tourIndex=-1, tourSteps:{id:string;title:string;detail:string}[]=[];
 let previewMode:string|null=null;
 let canvasTool:CanvasTool='use';
 const canvasPins=new Map<string,Set<string>>();
 const pinned=(id:string)=>canvasPins.get(version.id)?.has(id)??false;
 const app=document.querySelector<HTMLDivElement>('#app')!;
-app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="canvas" class="active">Canvas</button><button data-mode="html">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="project">Project Map</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><section id="impact-panel" aria-label="Reverse dependencies" hidden></section><div id="detail" aria-live="polite" tabindex="-1">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
+app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="space" class="active">3D Space</button><button data-mode="canvas">Canvas</button><button data-mode="html">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="project">Project Map</button><button data-mode="logic">2D Logic Map</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><section id="impact-panel" aria-label="Reverse dependencies" hidden></section><div id="detail" aria-live="polite" tabindex="-1">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
 const viewer=document.querySelector<HTMLDivElement>('#viewer')!;
 const detail=document.querySelector<HTMLDivElement>('#detail')!;
 document.addEventListener('keydown',event=>{
@@ -174,7 +176,7 @@ function wireAssembly(){
 }
 
 function activateCanvas(id?:string,action?:()=>void){
-  if(mode!=='html'&&mode!=='canvas')return;
+  if(mode!=='html'&&mode!=='canvas'&&mode!=='space')return;
   const intent=resolveCanvasIntent(canvasTool,!!action&&canRunAssembly());
   if(intent==='pan')return;
   if(intent==='run'){action?.();return;}
@@ -377,7 +379,7 @@ function choose(id:string){
   renderImpactControl();
   renderFinding();
   if(changed && (mode==='logic'||mode==='canvas'))renderLogicMap();
-  if(changed && mode==='context'){renderRelationships();updateContext?.();}
+  if(changed && mode==='space'){renderRelationships();updateContext?.();}
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
   if(source && !source.isConnected && focusRegion){
     Array.from(focusRegion.querySelectorAll<HTMLElement|SVGElement>('[data-node]')).find(el=>el.dataset.node===id)?.focus();
@@ -387,7 +389,7 @@ function choose(id:string){
 }
 function wire(){
   document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action])').forEach(el=>{
-    el.onclick=()=>(mode==='html'||mode==='canvas')&&viewer.contains(el)?activateCanvas(el.dataset.node):choose(el.dataset.node!);
+    el.onclick=()=>(mode==='html'||mode==='canvas'||mode==='space')&&viewer.contains(el)?activateCanvas(el.dataset.node):choose(el.dataset.node!);
   });
 }
 function inspectLogic(){
@@ -563,28 +565,22 @@ if(mode==='canvas')renderCanvasBoard(targets);
 if(mode==='project')renderProjectMap();
 if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const schematic=canRunAssembly()?'\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm':'';const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+schematic;const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}
 
-if(mode==='logic'||mode==='context'){
-  viewer.innerHTML=`<div class="flow-caption">${mode==='logic'?'2D / LOGIC MAP':'3D / CLASSIFIED CONTEXT'} <span>${mode==='logic'?'select a node to refocus':'drag to orbit · scroll to zoom'}</span></div>
+if(mode==='logic'){
+  viewer.innerHTML=`<div class="flow-caption">2D / LOGIC MAP <span>select a node to refocus</span></div>
   <div class="graph-tools"><label>Relationships <select id="graph-filter"><option value="all">All</option><option value="logic">Logic</option><option value="evidence">Development Evidence</option></select></label><span id="graph-scope"></span></div>
   ${canRunAssembly()?'<section id="runtime-observations" class="runtime-observations graph-runtime" aria-label="Runtime observations" aria-live="polite"></section>':''}
-  <div id="${mode==='logic'?'logic-map':'scene'}"></div><div id="graph-relationships"></div>`;
+  <div id="logic-map"></div><div id="graph-relationships"></div>`;
   renderAssembly();
   const select=document.querySelector<HTMLSelectElement>('#graph-filter')!;
   select.value=filter;
   select.onchange=()=>{
     filter=select.value as GraphFilter;
-    if(mode==='logic')renderLogicMap();
-    else {renderRelationships();updateContext?.();}
+    renderLogicMap();
     choose(selected);
   };
-  if(mode==='logic')renderLogicMap();
-  else {
-    renderRelationships();
-    wire();
-    if(initial)choose(initial);
-    try{await render3D(gen);}catch{if(gen===generation)document.querySelector('#scene')!.innerHTML='<div class="empty">3D rendering is unavailable in this browser. The relationship list and node buttons remain usable.</div>';}
-  }
+  renderLogicMap();
 }
+if(mode==='space'){await renderSpaceView(gen);}
 if(gen!==generation)return;
 wire();
 if(selected)choose(selected);
@@ -599,7 +595,7 @@ function renderRelationships(){
   document.querySelector('#graph-scope')!.textContent=`${nodes.length} nodes · ${edges.length} edges · up to 2 hops${limited?' · limited view':''}`;
   const focusLabel=document.querySelector('#canvas-logic-focus');
   if(focusLabel)focusLabel.textContent=version.nodes.find(n=>n.id===selected)?.label??'—';
-  document.querySelector('#graph-relationships')!.innerHTML=`<details class="graph-links" open><summary>Relationship list</summary>${edges.map(e=>`<div class="graph-link"><button data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)} →</code><button data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('')||'<p class="muted">No connections match this filter for the selected node.</p>'}</details>`;
+  document.querySelector('#graph-relationships')!.innerHTML=`<details class="graph-links" open><summary>Relationship list</summary>${edges.map(e=>`<div class="graph-link"><button data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${isInferredEdge(e)?' · inferred':''} →</code><button data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('')||'<p class="muted">No connections match this filter for the selected node.</p>'}</details>`;
   wire();
 }
 function renderLogicMap(){
@@ -616,7 +612,7 @@ function renderLogicMap(){
     const self=e.from===e.to;
     const ay=a.y+delta+(self?-8:0),by=b.y+delta+(self?8:0);
     const labelY=self?ay-10:(ay+by)/2-4+delta;
-    return `<g><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity=".66" stroke-width="1.25" ${edgeGroup(e)==='evidence'?'stroke-dasharray="4 3"':''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}</text></g>`;
+    return `<g class="map-edge${isInferredEdge(e)?' inferred':''}"><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}${isInferredEdge(e)?' (inferred)':''}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity="${isInferredEdge(e)?'.4':'.66'}" stroke-width="1.25" ${isInferredEdge(e)?'stroke-dasharray="1.5 2.5"':edgeGroup(e)==='evidence'?'stroke-dasharray="4 3"':''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}${isInferredEdge(e)?' · inferred':''}</text></g>`;
   }).join('');
   const trunc=(s:string,len:number)=>s.length>len?s.slice(0,len-1)+'…':s;
   const cards=nodes.map(n=>{
@@ -634,103 +630,115 @@ function renderLogicMap(){
 
 }
 
-let cleanup3D:(()=>void)|undefined;
-async function render3D(gen:number){
-  const THREE=await import('three');
-  const {OrbitControls}=await import('three/addons/controls/OrbitControls.js');
-  if(gen!==generation)return;
-  const mount=document.querySelector<HTMLDivElement>('#scene')!;
-  const scene=new THREE.Scene();
-  scene.background=new THREE.Color('#101923');
-  const camera=new THREE.PerspectiveCamera(44,1,.1,160);
-  camera.position.set(10,11,16);
-  const renderer=new THREE.WebGLRenderer({antialias:true});
-  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
-  mount.append(renderer.domElement);
-  renderer.domElement.setAttribute('aria-label','Interactive classified relationship graph');
-  const controls=new OrbitControls(camera,renderer.domElement);
-  controls.target.set(0,0,0);
-  controls.update();
-  const graph=new THREE.Group();
-  scene.add(graph);
-  let resources:{dispose:()=>void}[]=[];
-  let objects:InstanceType<typeof THREE.Mesh>[]=[];
-  const clear=()=>{graph.clear();resources.forEach(resource=>resource.dispose());resources=[];objects=[];};
-  const render=()=>{if(gen===generation)renderer.render(scene,camera);};
-  const sprite=(text:string, color:string, scale:number)=>{
-    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=96;
-    const ctx=canvas.getContext('2d')!;
-    ctx.font='32px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='rgba(13,22,32,.94)';
-    const width=Math.min(630,ctx.measureText(text).width+30);ctx.fillRect((640-width)/2,18,width,60);
-    ctx.fillStyle=color;ctx.fillText(text,320,48,610);
-    const texture=new THREE.CanvasTexture(canvas);
-    const mat=new THREE.SpriteMaterial({map:texture,depthTest:false});
-    const item=new THREE.Sprite(mat);item.scale.set(scale,scale*.15,1);
-    resources.push(texture,mat);graph.add(item);return item;
-  };
-  const rebuild=()=>{
-    clear();
-    const {nodes,edges}=currentGraph();
-    const positions=new Map<string,InstanceType<typeof THREE.Vector3>>();
-    layers.forEach((title,layer)=>{
-      const members=nodes.filter(n=>group(n)===layer),x=(layer-1)*4.5;
-      const geo=new THREE.PlaneGeometry(3.9,Math.max(3,members.length*1.4));
-      const mat=new THREE.MeshBasicMaterial({color:['#67ddc8','#9b94ff','#f4bb6d'][layer],transparent:true,opacity:.1,side:THREE.DoubleSide});
-      const plane=new THREE.Mesh(geo,mat);
-      resources.push(geo,mat);plane.rotation.x=-Math.PI/2;plane.position.set(x,-.65,0);graph.add(plane);
-      const layerLabel=sprite(title,'#acc0d1',3.7);
-      layerLabel.position.set(x,-.05,-Math.max(1.9,members.length*.72+.4));
-      members.forEach((node,i)=>{
-        const pos=new THREE.Vector3(x,0,(i-(members.length-1)/2)*1.4);
-        positions.set(node.id,pos);
-        const g=new THREE.BoxGeometry(.74,.45,.74),m=new THREE.MeshBasicMaterial({color:nodeColor(node)});
-        const mesh=new THREE.Mesh(g,m);
-        resources.push(g,m);mesh.position.copy(pos);mesh.userData.id=node.id;
-        mesh.scale.setScalar(node.id===selected?1.45:1);
-        objects.push(mesh);graph.add(mesh);
-        const label=sprite(nodeCaption(node),nodeColor(node),3.3);
-        label.position.copy(pos);label.position.y+=.74;
-      });
-    });
-    edges.forEach((e,i)=>{
-      const a=positions.get(e.from),b=positions.get(e.to);
-      if(!a||!b)return;
-      const color=edgeColor(e),mid=a.clone().lerp(b,.5);
-      const offset=.38+(i%4)*.2;
-      const bend=mid.clone().add(new THREE.Vector3(e.from===e.to?.68:0,offset,e.from===e.to?.53:0));
-      const direction=b.clone().sub(bend);
-      const length=direction.length();
-      if(length>0){
-        const shaft=new THREE.ArrowHelper(direction.normalize(),bend,Math.max(.18,length-.35),color,.27,.16);
-        resources.push(...[shaft.line.material,shaft.cone.material].flat());
-        graph.add(shaft);
-      }
-      const geom=new THREE.BufferGeometry().setFromPoints([a,bend]);
-      const mat=new THREE.LineBasicMaterial({color,transparent:true,opacity:.65});
-      resources.push(geom,mat);graph.add(new THREE.Line(geom,mat));
-      const label=sprite(e.type,color,2.5);
-      label.position.copy(bend);label.position.y+=.19;
-    });
-    render();
-  };
-  const raycaster=new THREE.Raycaster(),pointer=new THREE.Vector2();
-  let downX=0,downY=0;
-  renderer.domElement.onpointerdown=e=>{downX=e.clientX;downY=e.clientY;};
-  renderer.domElement.onpointerup=e=>{
-    if(Math.hypot(e.clientX-downX,e.clientY-downY)>5)return;
-    const rect=renderer.domElement.getBoundingClientRect();
-    pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);
-    raycaster.setFromCamera(pointer,camera);
-    const hit=raycaster.intersectObjects(objects)[0];if(hit)choose(hit.object.userData.id);
-  };
-  const resize=()=>{const w=mount.clientWidth,h=mount.clientHeight;camera.aspect=w/Math.max(1,h);camera.zoom=Math.min(1,Math.max(.4,camera.aspect/.85));camera.updateProjectionMatrix();renderer.setSize(w,h);render();};
-  const ro=new ResizeObserver(resize);
-  ro.observe(mount);controls.addEventListener('change',render);updateContext=rebuild;
-  cleanup3D=()=>{ro.disconnect();controls.dispose();clear();renderer.dispose();};
-  try{resize();rebuild();}catch(error){cleanup3D();cleanup3D=undefined;updateContext=undefined;throw error;}
+function spaceOptions():SpaceOptions{
+  const {nodes,edges}=currentGraph();
+  const other=spaceCompare?bundle.versions.find(v=>v.id===spaceCompare&&v.id!==version.id):undefined;
+  const diff=other?(()=>{
+    const d=diffVersions(other,version);
+    return {added:new Set(d.added),removed:new Set(d.removed),changed:new Set(d.changed),removedEdges:d.removedEdges,ghosts:other.nodes.filter(n=>d.removed.includes(n.id))};
+  })():null;
+  return {nodes,edges,selected,diff,onSelect:id=>activateCanvas(id)};
 }
-document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.onclick=()=>{cleanup3D?.();cleanup3D=undefined;mode=b.dataset.mode!;void renderView();});
-document.querySelector<HTMLSelectElement>('#version')!.onchange=e=>{if(!bundle)return;cleanup3D?.();cleanup3D=undefined;version=bundle.versions.find(v=>v.id===(e.target as HTMLSelectElement).value)!;if(!version.nodes.some(n=>n.id===selected))selected=version.nodes.find(n=>n.kind==='target')?.id||'';void renderView();};
+
+function updateTourButton(){
+  const btn=viewer.querySelector<HTMLButtonElement>('#space-tour');if(!btn)return;
+  const other=spaceCompare?bundle.versions.find(v=>v.id===spaceCompare):undefined;
+  const d=other?diffVersions(other,version):null;
+  const count=d?d.added.length+d.removed.length+d.changed.length:0;
+  btn.hidden=!count;
+  btn.textContent=`Walk through ${count} change${count===1?'':'s'}`;
+}
+function renderTourStep(dir:number){
+  tourIndex=Math.min(tourSteps.length-1,Math.max(0,tourIndex+dir));
+  const step=tourSteps[tourIndex];if(!step)return;
+  const bar=viewer.querySelector<HTMLElement>('#space-tour-bar')!;
+  bar.hidden=false;
+  bar.innerHTML=`<span>${tourIndex+1}/${tourSteps.length} · <b>${esc(step.title)}</b> — ${esc(step.detail)}</span>
+    <button type="button" data-tour="prev" ${tourIndex===0?'disabled':''}>← Prev</button>
+    <button type="button" data-tour="next" ${tourIndex===tourSteps.length-1?'disabled':''}>Next →</button>
+    <button type="button" data-tour="close">End</button>`;
+  bar.querySelectorAll<HTMLButtonElement>('[data-tour]').forEach(b=>b.onclick=()=>{
+    if(b.dataset.tour==='close'){bar.hidden=true;tourIndex=-1;tourSteps=[];return;}
+    renderTourStep(b.dataset.tour==='next'?1:-1);
+  });
+  if(version.nodes.some(n=>n.id===step.id))choose(step.id);
+  spaceHandle?.flyTo(step.id);
+}
+function startTour(){
+  const other=spaceCompare?bundle.versions.find(v=>v.id===spaceCompare):undefined;if(!other)return;
+  const d=diffVersions(other,version);
+  const cap=(id:string)=>nodeCaption(version.nodes.find(n=>n.id===id)??other.nodes.find(n=>n.id===id)??{label:id});
+  tourSteps=[
+    ...d.added.map(id=>({id,title:'Added',detail:`${cap(id)} is new in ${version.label}.`})),
+    ...d.changed.map(id=>({id,title:'Changed',detail:`${cap(id)} differs from ${other.label}.`})),
+    ...d.removed.map(id=>({id,title:'Removed',detail:`${cap(id)} existed in ${other.label} only.`})),
+  ];
+  tourIndex=-1;
+  renderTourStep(1);
+}
+
+async function renderSpaceView(gen:number){
+  tourIndex=-1;tourSteps=[];
+  const others=bundle.versions.filter(v=>v.id!==version.id);
+  if(!others.some(v=>v.id===spaceCompare))spaceCompare='';
+  const targets=version.nodes.filter(n=>n.kind==='target');
+  viewer.innerHTML=`<div class="space-shell">
+    <div id="space-scene"></div>
+    <div class="space-hud">
+      <label>Relationships <select id="graph-filter"><option value="all">All</option><option value="logic">Logic</option><option value="evidence">Development Evidence</option></select></label>
+      <span id="graph-scope"></span>
+      ${others.length?`<label>Compare with <select id="space-compare"><option value="">Off</option>${others.map(v=>`<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('')}</select></label>`:''}
+      <button type="button" id="space-tour" hidden></button>
+    </div>
+    <section class="space-proto" aria-label="Mapped product prototype">
+      <header class="canvas-frame-head"><span>PRODUCT PROTOTYPE</span><b>${esc(version.label)}</b><button type="button" id="space-proto-toggle" aria-label="Collapse prototype">–</button></header>
+      <div class="space-proto-body"></div>
+    </section>
+    <div id="graph-relationships"></div>
+    <div id="space-tour-bar" role="status" hidden></div>
+    ${dock}
+  </div>`;
+  const filterSelect=viewer.querySelector<HTMLSelectElement>('#graph-filter')!;
+  filterSelect.value=filter;
+  filterSelect.onchange=()=>{
+    filter=filterSelect.value as GraphFilter;
+    spaceHandle?.update(spaceOptions());
+    renderRelationships();
+    choose(selected);
+  };
+  const compare=viewer.querySelector<HTMLSelectElement>('#space-compare');
+  if(compare){
+    compare.value=spaceCompare;
+    compare.onchange=()=>{spaceCompare=compare.value;spaceHandle?.update(spaceOptions());updateTourButton();renderRelationships();};
+  }
+  const body=viewer.querySelector<HTMLElement>('.space-proto-body')!;
+  if(version.capture!=null)renderCapture(body,false);
+  else if(canRunAssembly()){body.innerHTML=assemblyMarkup();wireAssembly();}
+  else body.innerHTML=genericMarkup(targets);
+  viewer.querySelector<HTMLButtonElement>('#space-proto-toggle')!.onclick=()=>{
+    const proto=viewer.querySelector<HTMLElement>('.space-proto')!;
+    const collapsed=proto.classList.toggle('collapsed');
+    viewer.querySelector<HTMLButtonElement>('#space-proto-toggle')!.textContent=collapsed?'+':'–';
+  };
+  viewer.querySelector<HTMLButtonElement>('#space-tour')!.onclick=startTour;
+  updateTourButton();
+  renderRelationships();
+  wireCanvasDock();
+  wire();
+  const mount=viewer.querySelector<HTMLElement>('#space-scene')!;
+  try{
+    const handle=await createSpace(mount,spaceOptions());
+    if(gen!==generation){handle.dispose();return;}
+    spaceHandle=handle;
+    updateContext=()=>{spaceHandle?.update(spaceOptions());if(selected)spaceHandle?.flyTo(selected);};
+    updateContext();
+  }catch{
+    if(gen===generation)mount.innerHTML='<div class="empty">3D rendering is unavailable in this browser. The relationship list and prototype overlay remain usable.</div>';
+  }
+}
+
+document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.onclick=()=>{spaceHandle?.dispose();spaceHandle=undefined;mode=b.dataset.mode!;void renderView();});
+document.querySelector<HTMLSelectElement>('#version')!.onchange=e=>{if(!bundle)return;spaceHandle?.dispose();spaceHandle=undefined;version=bundle.versions.find(v=>v.id===(e.target as HTMLSelectElement).value)!;if(!version.nodes.some(n=>n.id===selected))selected=version.nodes.find(n=>n.kind==='target')?.id||'';void renderView();};
 async function init(){
   try{
     const response=await fetch('/api/bundle',{headers:{Accept:'application/json'}});

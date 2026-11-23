@@ -192,6 +192,10 @@ struct Edge {
     to: String,
     #[serde(rename = "type")]
     relation: Relation,
+    /// Marks a relationship asserted by an importer rather than confirmed
+    /// mapping. Serialized only when set so existing bundles stay unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inferred: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

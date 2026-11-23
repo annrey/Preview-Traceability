@@ -1,5 +1,5 @@
 export type Node = {id:string;label:string;kind:string;contextLabel?:string;description?:string;status?:string;content?:string;source?:string};
-export type Edge = {from:string;to:string;type:string};
+export type Edge = {from:string;to:string;type:string;inferred?:boolean};
 export type Version = {id:string;label:string;nodes:Node[];edges:Edge[]};
 export type GraphFilter = 'all'|'logic'|'evidence';
 
@@ -23,6 +23,25 @@ export const nodeColor = (node:Node) => node.status === 'missing' ? '#ea786f' : 
   evidence:'#f4bb6d', session:'#f5d47c', agent:'#ed9bb6', action:'#f49d77',
 } as Record<string,string>)[node.kind] ?? '#9cafbf';
 export const edgeColor = (edge:Edge) => edgeGroup(edge) === 'logic' ? '#76c7ee' : edgeGroup(edge) === 'evidence' ? '#eed093' : '#9cafbf';
+export const isInferredEdge = (edge:Edge) => edge.inferred === true;
+
+export type VersionDiff = {added:string[];removed:string[];changed:string[];addedEdges:Edge[];removedEdges:Edge[]};
+export function diffVersions(from:Version,to:Version):VersionDiff{
+  const before=new Map(from.nodes.map(n=>[n.id,n])),after=new Map(to.nodes.map(n=>[n.id,n]));
+  const added=[...after.keys()].filter(id=>!before.has(id));
+  const removed=[...before.keys()].filter(id=>!after.has(id));
+  const changed=[...after.keys()].filter(id=>{
+    const a=before.get(id);if(!a)return false;const b=after.get(id)!;
+    return a.label!==b.label||a.kind!==b.kind||a.status!==b.status
+      ||(a.description??'')!==(b.description??'')
+      ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
+  });
+  const edgeKey=(e:Edge)=>`${e.from}→${e.to}→${e.type}`;
+  const beforeEdges=new Map(from.edges.map(e=>[edgeKey(e),e])),afterEdges=new Map(to.edges.map(e=>[edgeKey(e),e]));
+  const addedEdges=[...afterEdges.values()].filter(e=>!beforeEdges.has(edgeKey(e))&&after.has(e.from)&&after.has(e.to));
+  const removedEdges=[...beforeEdges.values()].filter(e=>!afterEdges.has(edgeKey(e))&&before.has(e.from)&&before.has(e.to));
+  return {added,removed,changed,addedEdges,removedEdges};
+}
 
 export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', reverse=false, maxDepth=3) {
   const seen = new Set([id]);

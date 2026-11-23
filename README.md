@@ -50,7 +50,7 @@ This workbench does not automatically collect agent sessions, execute imported p
 
 ## Classified logic graph
 
-Use the 2D Logic Map or 3D Context to inspect the same selected object across interface, logic, and development layers. Dependencies and evidence use separate relationship types. The sample includes a component, service, data, and a synthetic action linked to its session and agent. It does not scan a real app or agent history.
+Use the 2D Logic Map or the 3D Space to inspect the same selected object across interface, logic, and development layers. Dependencies and evidence use separate relationship types. The sample includes a component, service, data, and a synthetic action linked to its session and agent. It does not scan a real app or agent history.
 
 See [the graph contract and walkthrough](docs/classified-graph.md).
 

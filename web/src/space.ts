@@ -1,0 +1,301 @@
+import { edgeColor, group, isInferredEdge, nodeCaption, nodeColor, type Edge, type Node } from './graph';
+
+export type SpaceDiff = {
+  added: Set<string>;
+  removed: Set<string>;
+  changed: Set<string>;
+  removedEdges: Edge[];
+  ghosts: Node[];
+} | null;
+
+export type SpaceOptions = {
+  nodes: Node[];
+  edges: Edge[];
+  selected: string;
+  diff: SpaceDiff;
+  onSelect: (id: string) => void;
+};
+
+export type SpaceHandle = {
+  /** Refresh selection, diff and graph data after state changes. */
+  update: (options: SpaceOptions) => void;
+  /** Fly the camera to a node and return its current position, or null. */
+  flyTo: (id: string) => void;
+  positionOf: (id: string) => { x: number; y: number; z: number } | null;
+  dispose: () => void;
+};
+
+type Vec3 = { x: number; y: number; z: number };
+type SimNode = { id: string; node: Node; pos: Vec3; vel: Vec3; fixed?: boolean; ghost: boolean };
+
+const seed = (s: string) => {
+  let h = 2166136261;
+  for (const c of s) { h ^= c.codePointAt(0)!; h = Math.imul(h, 16777619); }
+  return (h >>> 0) / 4294967295;
+};
+
+const LAYER_Y = [2.4, 0, -2.4] as const;
+
+export async function createSpace(mount: HTMLElement, options: SpaceOptions): Promise<SpaceHandle> {
+  const THREE = await import('three');
+  const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#0c131c');
+  scene.fog = new THREE.Fog('#0c131c', 30, 90);
+  const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 220);
+  camera.position.set(0, 7, 20);
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  mount.append(renderer.domElement);
+  renderer.domElement.setAttribute('aria-label', 'Force-directed 3D logic space');
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+
+  let resources: { dispose: () => void }[] = [];
+  let raf = 0, alive = true, alpha = 1;
+  const state: { sim: SimNode[]; edges: { e: Edge; a: SimNode; b: SimNode; removed?: boolean }[] } = { sim: [], edges: [] };
+  const visuals = new Map<string, { mesh: InstanceType<typeof THREE.Mesh>; ring?: InstanceType<typeof THREE.Mesh>; label: InstanceType<typeof THREE.Sprite> }>();
+  const linkObjects: InstanceType<typeof THREE.Object3D>[] = [];
+  let selectedId = '', diff: SpaceDiff = null;
+  let fly: { target: Vec3; goal: Vec3; t: number } | null = null;
+  let onSelect = options.onSelect;
+
+  const sprite = (text: string, color: string, scale: number) => {
+    const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 96;
+    const ctx = canvas.getContext('2d')!;
+    ctx.font = '32px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(10,18,26,.92)';
+    const width = Math.min(630, ctx.measureText(text).width + 30);
+    ctx.fillRect((640 - width) / 2, 18, width, 60);
+    ctx.fillStyle = color; ctx.fillText(text, 320, 48, 610);
+    const texture = new THREE.CanvasTexture(canvas);
+    const mat = new THREE.SpriteMaterial({ map: texture, depthTest: false });
+    const item = new THREE.Sprite(mat); item.scale.set(scale, scale * 0.15, 1);
+    resources.push(texture, mat);
+    return item;
+  };
+
+  function rebuild(opts: SpaceOptions) {
+    scene.clear();
+    scene.background = new THREE.Color('#0c131c');
+    resources.forEach(r => r.dispose()); resources = [];
+    visuals.clear(); linkObjects.length = 0;
+    selectedId = opts.selected; diff = opts.diff; onSelect = opts.onSelect;
+
+    const kept = new Map(state.sim.map(n => [n.id, n]));
+    state.sim = [];
+    for (const node of opts.nodes) {
+      const prev = kept.get(node.id);
+      const pos = prev?.pos ?? (() => {
+        const a = seed(node.id) * Math.PI * 2, b = Math.acos(2 * seed(node.id + ':e') - 1), r = 7 + seed(node.id + ':r') * 5;
+        return { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(node)] * (0.4 + seed(node.id + ':y') * 0.4), z: r * Math.sin(b) * Math.sin(a) };
+      })();
+      state.sim.push({ id: node.id, node, pos: { ...pos }, vel: prev?.vel ?? { x: 0, y: 0, z: 0 }, ghost: false });
+    }
+    for (const ghost of diff?.ghosts ?? []) {
+      const a = seed(ghost.id) * Math.PI * 2, b = Math.acos(2 * seed(ghost.id + ':e') - 1), r = 8 + seed(ghost.id + ':r') * 4;
+      state.sim.push({ id: ghost.id, node: ghost, pos: { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(ghost)] * 0.5, z: r * Math.sin(b) * Math.sin(a) }, vel: { x: 0, y: 0, z: 0 }, ghost: true });
+    }
+    const byId = new Map(state.sim.map(n => [n.id, n]));
+    state.edges = [
+      ...opts.edges.map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)! })).filter(l => l.a && l.b),
+      ...(diff?.removedEdges ?? []).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, removed: true })).filter(l => l.a && l.b),
+    ];
+
+    for (const sn of state.sim) {
+      const n = sn.node;
+      const isGhost = sn.ghost;
+      const geo = new THREE.SphereGeometry(0.42, 24, 16);
+      const mat = isGhost
+        ? new THREE.MeshBasicMaterial({ color: '#e08a7d', wireframe: true, transparent: true, opacity: 0.5 })
+        : new THREE.MeshBasicMaterial({ color: nodeColor(n), transparent: true, opacity: n.status === 'missing' ? 0.9 : 1 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(sn.pos.x, sn.pos.y, sn.pos.z);
+      mesh.userData.id = sn.id;
+      mesh.userData.ghost = sn.ghost;
+      resources.push(geo, mat); scene.add(mesh);
+      const label = sprite(nodeCaption(n), isGhost ? '#c99790' : nodeColor(n), 3.4);
+      label.position.y = 0.85;
+      mesh.add(label);
+      let ring: InstanceType<typeof THREE.Mesh> | undefined;
+      if (diff && (diff.added.has(n.id) || diff.changed.has(n.id))) {
+        const rgeo = new THREE.TorusGeometry(0.62, 0.05, 10, 40);
+        const rmat = new THREE.MeshBasicMaterial({ color: diff.added.has(n.id) ? '#7be3a3' : '#f4bb6d' });
+        ring = new THREE.Mesh(rgeo, rmat);
+        mesh.add(ring); resources.push(rgeo, rmat);
+      }
+      visuals.set(sn.id, { mesh, ring, label });
+    }
+    for (const link of state.edges) {
+      const inferred = isInferredEdge(link.e);
+      const pts = [new THREE.Vector3(link.a.pos.x, link.a.pos.y, link.a.pos.z), new THREE.Vector3(link.b.pos.x, link.b.pos.y, link.b.pos.z)];
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const mat = link.removed
+        ? new THREE.LineDashedMaterial({ color: '#8c7f78', dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.4 })
+        : inferred
+          ? new THREE.LineDashedMaterial({ color: edgeColor(link.e), dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.45 })
+          : new THREE.LineBasicMaterial({ color: edgeColor(link.e), transparent: true, opacity: 0.7 });
+      const line = new THREE.Line(geo, mat);
+      line.computeLineDistances();
+      resources.push(geo, mat); scene.add(line); linkObjects.push(line);
+      if (!link.removed) {
+        const dir = new THREE.Vector3().subVectors(pts[1], pts[0]);
+        const len = dir.length();
+        if (len > 1.5) {
+          const cone = new THREE.ConeGeometry(0.12, 0.32, 8);
+          const cmat = new THREE.MeshBasicMaterial({ color: edgeColor(link.e), transparent: true, opacity: inferred ? 0.5 : 0.8 });
+          const cm = new THREE.Mesh(cone, cmat);
+          cm.position.copy(pts[0]).addScaledVector(dir, 0.82);
+          cm.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+          resources.push(cone, cmat); scene.add(cm); linkObjects.push(cm);
+        }
+      }
+    }
+    alpha = 1;
+  }
+
+  function tick() {
+    // Repulsion (O(n^2) — graphs here stay small), springs, centering, weak layer pull.
+    const k = Math.min(1, alpha);
+    for (let i = 0; i < state.sim.length; i++) {
+      const a = state.sim[i];
+      if (a.fixed) continue;
+      for (let j = i + 1; j < state.sim.length; j++) {
+        const b = state.sim[j];
+        let dx = a.pos.x - b.pos.x, dy = a.pos.y - b.pos.y, dz = a.pos.z - b.pos.z;
+        let d2 = dx * dx + dy * dy + dz * dz || 0.01;
+        const f = Math.min(1.4, 6.5 / d2) * k;
+        const d = Math.sqrt(d2);
+        a.vel.x += dx / d * f; a.vel.y += dy / d * f; a.vel.z += dz / d * f;
+        b.vel.x -= dx / d * f; b.vel.y -= dy / d * f; b.vel.z -= dz / d * f;
+      }
+      const g = group(a.node);
+      a.vel.y += (LAYER_Y[g] - a.pos.y) * 0.015 * k;
+      a.vel.x -= a.pos.x * 0.006 * k; a.vel.z -= a.pos.z * 0.006 * k;
+    }
+    for (const l of state.edges) {
+      const rest = 4.2;
+      const dx = l.b.pos.x - l.a.pos.x, dy = l.b.pos.y - l.a.pos.y, dz = l.b.pos.z - l.a.pos.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01;
+      const f = (d - rest) * 0.02 * k;
+      if (!l.a.fixed) { l.a.vel.x += dx / d * f; l.a.vel.y += dy / d * f; l.a.vel.z += dz / d * f; }
+      if (!l.b.fixed) { l.b.vel.x -= dx / d * f; l.b.vel.y -= dy / d * f; l.b.vel.z -= dz / d * f; }
+    }
+    for (const a of state.sim) {
+      if (a.fixed) continue;
+      a.pos.x += a.vel.x * 0.55; a.pos.y += a.vel.y * 0.55; a.pos.z += a.vel.z * 0.55;
+      a.vel.x *= 0.82; a.vel.y *= 0.82; a.vel.z *= 0.82;
+    }
+    alpha *= 0.994;
+    // Sync visuals
+    for (const sn of state.sim) {
+      const v = visuals.get(sn.id); if (!v) continue;
+      v.mesh.position.set(sn.pos.x, sn.pos.y, sn.pos.z);
+      const want = sn.id === selectedId ? 1.45 : 1;
+      const s = v.mesh.scale.x + (want - v.mesh.scale.x) * 0.2;
+      v.mesh.scale.setScalar(s);
+      if (v.ring) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
+    }
+    let ei = 0;
+    for (const l of state.edges) {
+      const line = linkObjects[ei] as InstanceType<typeof THREE.Line>;
+      if (!l.removed) {
+        const cone = linkObjects[ei + 1] as InstanceType<typeof THREE.Mesh>;
+        if (cone) {
+          const dir = new THREE.Vector3(l.b.pos.x - l.a.pos.x, l.b.pos.y - l.a.pos.y, l.b.pos.z - l.a.pos.z);
+          const len = dir.length();
+          cone.visible = len > 1.5;
+          if (cone.visible) {
+            cone.position.set(l.a.pos.x, l.a.pos.y, l.a.pos.z).addScaledVector(dir, 0.82);
+            cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+          }
+        }
+      }
+      ei += l.removed ? 1 : 2;
+      if (!line) continue;
+      const pos = line.geometry.getAttribute('position') as InstanceType<typeof THREE.BufferAttribute>;
+      pos.setXYZ(0, l.a.pos.x, l.a.pos.y, l.a.pos.z);
+      pos.setXYZ(1, l.b.pos.x, l.b.pos.y, l.b.pos.z);
+      pos.needsUpdate = true;
+      line.computeLineDistances();
+    }
+    // Camera fly
+    if (fly) {
+      fly.t = Math.min(1, fly.t + 0.02);
+      const e = 1 - Math.pow(1 - fly.t, 3);
+      controls.target.lerp(new THREE.Vector3(fly.target.x, fly.target.y, fly.target.z), e * 0.2 + 0.06);
+      camera.position.lerp(new THREE.Vector3(fly.goal.x, fly.goal.y, fly.goal.z), e * 0.2 + 0.06);
+      if (fly.t >= 1) fly = null;
+    }
+    controls.update();
+    renderer.render(scene, camera);
+    if (alive) raf = requestAnimationFrame(tick);
+  }
+
+  // Picking + dragging
+  const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+  let downX = 0, downY = 0, dragged: SimNode | null = null;
+  const toSim = (o: InstanceType<typeof THREE.Object3D>) => state.sim.find(n => n.id === o.userData.id);
+  renderer.domElement.onpointerdown = e => {
+    downX = e.clientX; downY = e.clientY; fly = null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hit = ray.intersectObjects([...visuals.values()].map(v => v.mesh))[0];
+    if (hit) { dragged = toSim(hit.object) ?? null; if (dragged) { dragged.fixed = true; controls.enabled = false; } }
+  };
+  renderer.domElement.onpointermove = e => {
+    if (!dragged) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const t = ray.ray.closestPointToPoint(new THREE.Vector3(dragged.pos.x, dragged.pos.y, dragged.pos.z), new THREE.Vector3());
+    dragged.pos = { x: t.x, y: t.y, z: t.z };
+    dragged.vel = { x: 0, y: 0, z: 0 };
+    alpha = Math.max(alpha, 0.4);
+  };
+  renderer.domElement.onpointerup = e => {
+    if (dragged) { dragged.fixed = false; dragged = null; controls.enabled = true; return; }
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hit = ray.intersectObjects([...visuals.values()].map(v => v.mesh))[0];
+    if (hit && !hit.object.userData.ghost) onSelect(hit.object.userData.id);
+  };
+  renderer.domElement.onpointercancel = () => { if (dragged) { dragged.fixed = false; dragged = null; controls.enabled = true; } };
+
+  const resize = () => {
+    const w = mount.clientWidth, h = mount.clientHeight;
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(mount);
+  try {
+    resize();
+    rebuild(options);
+    tick();
+  } catch (error) {
+    ro.disconnect(); renderer.dispose();
+    throw error;
+  }
+
+  return {
+    update(opts) { rebuild(opts); },
+    flyTo(id) {
+      const sn = state.sim.find(n => n.id === id);
+      if (!sn) return;
+      const dir = camera.position.clone().sub(controls.target).normalize();
+      fly = { target: { x: sn.pos.x, y: sn.pos.y, z: sn.pos.z }, goal: { x: sn.pos.x + dir.x * 7, y: sn.pos.y + dir.y * 7 + 1.5, z: sn.pos.z + dir.z * 7 }, t: 0 };
+    },
+    positionOf(id) { const sn = state.sim.find(n => n.id === id); return sn ? { ...sn.pos } : null; },
+    dispose() {
+      alive = false; cancelAnimationFrame(raf); ro.disconnect(); controls.dispose();
+      resources.forEach(r => r.dispose()); renderer.dispose(); renderer.domElement.remove();
+    },
+  };
+}

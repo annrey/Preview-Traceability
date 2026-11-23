@@ -31,7 +31,7 @@ There is one active tool at a time. Escape cancels the current unsaved marking g
 
 ## Selection, finding, and evidence
 
-- Preview, 2D logic, 3D context, and Project Map share the selected bundle's snapshot ID and node ID. Selecting a mapped item in one view can highlight it in another. A pin's position is display metadata, not object identity.
+- Preview, 2D logic, 3D space, and Project Map share the selected bundle's snapshot ID and node ID. Selecting a mapped item in one view can highlight it in another. A pin's position is display metadata, not object identity.
 - Inspect the selected object's source hint, dependencies, and development evidence separately. **Find dependents** explains structural reach, not what actually changed. Use an error state when an anchor is unresolved, not a generic evidence gap.
 - Preserve the original observation when reopening a finding. A fresh run may reproduce it but must not be shown as the original run unless the original receipt can be checked.
 - The first canvas adapts the built-in assembly prototype. Do not add an arbitrary embedded app runner, collaboration service, or general-purpose design editor in this increment.
