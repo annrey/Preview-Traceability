@@ -5,7 +5,7 @@ import { explicitNodeLinks, resolveCanvasIntent, type CanvasTool } from './canva
 import { hotspotPercent, readCapture } from './capture';
 import { createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
-import { displayContextLabel, diffVersions, edgeColor, edgeGroup, group, isInferredEdge, isRecord, neighborhood, nodeCaption, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
+import { displayContextLabel, diffVersions, edgeColor, edgeGroup, group, isInferredEdge, isRecord, neighborhood, nodeCaption, nodeColor, trace, type Edge, type GraphFilter, type Node, type Version } from './graph';
 import { createSpace, type SpaceHandle, type SpaceOptions } from './space';
 type BundleVersion = Version & {capture?:unknown};
 type Bundle = {schemaVersion:number;versions:BundleVersion[]};
@@ -414,8 +414,8 @@ function renderDetail(){
   const dependencies=version.nodes.filter(n=>n.id!==node.id&&logicPath.has(n.id));
   const {incoming,outgoing}=explicitNodeLinks(version,node.id);
   const byId=new Map(version.nodes.map(item=>[item.id,item]));
-  const linkButton=(id:string,type:string)=>`<button type="button" data-node="${esc(id)}">
-    ${esc(nodeCaption(byId.get(id)??{label:id}))}<span>${esc(type)}</span></button>`;
+  const linkButton=(id:string,edge:Edge)=>`<button type="button" data-node="${esc(id)}">
+    ${esc(nodeCaption(byId.get(id)??{label:id}))}<span>${esc(edge.type)}${isInferredEdge(edge)?' · inferred':''}</span></button>`;
   document.querySelector('#count')!.textContent=String(records.length).padStart(2,'0');
   detail.innerHTML=`<div class="selected-heading"><span class="eyebrow">${esc(node.kind)} / ${esc(version.label)}</span><h2>${esc(nodeCaption(node))}</h2><code>${esc(node.id)}</code></div><p class="description">${esc(node.description||'No description provided for this node.')}</p>${!evidenceSelection&&sourceHint?`<p class="source">Source hint: ${esc(sourceHint)}</p>`:''}<div class="status ${missing?'warning':''}">${missing?'◌ Evidence gap detected':'✓ Supporting records available'}<small>${missing?'Missing records are not inferred or fabricated.':'Linked records are not independently verified.'}</small></div>
     <h3>${evidenceSelection?'Selected development record':'Supporting evidence'}</h3>
@@ -424,8 +424,8 @@ function renderDetail(){
     ${evidenceSelection&&recordContext.length?`<h3>Linked development records</h3><div class="path">${recordContext.map(nodeButton).join('')}</div>`:''}
     ${!evidenceSelection?`<h3>Logical dependencies</h3><div class="path">${dependencies.map(nodeButton).join('')||'<p class="muted">No linked dependencies in this snapshot.</p>'}</div>`:''}
     <details class="direct-links" open><summary>Direct links in this snapshot</summary>
-      <h3>Incoming</h3><div class="path">${incoming.map(edge=>linkButton(edge.from,edge.type)).join('')||'<p class="muted">No explicit incoming links.</p>'}</div>
-      <h3>Outgoing</h3><div class="path">${outgoing.map(edge=>linkButton(edge.to,edge.type)).join('')||'<p class="muted">No explicit outgoing links.</p>'}</div>
+      <h3>Incoming</h3><div class="path">${incoming.map(edge=>linkButton(edge.from,edge)).join('')||'<p class="muted">No explicit incoming links.</p>'}</div>
+      <h3>Outgoing</h3><div class="path">${outgoing.map(edge=>linkButton(edge.to,edge)).join('')||'<p class="muted">No explicit outgoing links.</p>'}</div>
     </details>
     ${pinned(node.id)?'<p class="local-pin-reference"><strong>Local pin.</strong> Kept in this page only. Not a graph link or development evidence.</p>':''}`;
   wire();
@@ -635,7 +635,12 @@ function spaceOptions():SpaceOptions{
   const other=spaceCompare?bundle.versions.find(v=>v.id===spaceCompare&&v.id!==version.id):undefined;
   const diff=other?(()=>{
     const d=diffVersions(other,version);
-    return {added:new Set(d.added),removed:new Set(d.removed),changed:new Set(d.changed),removedEdges:d.removedEdges,ghosts:other.nodes.filter(n=>d.removed.includes(n.id))};
+    const visible=new Set(nodes.map(n=>n.id));
+    const removedEdges=d.removedEdges.filter(e=>filter==='all'||edgeGroup(e)===filter);
+    const addedEdges=d.addedEdges.filter(e=>filter==='all'||edgeGroup(e)===filter);
+    const contextIds=new Set([...removedEdges,...addedEdges].flatMap(e=>[e.from,e.to]));
+    const ghostIds=new Set([...d.removed,...contextIds].filter(id=>!visible.has(id)));
+    return {added:new Set(d.added),removed:new Set(d.removed),changed:new Set(d.changed),addedEdges,removedEdges,ghosts:other.nodes.filter(n=>ghostIds.has(n.id))};
   })():null;
   return {nodes,edges,selected,diff,onSelect:id=>activateCanvas(id)};
 }
@@ -709,7 +714,7 @@ async function renderSpaceView(gen:number){
   const compare=viewer.querySelector<HTMLSelectElement>('#space-compare');
   if(compare){
     compare.value=spaceCompare;
-    compare.onchange=()=>{spaceCompare=compare.value;spaceHandle?.update(spaceOptions());updateTourButton();renderRelationships();};
+    compare.onchange=()=>{spaceCompare=compare.value;tourIndex=-1;tourSteps=[];viewer.querySelector<HTMLElement>('#space-tour-bar')!.hidden=true;spaceHandle?.update(spaceOptions());updateTourButton();renderRelationships();};
   }
   const body=viewer.querySelector<HTMLElement>('.space-proto-body')!;
   if(version.capture!=null)renderCapture(body,false);
