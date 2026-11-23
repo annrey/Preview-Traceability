@@ -1,0 +1,30 @@
+# Codex and OpenCode Integration Proposal
+
+Status: design only. The current viewer accepts its versioned JSON bundle and ships only synthetic evidence. No recorder, live connector, or agent launcher is included.
+
+## First milestone: local, one-shot import
+
+Both adapters should produce the same small set of evidence records from files a user explicitly selects. Keep the vendor format at the import boundary; the preview does not need to know which agent generated a record.
+
+| Source | First input | Later, only if needed |
+| --- | --- | --- |
+| [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode) | A captured `codex exec --json` JSONL stream. Track the documented `thread.started` and relevant `item.*` events, retaining available IDs. Do not assume every event includes a turn ID or the original user prompt. | [Codex App Server](https://learn.chatgpt.com/docs/app-server) for explicit thread/turn/item subscriptions in a future interactive client. |
+| [OpenCode CLI](https://opencode.ai/docs/cli/commands/) | A selected `opencode session export <sessionID> --sanitize` JSON file for an existing session, or JSONL captured from `opencode run --format json` for a new run. Treat them as separate input formats and still preview sanitized exports before use. | A documented SDK or event subscription when live updates prove useful. |
+
+Use curated fixtures with versioned input samples. Unrecognized event types should be counted and skipped; malformed lines should be reported with line numbers. Mark partial or failed runs explicitly. The importer should never start or resume an agent itself.
+
+## Evidence model
+
+Retain the source provider, export/run identifier, available native session/turn/message/action IDs, and a bounded excerpt. Keep an explicit local source location such as the event line number and an artifact reference such as commit SHA and relative path. Do not invent missing IDs or assume a deep link exists. Use an authorized source link only if one is actually supplied and readable.
+
+A record can say **proposal**, **human approval**, **recorded action**, **observed artifact change**, or **verification**. Preserve the evidence links separately from logical dependencies. Use a stable design ID such as `target:cta` to link the same object across revisions. Link an action to a design object only through an explicit sidecar mapping or a reviewer-confirmed association. Paths and timestamps alone are suggestions, not proof.
+
+Example: both adapters might supply an action record for editing a label, but the before/after diff is what shows that the artifact changed. Neither proves a reviewer approved it. All three records can be linked separately.
+
+## Privacy and acceptance
+
+- Read only files the user selects. Do not scan vendor state directories, hidden reasoning, or unrelated projects.
+- Keep raw logs local and uncommitted. Before saving selected evidence, preview and redact excerpts; omit tool arguments and command output by default. Strip secrets and machine-specific paths from any shareable export.
+- Import one synthetic fixture per provider and verify both can attach evidence to the same object without conflating their native identifiers.
+- Import the same file twice without duplicate records. Test an unknown event type, a missing ID, a failed action, and a secret-shaped value that must not appear in the output.
+- A mapped object must show its actual record and support reverse lookup. An unmapped record must remain visible as unlinked, never become a fabricated approval or a verified change.

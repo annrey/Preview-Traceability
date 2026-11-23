@@ -1,39 +1,46 @@
-# Preview-Traceability · 预览与溯源
+# Preview-Traceability
 
 Determine why it is here, when it was modified, and the basis for that change.
 
-一个用来审阅设计原型的工作台。在 H5 或流程图上点一个对象，可以展开它的规则、版本改动与可复查的来源；也可以从证据反查它影响了哪些对象。
+Preview-Traceability is a local workbench for reviewing design decisions. Select an element in an HTML preview or a Mermaid diagram to inspect its rules, revision history, and supporting evidence. Switch to the Three.js view to see how those layers connect, or start from a record to find which elements it affects.
 
-首例是合成的「自动拼装」演示。没有真实会话、外部日志、账号凭据或个人信息。
+The first demo is a synthetic auto-assembly prototype. It contains no real conversations, external logs, account credentials, or personal data.
 
-## 本地运行
+## Run locally
 
-需要 Node.js 22.12+（或新版 Node.js 24）以及当前稳定版 Rust。
+Requires Node.js 22.12+ or a supported newer LTS release, and stable Rust.
 
 ```sh
 npm --prefix web ci
 npm --prefix web run build
-cargo run
+cargo run --locked
 ```
 
-用浏览器打开终端打印的本地地址。Rust 默认只监听回环地址，提供 `GET /api/bundle` 与前端静态文件。也可以单独运行 `npm --prefix web run dev`，查看内置合成案例；不需要接 API 或模型。
+Open the address printed in the terminal. The Rust server listens on loopback and serves the built frontend and `GET /api/bundle`. For the bundled demo without Rust, use `npm --prefix web run dev`.
 
-## 试一遍
+## Try the trace
 
-1. 在 v2 点击「自动拼装」，打开需求和改动证据。
-2. 从改动证据反查引入的两个设计对象。
-3. 切到 v1，继续查看同一个按钮的早期文案。
-4. 试着点没有来源记录的标题，再切到 3D 透视。没有证据的对象不会得到自动补写的理由。
+1. In v2, select **Auto-assemble** to inspect the original request and revision record.
+2. Open **Revision Record** to see which two objects it affects.
+3. Reselect the button and switch to v1 to see its earlier label, **Start Assembly**.
+4. Select **Assembly Workbench** to see an explicit evidence gap. The 3D view does not fill in missing facts.
 
-## 目录
+## Repository layout
 
-- `web/`：TypeScript、Vite、Mermaid 和 Three.js 的可视化工作台。
-- `src/`：Rust/Axum 本地读取、校验与 HTTP 服务。
-- `examples/demo.bundle.json`：v1、v2 的合成数据。
-- [产品规格](docs/product-spec.md)。
+- `web/`: TypeScript, Vite, Mermaid, and Three.js frontend.
+- `src/`: Rust/Axum bundle validation and HTTP server.
+- `examples/demo.bundle.json`: two synthetic design snapshots linked by stable object IDs.
+- [Product specification](docs/product-spec.md)
+- [Agent integration proposal](docs/agent-integration.md)
 
-## 数据约定
+The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs persist across revisions; edge endpoints must exist within the same snapshot. The server validates structure, not the truth of the evidence. Live agent ingestion is not implemented.
 
-`schemaVersion: 1`，每个版本拥有节点与边。对象跨版本复用稳定 ID；引用只指向当前版本已知的节点。边按「对象指向支持它的证据或决策」存储，便于反向检查影响范围。当前样例是人工链接，后端只验证数据结构和引用，不判断证据的真实性。
+## Acknowledgments
 
-公开演示应只使用合成样例。首版不会自动搜集会话、执行任意上传的页面、对外发布本地项目或替审阅人作决定。
+**Direct dependencies.** Thanks to [Vite](https://github.com/vitejs/vite), [Mermaid](https://github.com/mermaid-js/mermaid), [Three.js](https://github.com/mrdoob/three.js), and [Axum](https://github.com/tokio-rs/axum), all MIT-licensed, for the frontend toolchain, diagrams, 3D rendering, and Rust HTTP routing. Cargo and npm lockfiles identify the resolved dependency versions; dependencies retain their own licenses.
+
+**MIT-licensed design and integration references.** [JSON Canvas](https://github.com/obsidianmd/jsoncanvas) informed the proposal to keep diagrams portable and relationships explicit. [xyflow](https://github.com/xyflow/xyflow) is a reference for the proposed 2D review interaction: selectable nodes, directional edges, and focused navigation without a 3D camera. [OpenCode](https://github.com/anomalyco/opencode) provides a documented session-export and event-stream reference for the proposed adapter. These are references, not bundled code or claims of format compatibility.
+
+**Other references.** [Archify](https://github.com/tt-a1i/archify) is a product reference for interactive diagrams and change walkthroughs. Its [current notice](https://github.com/tt-a1i/archify/blob/main/NOTICE) distinguishes its Apache-2.0 distribution from earlier MIT grants and separately licensed components. [Codex](https://github.com/openai/codex) is an Apache-2.0 integration reference. [W3C PROV](https://www.w3.org/TR/prov-primer/) informed the distinction between artifacts, activities, and actors. No code from these references was copied into this project.
+
+This workbench does not automatically collect agent sessions, execute imported pages, or publish local project data.

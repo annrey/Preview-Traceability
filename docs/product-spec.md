@@ -1,19 +1,20 @@
-# 预览与溯源 · v0.1 产品规格
+# Preview-Traceability v0.1: Product Specification
 
-开发者和设计者用它审阅 AI 参与制作的原型：从某个按钮或逻辑节点出发，看到对应规则和可复查的证据；从证据出发，反查影响范围。本库不生成设计，也不采集未经明确导入的会话。
+Designers and developers use this workbench to review AI-assisted prototypes. Start from a button or a flow node to inspect its rules and evidence, or start from evidence to inspect its impact. The workbench does not generate designs or collect sessions in the background.
 
-## 演示路径
+## Review walkthrough
 
-1. 在 v2 原型选「自动拼装」。证据栏应同时出现需求原话和本版改动记录。
-2. 选「版本改动记录」做反查。应发现它影响按钮及流程节点，而不是所有界面。
-3. 切换 v1。稳定对象 ID 保留选择，按钮回到「开始装配」。
-4. 在 v2 选「装配工作台」。显示缺证，不把其他选项的记录自动挂上去。
-5. 切到透视。按表现、规则、证据分层；在普通页面也能读出相同关系。
+1. In v2, select **Auto-assemble**. The evidence panel should show both the original request and the revision record.
+2. Select **Revision Record**. The reverse trace should show the button and the affected flow node, not unrelated UI.
+3. Reselect the button and switch to v1. The stable object ID should preserve the selection, and the earlier label should read **Start Assembly**.
+4. In v2, select **Assembly Workbench**. The viewer should report missing evidence instead of assigning nearby evidence to the title.
+5. Switch to **3D Context**. The view separates targets, decisions, and evidence; the same information remains available in the accessible list.
 
-## 边界
+## Boundaries
 
-- 首版为只读的合成案例。手工配对的证据证明的是“样例记录有这条关联”，不保证外部原话真实。
-- 不读取 AI 内部推理。未来导入只使用用户明确提供的可见消息、实际行动和产物差异。动作发生与修改被采纳、实现或验证分别记录。
-- 不执行上传的任意 HTML。演示 H5 由应用拥有；未来可优先接截图热点。任何可执行预览都需单独隔离审查。
-- 公开演示只发布合成或确认可公开的数据，绝不把本机的默认工作区、日志或私有凭证当静态资源。
-- v0.1 的 JSON 存储不依赖数据库。新增跨项目查询或并发写入需求后再评估 SQLite。
+- The current release is a read-only synthetic demo. A hand-linked record demonstrates a relationship in the sample; it does not independently authenticate an outside source.
+- A proposal, an approval, a recorded action, an observed artifact change, and a verified result are different things. Never promote one to another merely because they are adjacent in a session.
+- Do not ingest hidden reasoning. Future integrations use only user-selected visible messages, action records, and artifact differences.
+- The demo HTML is application-owned. Do not execute arbitrary imported HTML. Use screenshot hotspots for external artifacts until a separately reviewed isolation design is available.
+- Public demos must ship synthetic or explicitly approved data only. A private project bundle belongs outside static build assets.
+- Keep JSON as the interchange format. Consider SQLite only if multiple projects or concurrent writes warrant it.
