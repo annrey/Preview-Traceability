@@ -69,3 +69,10 @@ nav{flex-wrap:wrap}
 .project-items{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:7px}
 .project-items button{display:grid;gap:4px;text-align:left;overflow-wrap:anywhere}
 .project-items small{color:#92aabd}
+
+/* Analysis of incoming links is separate from evidence. */
+#impact-panel{border:1px solid #304354;border-radius:6px;margin-bottom:17px;padding:10px}
+#impact-panel p{font-size:11px;line-height:1.5}
+#impact-status:empty{margin:0}
+#find-dependents{background:#182634;color:#dce6ee;border:1px solid #344759;border-radius:5px;padding:7px;font-size:11px}
+#find-dependents + span{margin-left:5px;font-size:11px;overflow-wrap:anywhere}

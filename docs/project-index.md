@@ -52,3 +52,21 @@ A successful empty result differs from a failed query. HTTP errors return `{"err
 3. Search from the CLI using the same query. Compare the result's node ID and source hint with the browser. Select a different snapshot and repeat; an old result must not navigate the new snapshot.
 
 The first index is in-memory over the selected bundle. It does not scan a repository, retrieve Codex sessions, execute imported apps, or reattach an original run from a matching run ID. A captured run requires its own receipt. The Vite-only preview can still run the synthetic assembly, but project indexing needs the local Rust server.
+
+## Find dependents
+
+From a selected implementation object, choose **Find dependents**, or make the same query in the CLI:
+
+```sh
+cargo run --locked -- impact examples/demo.bundle.json v2 decision:placement
+```
+
+```text
+GET /api/impact?snapshot=v2&object=decision%3Aplacement
+```
+
+Both return `{schemaVersion, snapshotId, objectId, items, total, maxHops}`. Each item includes `id`, `label`, `kind`, and `hops`, the shortest reverse dependency distance. Only incoming `dependsOn`, `calls`, and `readsFrom` edges are followed. Results exclude the starting object, stay within the selected snapshot and three hops, and are sorted by distance and then node ID. At most 50 are returned; `total` counts all matches within the hop limit.
+
+The v2 rule is manually mapped to the placement service. The service is one hop away; the review flow is two hops away; the **Auto-assemble** control is three hops away through the assembly panel. These are potential structural dependents, not observed changes or verified execution. Development actions and provenance edges are not used to compute this list. A known object with no dependents is a successful empty result; a missing snapshot or object is an error.
+
+The error envelope is shared with the index. An invalid request returns `invalid_query`; missing IDs return `missing_snapshot` or `missing_object` (400). An ID not found in the selected bundle or snapshot returns `snapshot_not_found` or `object_not_found` (404). The CLI reports the error with nonzero exit and no result.

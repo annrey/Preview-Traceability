@@ -14,12 +14,14 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tower_http::services::ServeDir;
 
+mod impact;
 mod project_index;
 
 const USAGE: &str = "Usage:
   preview-provenance validate <bundle.json>
   preview-provenance inspect <bundle.json> <version-id> <object-id>
   preview-provenance index <bundle.json> <snapshot-id> [query]
+  preview-provenance impact <bundle.json> <snapshot-id> <object-id>
   preview-provenance review <bundle.json> <finding.json>
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
@@ -451,6 +453,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&result)?);
             return Ok(());
         }
+        (Some("impact"), [_, path, snapshot, object]) => {
+            let snapshot = snapshot.to_str().ok_or("snapshot id must be valid UTF-8")?;
+            let object = object.to_str().ok_or("object id must be valid UTF-8")?;
+            let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(path))?)?;
+            let result = impact::trace(&bundle, Some(snapshot), Some(object))
+                .map_err(|error| error.to_string())?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
         (Some("review"), [_, bundle_path, finding_path]) => {
             let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(bundle_path))?)?;
             let finding_path = Path::new(finding_path);
@@ -471,7 +482,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         (Some("serve"), [_]) | (_, []) => (root.join("examples/demo.bundle.json"), "assembly-demo"),
         (Some("serve"), [_, path]) => (PathBuf::from(path), "read-only"),
-        (Some("validate" | "inspect" | "index" | "review"), _) => return Err(USAGE.into()),
+        (Some("validate" | "inspect" | "index" | "impact" | "review"), _) => {
+            return Err(USAGE.into())
+        }
         (Some(command), _) if command.starts_with('-') => return Err(USAGE.into()),
         (_, [path]) => (PathBuf::from(path), "read-only"),
         _ => return Err(USAGE.into()),
@@ -488,6 +501,7 @@ async fn serve(
     let app = Router::new()
         .route("/api/bundle", get(get_bundle))
         .route("/api/project-index", get(project_index::get_index))
+        .route("/api/impact", get(impact::get_impact))
         .fallback_service(ServeDir::new(root.join("web/dist")))
         .with_state(ServerState {
             bytes: Bytes::from(bytes),

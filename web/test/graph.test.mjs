@@ -12,7 +12,7 @@ const service = 'service:placement';
 
 test('logical dependencies do not pull in development evidence', () => {
   const logical = trace(version.edges, cta, 'logic');
-  assert.deepEqual([...logical], [cta,'component:assembly-panel',service,'data:assembly-layout']);
+  assert.deepEqual([...logical], [cta,'component:assembly-panel',service,'decision:placement','data:assembly-layout']);
   assert(!trace(version.edges, cta, 'evidence').has(action));
 });
 

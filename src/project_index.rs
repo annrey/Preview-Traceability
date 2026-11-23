@@ -146,7 +146,7 @@ pub(super) struct IndexParams {
 }
 
 // serde_urlencoded accepts malformed escapes and replaces invalid UTF-8.
-fn valid_url_encoding(query: &str) -> bool {
+pub(super) fn valid_url_encoding(query: &str) -> bool {
     let mut raw = query.bytes();
     let mut decoded = Vec::with_capacity(query.len());
     let hex = |byte: u8| (byte as char).to_digit(16).map(|n| n as u8);

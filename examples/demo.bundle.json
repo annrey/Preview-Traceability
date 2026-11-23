@@ -130,7 +130,8 @@
           "id": "decision:placement",
           "kind": "decision",
           "label": "Keep Existing Parts; Validate First",
-          "description": "The sample review accepted this rule: new parts must share at least one edge and may not overlap. Existing parts stay in place."
+          "description": "The sample review accepted this rule: new parts must share at least one edge and may not overlap. Existing parts stay in place.",
+          "source": "web/src/assembly.ts :: assemble"
         },
         {
           "id": "evidence:request",
@@ -237,6 +238,11 @@
           "from": "component:assembly-panel",
           "to": "service:placement",
           "type": "calls"
+        },
+        {
+          "from": "service:placement",
+          "to": "decision:placement",
+          "type": "dependsOn"
         },
         {
           "from": "service:placement",
