@@ -56,3 +56,16 @@ nav{flex-wrap:wrap}
 #finding-editor button{border:1px solid #487469;border-radius:4px;background:#1d3c36;color:#bcebdc;padding:7px 10px;font-size:11px}
 #finding-editor .finding-status:empty{margin:0}
 #finding-editor .finding-status{color:#ead39e}
+
+/* Project Map indexes the same objects as the evidence desk. */
+#viewer.project ~ .legend,#viewer.project ~ #targets{display:none}
+.project-map{padding:16px}
+#project-search{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+#project-search label{display:grid;gap:5px;flex:1 1 220px}
+#project-search input,.project-map button{background:#182634;color:#dce6ee;border:1px solid #344759;border-radius:5px;padding:8px;font:inherit}
+#project-search input:focus-visible{outline:2px solid #77ecd7;outline-offset:2px}
+.project-map button:disabled{opacity:.62;cursor:default}
+.project-map p{font-size:12px;line-height:1.5}
+.project-items{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:7px}
+.project-items button{display:grid;gap:4px;text-align:left;overflow-wrap:anywhere}
+.project-items small{color:#92aabd}

@@ -41,7 +41,7 @@ The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs pe
 
 **MIT-licensed design and integration references.** [JSON Canvas](https://github.com/obsidianmd/jsoncanvas) informed the proposal to keep diagrams portable and relationships explicit. [xyflow](https://github.com/xyflow/xyflow) is a reference for the proposed 2D review interaction: selectable nodes, directional edges, and focused navigation without a 3D camera. [OpenCode](https://github.com/anomalyco/opencode) provides a documented session-export and event-stream reference for the proposed adapter. [Understand Anything](https://github.com/Egonex-AI/Understand-Anything) informed the roadmap for layered codebase exploration and change-impact overlays. [Craft Anything](https://github.com/storytold/craft-anything) (MIT or Apache-2.0) informed the proposed separation of working prototypes, captured evidence, and verification checks. These are references, not bundled code or claims of format compatibility.
 
-**Other references.** [Archify](https://github.com/tt-a1i/archify) is a product reference for interactive diagrams and change walkthroughs. Its [current notice](https://github.com/tt-a1i/archify/blob/main/NOTICE) distinguishes its Apache-2.0 distribution from earlier MIT grants and separately licensed components. [Codex](https://github.com/openai/codex) is an Apache-2.0 integration reference. [W3C PROV](https://www.w3.org/TR/prov-primer/) informed the distinction between artifacts, activities, and actors. No code from these references was copied into this project.
+**Other references.** [Graphify](https://github.com/Graphify-Labs/graphify) informed the shared project-query workflow; it is not a dependency or an import format. [Archify](https://github.com/tt-a1i/archify) is a product reference for interactive diagrams and change walkthroughs. Its [current notice](https://github.com/tt-a1i/archify/blob/main/NOTICE) distinguishes its Apache-2.0 distribution from earlier MIT grants and separately licensed components. [Codex](https://github.com/openai/codex) is an Apache-2.0 integration reference. [W3C PROV](https://www.w3.org/TR/prov-primer/) informed the distinction between artifacts, activities, and actors. No code from these references was copied into this project.
 
 This workbench does not automatically collect agent sessions, execute imported pages, or publish local project data.
 
@@ -50,6 +50,10 @@ This workbench does not automatically collect agent sessions, execute imported p
 Use the 2D Logic Map or 3D Context to inspect the same selected object across interface, logic, and development layers. Dependencies and evidence use separate relationship types. The sample includes a component, service, data, and a synthetic action linked to its session and agent. It does not scan a real app or agent history.
 
 See [the graph contract and walkthrough](docs/classified-graph.md).
+
+## Project map
+
+Browse the selected snapshot in **Project Map** or query it with `cargo run --locked -- index <bundle.json> <snapshot-id> [query]`. Both use the same Rust index. A search result opens the same object you can select from the preview or graph. The built-in v2 demo includes manually mapped implementation locations. See the [project index contract](docs/project-index.md).
 
 ## Review new and existing software
 

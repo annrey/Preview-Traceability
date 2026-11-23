@@ -3,6 +3,7 @@ use std::{
     env, fmt, fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use axum::{
@@ -13,9 +14,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tower_http::services::ServeDir;
 
+mod project_index;
+
 const USAGE: &str = "Usage:
   preview-provenance validate <bundle.json>
   preview-provenance inspect <bundle.json> <version-id> <object-id>
+  preview-provenance index <bundle.json> <snapshot-id> [query]
   preview-provenance review <bundle.json> <finding.json>
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
@@ -23,6 +27,7 @@ const USAGE: &str = "Usage:
 
 Without a path, serve examples/demo.bundle.json.
 Inspect shows the selected object and its direct edges as JSON.
+Index lists or searches a selected snapshot without opening source files.
 Review validates a local finding against a bundle and reports explicit links.";
 
 #[derive(Deserialize)]
@@ -126,6 +131,8 @@ struct Node {
         skip_serializing_if = "Option::is_none"
     )]
     status: Option<Option<NodeStatus>>,
+    #[serde(default, skip_serializing)]
+    source: Option<Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -244,13 +251,20 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-async fn get_bundle(State((bytes, mode)): State<(Bytes, &'static str)>) -> impl IntoResponse {
+#[derive(Clone)]
+struct ServerState {
+    bytes: Bytes,
+    bundle: Arc<Bundle>,
+    mode: &'static str,
+}
+
+async fn get_bundle(State(state): State<ServerState>) -> impl IntoResponse {
     (
         [
             (CONTENT_TYPE.as_str(), "application/json; charset=utf-8"),
-            ("x-preview-mode", mode),
+            ("x-preview-mode", state.mode),
         ],
-        bytes,
+        state.bytes,
     )
 }
 
@@ -425,6 +439,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             return Ok(());
         }
+        (Some("index"), [_, path, snapshot] | [_, path, snapshot, _]) => {
+            let snapshot = snapshot.to_str().ok_or("snapshot id must be valid UTF-8")?;
+            let query = args
+                .get(3)
+                .map(|query| query.to_str().ok_or("query must be valid UTF-8"))
+                .transpose()?;
+            let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(path))?)?;
+            let result = project_index::search(&bundle, Some(snapshot), query)
+                .map_err(|error| error.to_string())?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
         (Some("review"), [_, bundle_path, finding_path]) => {
             let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(bundle_path))?)?;
             let finding_path = Path::new(finding_path);
@@ -445,7 +471,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         (Some("serve"), [_]) | (_, []) => (root.join("examples/demo.bundle.json"), "assembly-demo"),
         (Some("serve"), [_, path]) => (PathBuf::from(path), "read-only"),
-        (Some("validate" | "inspect" | "review"), _) => return Err(USAGE.into()),
+        (Some("validate" | "inspect" | "index" | "review"), _) => return Err(USAGE.into()),
         (Some(command), _) if command.starts_with('-') => return Err(USAGE.into()),
         (_, [path]) => (PathBuf::from(path), "read-only"),
         _ => return Err(USAGE.into()),
@@ -458,10 +484,16 @@ async fn serve(
     bytes: Vec<u8>,
     mode: &'static str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let bundle = Arc::new(serde_json::from_slice(&bytes)?);
     let app = Router::new()
         .route("/api/bundle", get(get_bundle))
+        .route("/api/project-index", get(project_index::get_index))
         .fallback_service(ServeDir::new(root.join("web/dist")))
-        .with_state((Bytes::from(bytes), mode));
+        .with_state(ServerState {
+            bytes: Bytes::from(bytes),
+            bundle,
+            mode,
+        });
     let port = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse()?;
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
     println!("Preview available at http://{}", listener.local_addr()?);

@@ -1,4 +1,5 @@
 import './style.css';
+import { loadProjectIndex } from './project-index';
 import { createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
 import { edgeColor, edgeGroup, group, isRecord, neighborhood, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
@@ -7,7 +8,7 @@ const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let bundle:Bundle, version:Version, selected='', mode='html', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
 let previewMode:string|null=null;
 const app=document.querySelector<HTMLDivElement>('#app')!;
-app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><div id="detail" aria-live="polite">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
+app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="project">Project Map</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><div id="detail" aria-live="polite">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
 const viewer=document.querySelector<HTMLDivElement>('#viewer')!;
 const detail=document.querySelector<HTMLDivElement>('#detail')!;
 const runs=new Map<string,AssemblyRun>();
@@ -152,8 +153,7 @@ function wireAssembly(){
   const inspect=document.querySelector<HTMLButtonElement>('#inspect-logic')!;
   inspect.onclick=()=>{
     choose(inspect.dataset.node!);
-    document.querySelector<HTMLButtonElement>('[data-mode="logic"]')!.click();
-    document.querySelector<HTMLSelectElement>('#graph-filter')?.focus();
+    inspectLogic();
   };
   renderAssembly();
 }
@@ -178,11 +178,17 @@ function choose(id:string){
   }
 }
 function wire(){document.querySelectorAll<HTMLElement>('[data-node]:not(#inspect-logic)').forEach(el=>el.onclick=()=>choose(el.dataset.node!));}
+function inspectLogic(){
+  document.querySelector<HTMLButtonElement>('[data-mode="logic"]')!.click();
+  document.querySelector<HTMLSelectElement>('#graph-filter')?.focus();
+}
 const nodeButton=(node:Node)=>`<button data-node="${esc(node.id)}" title="${esc(node.kind)}"><i class="dot" style="background:${nodeColor(node)}"></i>${esc(node.label)}<span>${esc(node.kind)}</span></button>`;
 function renderDetail(){
   const node=version.nodes.find(n=>n.id===selected);
   if(!node){detail.innerHTML='<p>Select a target in the preview.</p>';return;}
   const evidenceSelection=isRecord(node);
+  const trimmedSource=typeof node.source==='string'?node.source.trim():'';
+  const sourceHint=trimmedSource&&[...trimmedSource].length<=256&&!/[\x00-\x1f\x7f-\x9f]/.test(trimmedSource)?trimmedSource:'';
   const evidencePath=trace(version.edges,node.id,'evidence',evidenceSelection);
   const logicPath=trace(version.edges,node.id,'logic');
   const records=evidenceSelection?[node]:version.nodes.filter(n=>n.id!==node.id && isRecord(n) && evidencePath.has(n.id));
@@ -193,9 +199,9 @@ function renderDetail(){
   const recordContext=version.nodes.filter(n=>n.id!==node.id&&isRecord(n)&&(contextPath.has(n.id)||evidencePath.has(n.id)));
   const dependencies=version.nodes.filter(n=>n.id!==node.id&&logicPath.has(n.id));
   document.querySelector('#count')!.textContent=String(records.length).padStart(2,'0');
-  detail.innerHTML=`<div class="selected-heading"><span class="eyebrow">${esc(node.kind)} / ${esc(version.label)}</span><h2>${esc(node.label)}</h2><code>${esc(node.id)}</code></div><p class="description">${esc(node.description||'No description provided for this node.')}</p><div class="status ${missing?'warning':''}">${missing?'◌ Evidence gap detected':'✓ Supporting records available'}<small>${missing?'Missing records are not inferred or fabricated.':'Linked records are not independently verified.'}</small></div>
+  detail.innerHTML=`<div class="selected-heading"><span class="eyebrow">${esc(node.kind)} / ${esc(version.label)}</span><h2>${esc(node.label)}</h2><code>${esc(node.id)}</code></div><p class="description">${esc(node.description||'No description provided for this node.')}</p>${!evidenceSelection&&sourceHint?`<p class="source">Source hint: ${esc(sourceHint)}</p>`:''}<div class="status ${missing?'warning':''}">${missing?'◌ Evidence gap detected':'✓ Supporting records available'}<small>${missing?'Missing records are not inferred or fabricated.':'Linked records are not independently verified.'}</small></div>
     <h3>${evidenceSelection?'Selected development record':'Supporting evidence'}</h3>
-    ${records.map(n=>`<article class="record ${n.status==='missing'?'missing':''}"><button class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(n.source||'SOURCE NOT PROVIDED')}</div><p>${esc(n.content||n.description||'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('')||'<div class="empty">No development records are reachable from this node.</div>'}
+    ${records.map(n=>`<article class="record ${n.status==='missing'?'missing':''}"><button class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(typeof n.source==='string'&&n.source?n.source:'SOURCE NOT PROVIDED')}</div><p>${esc(n.content||n.description||'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('')||'<div class="empty">No development records are reachable from this node.</div>'}
     <h3>${evidenceSelection?'Affected targets and logic nodes · reverse trace':'Decision path'}</h3><div class="path">${links.map(nodeButton).join('')||'<p class="muted">No linked records in this snapshot.</p>'}</div>
     ${evidenceSelection&&recordContext.length?`<h3>Linked development records</h3><div class="path">${recordContext.map(nodeButton).join('')}</div>`:''}
     ${!evidenceSelection?`<h3>Logical dependencies</h3><div class="path">${dependencies.map(nodeButton).join('')||'<p class="muted">No linked dependencies in this snapshot.</p>'}</div>`:''}
@@ -204,7 +210,67 @@ function renderDetail(){
 }
 function nodeFor(index:number){const ids=['target:hero','target:cta','target:flow-review'];return version.nodes.find(n=>n.id===ids[index]);}
 let generation=0;
-async function renderView(){if(!bundle)return;generation++;const gen=generation;updateContext=undefined;viewer.className=mode;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',(b as HTMLElement).dataset.mode===mode));
+let projectQuery='';
+let projectRequest:AbortController|undefined;
+function renderProjectMap(){
+  viewer.innerHTML=`<div class="flow-caption">PROJECT MAP / SELECTED SNAPSHOT</div>
+    <section class="project-map" aria-label="Project search">
+      <form id="project-search">
+        <label>Search project objects<input name="q" type="search" value="${esc(projectQuery)}" placeholder="Label, ID, or source"></label>
+        <button type="submit">Search</button>
+        <button type="button" id="project-logic">Inspect Logic ↗</button>
+      </form>
+      <p class="muted">Select an object to open it in the Evidence desk. Inspect Logic opens that same object in the 2D map.</p>
+      <p id="project-status" role="status"></p>
+      <div id="project-results"></div>
+    </section>`;
+  const form=viewer.querySelector<HTMLFormElement>('#project-search')!;
+  const input=form.querySelector<HTMLInputElement>('input')!;
+  const status=viewer.querySelector<HTMLParagraphElement>('#project-status')!;
+  const results=viewer.querySelector<HTMLDivElement>('#project-results')!;
+  const logic=viewer.querySelector<HTMLButtonElement>('#project-logic')!;
+  logic.disabled=!selected;
+  logic.onclick=inspectLogic;
+  const snapshotId=version.id;
+  const ids=new Set(version.nodes.map(node=>node.id));
+  async function search(query:string){
+    projectRequest?.abort();
+    const request=projectRequest=new AbortController();
+    const live=()=>!request.signal.aborted&&results.isConnected;
+    results.replaceChildren();
+    status.textContent='Loading project index…';
+    try{
+      const data=await loadProjectIndex(snapshotId,query,request.signal);
+      if(!live())return;
+      if(data.items.some(item=>!ids.has(item.id)))throw new Error('Project index contains objects outside the selected snapshot.');
+      if(!data.items.length){
+        status.textContent=data.query?'No matching objects. Clear the search for an overview.':'No indexed objects in this snapshot.';
+        return;
+      }
+      status.textContent=(data.query?'Search results: ':'Snapshot overview: ')+data.items.length+' of '+data.total+' objects';
+      const groups=new Map<string,typeof data.items>();
+      for(const item of data.items){
+        const group=groups.get(item.kind);
+        if(group)group.push(item);
+        else groups.set(item.kind,[item]);
+      }
+      results.innerHTML=Array.from(groups,([kind,items])=>`<section><h3>${esc(kind)}</h3>
+        <div class="project-items">${items.map(item=>`<button type="button" data-node="${esc(item.id)}">
+          <strong>${esc(item.label)}</strong><code>${esc(item.id)}</code>
+          ${item.source?`<small>${esc(item.source)}</small>`:''}</button>`).join('')}</div></section>`).join('');
+      if(selected)choose(selected);
+    }catch(error){
+      if(live())status.textContent=error instanceof Error?error.message:'Project index unavailable.';
+    }
+  }
+  form.onsubmit=event=>{
+    event.preventDefault();
+    projectQuery=input.value;
+    void search(projectQuery);
+  };
+  void search(projectQuery);
+}
+async function renderView(){if(!bundle)return;projectRequest?.abort();generation++;const gen=generation;updateContext=undefined;viewer.className=mode;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',(b as HTMLElement).dataset.mode===mode));
 const targets=version.nodes.filter(n=>n.kind==='target');document.querySelector('#targets')!.innerHTML=version.nodes.map(nodeButton).join('');
 const initial=version.nodes.some(node=>node.id===selected)?selected:targets[0]?.id||version.nodes[0]?.id||'';
 selected=initial;
@@ -235,6 +301,7 @@ if(mode==='html'){
       ${targets.map(target=>`<button class="mock-card" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description||target.id)}</span></button>`).join('')}</div>`;
   }
 }
+if(mode==='project')renderProjectMap();
 if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const schematic=canRunAssembly()?'\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm':'';const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+schematic;const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}
 
 if(mode==='logic'||mode==='context'){

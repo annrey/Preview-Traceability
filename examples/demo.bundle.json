@@ -116,7 +116,8 @@
           "kind": "target",
           "label": "Auto-assemble",
           "description": "Changed from Start Assembly to Auto-assemble. The label tells players they do not need to choose the position.",
-          "status": "supported"
+          "status": "supported",
+          "source": "web/src/main.ts :: wireAssembly"
         },
         {
           "id": "target:flow-review",
@@ -156,19 +157,22 @@
           "id": "component:assembly-panel",
           "kind": "component",
           "label": "Assembly Panel",
-          "description": "Owns the screen state and sends the placement request."
+          "description": "Owns the screen state and sends the placement request.",
+          "source": "web/src/main.ts :: renderAssembly"
         },
         {
           "id": "service:placement",
           "kind": "service",
           "label": "Placement Service",
-          "description": "Runs the join check and confirms the placement according to this snapshot."
+          "description": "Runs the join check and confirms the placement according to this snapshot.",
+          "source": "web/src/assembly.ts :: assemble"
         },
         {
           "id": "data:assembly-layout",
           "kind": "data",
           "label": "Assembly Layout",
-          "description": "Read-only input to the join check: occupied cells and positions of existing parts."
+          "description": "Read-only input to the join check: occupied cells and positions of existing parts.",
+          "source": "web/src/assembly.ts :: fixtureCore, fixtureCandidates"
         },
         {
           "id": "session:assembly-revision",
