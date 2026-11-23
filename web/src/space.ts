@@ -109,6 +109,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     const byId = new Map(state.sim.map(n => [n.id, n]));
     state.edges = [
       ...opts.edges.map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, added: !!diff?.addedEdges.includes(e) })).filter(l => l.a && l.b),
+      // Added links whose endpoints were pulled in as ghosts/context but which
+      // are not part of the neighborhood edge set must still be drawn.
+      ...(diff?.addedEdges ?? []).filter(e => !opts.edges.includes(e)).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, added: true })).filter(l => l.a && l.b),
       ...(diff?.removedEdges ?? []).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, removed: true })).filter(l => l.a && l.b),
     ];
 

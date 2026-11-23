@@ -635,8 +635,11 @@ function spaceDiff(){
   if(!other)return null;
   const d=diffVersions(other,version);
   const visible=new Set(currentGraph().nodes.map(n=>n.id));
-  const removedEdges=d.removedEdges.filter(e=>filter==='all'||edgeGroup(e)===filter);
   const addedEdges=d.addedEdges.filter(e=>filter==='all'||edgeGroup(e)===filter);
+  const addedPaths=new Set(addedEdges.map(e=>`${e.from}→${e.to}→${e.type}`));
+  // A link whose only change is the inferred flag appears as added+removed on
+  // the same path; keep the new-state link and drop the overlapping old one.
+  const removedEdges=d.removedEdges.filter(e=>(filter==='all'||edgeGroup(e)===filter)&&!addedPaths.has(`${e.from}→${e.to}→${e.type}`));
   const contextIds=new Set([...removedEdges,...addedEdges].flatMap(e=>[e.from,e.to]));
   const ghostIds=new Set(d.removed.filter(id=>!visible.has(id)));
   const context=new Set([...contextIds].filter(id=>!visible.has(id)&&!ghostIds.has(id)));
@@ -713,7 +716,9 @@ async function renderSpaceView(gen:number){
   filterSelect.value=filter;
   filterSelect.onchange=()=>{
     filter=filterSelect.value as GraphFilter;
+    tourIndex=-1;tourSteps=[];viewer.querySelector<HTMLElement>('#space-tour-bar')!.hidden=true;
     spaceHandle?.update(spaceOptions());
+    updateTourButton();
     renderRelationships();
     choose(selected);
   };
