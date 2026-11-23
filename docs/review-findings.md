@@ -50,7 +50,7 @@ const MAX_ITEMS: usize = 50;
 if (data?.schemaVersion!==1 || ... || data.maxHops!==3 || data.items.length>50 ...)
 ```
 
-The client hardcodes `3` and `50` against `src/impact.rs`'s `MAX_HOPS`/`MAX_ITEMS`. Changing the Rust constants requires a matching frontend edit; a shared schema constant or a looser client check (`<= maxHops` instead of `=== 3`) removes the coupling.
+The client hardcodes `3` and `50` against `src/impact.rs`'s `MAX_HOPS`/`MAX_ITEMS`. Per-item `hops` are already validated against `data.maxHops`, so the literal `!==3` and `>50` checks are the only coupling — changing the Rust constants requires a matching frontend edit. A shared schema constant, or validating `maxHops` as a bounded positive integer rather than a literal, removes it.
 
 ### 6. Bundle read has no size cap — informational
 
