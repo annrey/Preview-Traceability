@@ -11,7 +11,7 @@ npm --prefix web run build  # tsc --noEmit && vite build: clean
 cargo clippy --locked --all-targets  # 3 style warnings only
 ```
 
-All six CLI commands (`validate`, `inspect`, `index`, `impact`, `review`, `serve`) run correctly against every bundle in `examples/`.
+The `validate`, `inspect`, `index`, and `impact` commands run correctly against every bundle in `examples/`. `review` and `serve` were verified on `demo.bundle.json` with `demo.finding.json` — the only checked-in finding, and it anchors to snapshot `v2` of the demo bundle; reproducing `review` for the other bundles needs a matching finding fixture.
 
 ## Findings
 
