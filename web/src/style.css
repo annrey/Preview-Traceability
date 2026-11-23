@@ -108,7 +108,7 @@ nav{flex-wrap:wrap}
 .space-shell{position:relative;min-height:640px;border:1px solid #24303d;border-radius:12px;overflow:hidden;background:#0c131c}
 #space-scene{position:absolute;inset:0}
 #space-scene canvas{display:block}
-.space-hud{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:5;display:flex;align-items:center;gap:12px;padding:7px 14px;background:#151a21f2;border:1px solid #2d3742;border-radius:11px;backdrop-filter:blur(8px);font-size:11px;color:#aebccb;white-space:nowrap}
+.space-hud{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:5;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:12px;max-width:calc(100% - 16px);padding:7px 14px;background:#151a21f2;border:1px solid #2d3742;border-radius:11px;backdrop-filter:blur(8px);font-size:11px;color:#aebccb;white-space:nowrap}
 .space-hud label{display:flex;align-items:center;gap:6px}
 .space-hud select{background:#161d26;color:#e3ebf2;border:1px solid #333e4a;padding:5px 22px 5px 9px;border-radius:6px;font-size:11px}
 .space-hud #graph-scope{color:#8ba0b2}
@@ -124,6 +124,7 @@ nav{flex-wrap:wrap}
 #space-tour-bar button{background:#1f2831;color:#dce6ee;border:1px solid #3a4756;border-radius:7px;padding:4px 10px;font-size:11px}
 #space-tour-bar button:hover{background:#26313c}
 #space-tour-bar button:disabled{opacity:.4}
+#space-tour-bar[hidden]{display:none}
 
 /* Preview canvas tools and page-local marks. */
 .canvas-dock{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid #304354;font-size:11px}
