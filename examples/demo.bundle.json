@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "versions": [
+    {
+      "id": "v1",
+      "label": "v1 · 装配草案",
+      "nodes": [
+        {"id":"target:hero","kind":"target","label":"装配工作台","description":"示例界面标题。"},
+        {"id":"target:cta","kind":"target","label":"开始装配","description":"初版入口，预览尚未说明装配是自动的。","status":"supported"},
+        {"id":"target:flow-review","kind":"target","label":"检查拼接","description":"拼接后检查是否重叠。","status":"supported"},
+        {"id":"decision:placement","kind":"decision","label":"外沿放置","description":"先找贴边点；初版未定义重叠检查在何时发生。"},
+        {"id":"evidence:request","kind":"evidence","label":"需求原话","source":"合成会话 demo-chat-001 · msg-001","content":"每次来一块形状不同的零件，让系统自己把它接上去。"}
+      ],
+      "edges": [
+        {"from":"target:cta","to":"evidence:request","type":"supportedBy"},
+        {"from":"target:flow-review","to":"decision:placement","type":"derivedFrom"},
+        {"from":"decision:placement","to":"evidence:request","type":"supportedBy"}
+      ]
+    },
+    {
+      "id": "v2",
+      "label": "v2 · 可追溯装配",
+      "nodes": [
+        {"id":"target:hero","kind":"target","label":"装配工作台","description":"暂无记录说明为何使用这个标题。","status":"missing"},
+        {"id":"target:cta","kind":"target","label":"自动拼装","description":"v1「开始装配」→ v2「自动拼装」。告诉玩家点完后无需手动选位置。","status":"supported"},
+        {"id":"target:flow-review","kind":"target","label":"验证贴边","description":"v1 放置后检查 → v2 在确认放置之前检查贴边且不重叠。","status":"supported"},
+        {"id":"decision:placement","kind":"decision","label":"保留旧件，先验再放","description":"示例评审采纳的规则：新件至少共享一条边且不重叠，旧件原位不动。"},
+        {"id":"evidence:request","kind":"evidence","label":"需求原话","source":"合成会话 demo-chat-001 · msg-001","content":"每次来一块形状不同的零件，让系统自己把它接上去。"},
+        {"id":"evidence:review","kind":"evidence","label":"人工评审记录","source":"合成会话 demo-chat-002 · msg-003","content":"这个演示先保留旧件位置。重叠检查放在确认前。"},
+        {"id":"evidence:action","kind":"evidence","label":"版本改动记录","source":"合成运行 demo-run-002 · action-004","content":"示例差异：开始装配 → 自动拼装。检查拼接节点移到确认之前。仅用于演示，不是实际 AI 执行日志。"}
+      ],
+      "edges": [
+        {"from":"target:cta","to":"evidence:request","type":"supportedBy"},
+        {"from":"target:cta","to":"evidence:action","type":"supportedBy"},
+        {"from":"target:flow-review","to":"decision:placement","type":"derivedFrom"},
+        {"from":"target:flow-review","to":"evidence:action","type":"supportedBy"},
+        {"from":"decision:placement","to":"evidence:review","type":"supportedBy"}
+      ]
+    }
+  ]
+}
