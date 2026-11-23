@@ -63,3 +63,7 @@ The existing-project example uses an explicit manual mapping. Live Codex and Ope
 ## Findings and repair handoff
 
 Use **Log a finding** on a selected object or runtime candidate, then download the finding JSON locally. For Codex or OpenCode, run `cargo run --locked -- review <bundle.json> <finding.json>` to resolve the reported snapshot and object and list directly associated record IDs. See [the handoff walkthrough](docs/review-workflow.md#export-a-finding-for-codex). This does not start an agent, verify runtime IDs, or attach session content automatically.
+
+## Agent boundaries
+
+Rust validates and produces the versioned review report; the Markdown skill guides an explicitly invoked Codex or OpenCode review. A valid object with no direct links is not a validation failure. Read [Rust Core, Skill, and Agent](docs/agent-contract.md) for the three CLI outcomes and the division of responsibilities.
