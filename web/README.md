@@ -1,6 +1,6 @@
 # Preview & Provenance web demo
 
-All displayed sources are **synthetic**. The mock is an inspectable UI, not a working assembly algorithm or verified audit system.
+The included sources are **synthetic**. The assembly v2 prototype runs a deterministic local placement algorithm. Its runtime receipts and the archived development records are separate, and neither is a verified audit trail.
 
 ```sh
 npm install --cache /tmp/preview-npm-cache
@@ -10,7 +10,7 @@ npm run build
 
 The app requests `/api/bundle`; a missing API (404 / network unavailable) uses the bundled `../examples/demo.bundle.json`. Vite's development-only HTML fallback is also recognized. Successful invalid JSON/schema responses surface an error rather than silently loading demo data.
 
-Schema v1: `versions: [{id,label,nodes:[{id,label,kind,description?,status?,source?,content?}],edges:[{from,to,type}]}]`. Kinds: target, decision, evidence. `supportedBy` / `derivedFrom` point toward provenance; `affects` is evidence → target and is normalized for tracing. Stable target IDs persist between snapshots. Evidence selection reverses graph traversal to show affected targets.
+Schema v1: `versions: [{id,label,nodes:[{id,label,kind,description?,status?,source?,content?}],edges:[{from,to,type}]}]`. Node kinds: target, component, decision, service, data, evidence, session, agent, and action. `supportedBy` / `derivedFrom` point toward provenance; `affects` is evidence → target and is normalized for tracing. Stable target IDs persist between snapshots. Evidence selection reverses graph traversal to show affected targets.
 
 HTML and Mermaid nodes use stable `data-node` identifiers. All graph nodes are also keyboard-accessible buttons. Mermaid and Three.js load dynamically from local build chunks, never a CDN. If either renderer fails, selection and evidence remain usable. A WebGL-less environment displays a clear fallback. The 3D view is the same graph arranged in three role layers, not a spatial reconstruction of source data.
 
@@ -21,3 +21,7 @@ Select **2D Logic Map** or **3D context** to inspect the same focused neighborho
 The detail panel traces logical dependencies and development provenance separately (up to three directed hops). An implementation dependency is not automatically proof; reverse evidence tracing never walks logic edges.
 
 Run `npm test` for the graph traversal and scope tests.
+
+## Run the assembly prototype
+
+The known assembly v2 demo opens as a runnable HTML prototype. Select **Auto-assemble** to evaluate the supplied candidates and install the first valid part. **Inspect Logic** opens the separate graph view. The 2D Logic Map and 3D Context display the same local runtime receipt and run ID. Return to the HTML preview to see the installed grid, or select **Reset** to restore the original grid. Runs are in-memory and are not linked to development evidence. Other snapshots and imported bundles are non-executing previews.

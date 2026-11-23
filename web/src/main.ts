@@ -1,12 +1,63 @@
 import './style.css';
+import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
 import { edgeColor, edgeGroup, group, isRecord, neighborhood, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
 type Bundle = {schemaVersion:number;versions:Version[]};
 const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 let bundle:Bundle, version:Version, selected='', mode='html', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
 const app=document.querySelector<HTMLDivElement>('#app')!;
-app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">SYNTHETIC DEMO</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><div id="detail" aria-live="polite">Loading local synthetic bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
+app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><div id="detail" aria-live="polite">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
 const viewer=document.querySelector<HTMLDivElement>('#viewer')!;
 const detail=document.querySelector<HTMLDivElement>('#detail')!;
+const runs=new Map<string,AssemblyRun>();
+let runNumber=0;
+
+const cellsText=(cells:readonly Cell[])=>cells.map(([x,y])=>`[${x}, ${y}]`).join(', ');
+function renderAssembly(){
+  const board=document.querySelector('#assembly-board');
+  const summary=document.querySelector('#runtime-observations');
+  const run=runs.get(version.id);
+  if(board){
+    const core=run?.core??fixtureCore;
+    board.innerHTML=[0,1,2].map(x=>{
+      const placed=run?.installed?.cells.some(([cx,cy])=>x===cx&&cy===0);
+      const isCore=core.some(([cx,cy])=>x===cx&&cy===0);
+      return `<li class="${isCore?'core':placed?'installed':'vacant'}"><strong>${isCore?'Core':placed?`Part ${run!.installed!.id}`:'Empty'}</strong><code>[${x}, 0]</code></li>`;
+    }).join('');
+  }
+  if(summary){
+    summary.innerHTML=`<h3>Runtime observations</h3>
+      ${run?`<p><code>${esc(run.id)}</code> <span>${esc(version.label)}</span></p><ol>${run.observations.map(o=>`<li><strong>Candidate ${esc(o.candidate.id)}:</strong> ${o.result==='placed'?'Placed':o.result==='overlap'?`Rejected: overlaps the core at ${cellsText(o.overlaps)}`:'Rejected: no shared edge'} <code>${cellsText(o.candidate.cells)}</code></li>`).join('')}</ol>
+      <p><strong>Occupied cells:</strong> <code>${cellsText(run.occupied)}</code></p>`:'<p>No run for this snapshot. Start Auto-assemble in the prototype.</p>'}
+      <p class="runtime-disclaimer">Local execution only. Not linked to Codex or archived development evidence.</p>`;
+  }
+  const start=document.querySelector<HTMLButtonElement>('#run-assembly');
+  const reset=document.querySelector<HTMLButtonElement>('#reset-assembly');
+  if(start)start.disabled=!!run;
+  if(reset)reset.disabled=!run;
+}
+
+function wireAssembly(){
+  const start=document.querySelector<HTMLButtonElement>('#run-assembly')!;
+  const reset=document.querySelector<HTMLButtonElement>('#reset-assembly')!;
+  start.onclick=()=>{
+    if(runs.has(version.id))return;
+    const id=`local-run-${String(++runNumber).padStart(3,'0')}`;
+    runs.set(version.id,assemble(id,version.id));
+    renderAssembly();reset.focus();
+  };
+  reset.onclick=()=>{
+    runs.delete(version.id);
+    renderAssembly();start.focus();
+  };
+  const inspect=document.querySelector<HTMLButtonElement>('#inspect-logic')!;
+  inspect.onclick=()=>{
+    choose(inspect.dataset.node!);
+    document.querySelector<HTMLButtonElement>('[data-mode="logic"]')!.click();
+    document.querySelector<HTMLSelectElement>('#graph-filter')?.focus();
+  };
+  renderAssembly();
+}
+
 function choose(id:string){
   if(!version.nodes.some(node=>node.id===id))return;
   const changed=selected!==id;
@@ -25,7 +76,7 @@ function choose(id:string){
     Array.from(focusRegion.querySelectorAll<HTMLElement|SVGElement>('[data-node]')).find(el=>el.dataset.node===id)?.focus();
   }
 }
-function wire(){document.querySelectorAll<HTMLElement>('[data-node]').forEach(el=>el.onclick=()=>choose(el.dataset.node!));}
+function wire(){document.querySelectorAll<HTMLElement>('[data-node]:not(#inspect-logic)').forEach(el=>el.onclick=()=>choose(el.dataset.node!));}
 const nodeButton=(node:Node)=>`<button data-node="${esc(node.id)}" title="${esc(node.kind)}"><i class="dot" style="background:${nodeColor(node)}"></i>${esc(node.label)}<span>${esc(node.kind)}</span></button>`;
 function renderDetail(){
   const node=version.nodes.find(n=>n.id===selected);
@@ -41,7 +92,7 @@ function renderDetail(){
   const recordContext=version.nodes.filter(n=>n.id!==node.id&&isRecord(n)&&(contextPath.has(n.id)||evidencePath.has(n.id)));
   const dependencies=version.nodes.filter(n=>n.id!==node.id&&logicPath.has(n.id));
   document.querySelector('#count')!.textContent=String(records.length).padStart(2,'0');
-  detail.innerHTML=`<div class="selected-heading"><span class="eyebrow">${esc(node.kind)} / ${esc(version.label)}</span><h2>${esc(node.label)}</h2><code>${esc(node.id)}</code></div><p class="description">${esc(node.description||'No description provided for this node.')}</p><div class="status ${missing?'warning':''}">${missing?'◌ Evidence gap detected':'✓ Supporting records available'}<small>${missing?'Missing records are not inferred or fabricated.':'Synthetic records only; availability does not establish truth.'}</small></div>
+  detail.innerHTML=`<div class="selected-heading"><span class="eyebrow">${esc(node.kind)} / ${esc(version.label)}</span><h2>${esc(node.label)}</h2><code>${esc(node.id)}</code></div><p class="description">${esc(node.description||'No description provided for this node.')}</p><div class="status ${missing?'warning':''}">${missing?'◌ Evidence gap detected':'✓ Supporting records available'}<small>${missing?'Missing records are not inferred or fabricated.':'Linked records are not independently verified.'}</small></div>
     <h3>${evidenceSelection?'Selected development record':'Supporting evidence'}</h3>
     ${records.map(n=>`<article class="record ${n.status==='missing'?'missing':''}"><button class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(n.source||'SOURCE NOT PROVIDED')}</div><p>${esc(n.content||n.description||'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('')||'<div class="empty">No development records are reachable from this node.</div>'}
     <h3>${evidenceSelection?'Affected targets and logic nodes · reverse trace':'Decision path'}</h3><div class="path">${links.map(nodeButton).join('')||'<p class="muted">No linked records in this snapshot.</p>'}</div>
@@ -54,14 +105,41 @@ function nodeFor(index:number){const ids=['target:hero','target:cta','target:flo
 let generation=0;
 async function renderView(){generation++;const gen=generation;updateContext=undefined;viewer.className=mode;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',(b as HTMLElement).dataset.mode===mode));
 const targets=version.nodes.filter(n=>n.kind==='target');document.querySelector('#targets')!.innerHTML=version.nodes.map(nodeButton).join('');
-if(mode==='html'){const hero=nodeFor(0),cta=nodeFor(1),flow=nodeFor(2);viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / launch-preview</span><b>2D</b></div><div class="mock"><div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div><button class="hero-anchor" data-node="${esc(hero?.id||'')}"><span class="anchor-label">${esc(hero?.id||'unmapped')}</span><span class="pill">SYNTHETIC UI / NOT A LIVE ASSEMBLER</span><h2>${esc(hero?.label||'Assembly workbench')}<span>.</span></h2><p>${esc(hero?.description||'A calmer workspace for ambitious ideas. Built around people, backed by clear decisions.')}</p></button><button class="mock-cta" data-node="${esc(cta?.id||'')}">${esc(cta?.label||'Explore the workspace')} <span>↗</span><small>${esc(cta?.id||'unmapped')}</small></button><button class="mock-card" data-node="${esc(flow?.id||'')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label||'Review before you publish')}</strong><span>${version.id==='v1'?'Confirm placement → Check the join':'Validate edge contact → Confirm placement'}</span></button><div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div></div>`;}
-if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+'\nconfirm["Confirm placement · Demo step"]\n'+(version.id==='v1'?'n0 --> n1 --> confirm --> n2':'n0 --> n1 --> n2 --> confirm');const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}
+if(mode==='html'){
+  if(isAssemblySnapshot(version)){
+  const hero=nodeFor(0),cta=nodeFor(1),flow=nodeFor(2);
+  viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / launch-preview</span><b>RUNNABLE PROTOTYPE</b></div>
+    <div class="mock">
+      <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
+      <button class="hero-anchor" data-node="${esc(hero?.id||'')}"><span class="anchor-label">${esc(hero?.id||'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label||'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
+      <section class="assembly-workbench" aria-label="Runnable assembly">
+        <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
+        <div class="assembly-actions">
+          <button type="button" class="mock-cta" id="run-assembly">${esc(cta?.label||'Auto-assemble')}</button>
+          <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
+          <button type="button" class="assembly-control" id="inspect-logic" data-node="${esc(cta?.id||'')}">Inspect Logic ↗</button>
+        </div>
+        <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
+      </section>
+      <button class="mock-card" data-node="${esc(flow?.id||'')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label||'Review before you publish')}</strong><span>${version.id==='v1'?'Confirm placement → Check the join':'Validate edge contact → Confirm placement'}</span></button>
+      <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
+    </div>`;
+  wireAssembly();
+  }else{
+    viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / artifact-preview</span><b>READ-ONLY PREVIEW</b></div>
+      <div class="mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
+      ${targets.map(target=>`<button class="mock-card" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description||target.id)}</span></button>`).join('')}</div>`;
+  }
+}
+if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const schematic=isAssemblySnapshot(version)?'\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm':'';const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+schematic;const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}
 const initial=version.nodes.some(node=>node.id===selected)?selected:targets[0]?.id||version.nodes[0]?.id||'';
 selected=initial;
 if(mode==='logic'||mode==='context'){
   viewer.innerHTML=`<div class="flow-caption">${mode==='logic'?'2D / LOGIC MAP':'3D / CLASSIFIED CONTEXT'} <span>${mode==='logic'?'select a node to refocus':'drag to orbit · scroll to zoom'}</span></div>
   <div class="graph-tools"><label>Relationships <select id="graph-filter"><option value="all">All</option><option value="logic">Logic</option><option value="evidence">Development Evidence</option></select></label><span id="graph-scope"></span></div>
+  ${isAssemblySnapshot(version)?'<section id="runtime-observations" class="runtime-observations graph-runtime" aria-label="Runtime observations" aria-live="polite"></section>':''}
   <div id="${mode==='logic'?'logic-map':'scene'}"></div><div id="graph-relationships"></div>`;
+  renderAssembly();
   const select=document.querySelector<HTMLSelectElement>('#graph-filter')!;
   select.value=filter;
   select.onchange=()=>{
@@ -220,5 +298,5 @@ async function render3D(gen:number){
 }
 document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.onclick=()=>{cleanup3D?.();cleanup3D=undefined;mode=b.dataset.mode!;void renderView();});
 document.querySelector<HTMLSelectElement>('#version')!.onchange=e=>{cleanup3D?.();cleanup3D=undefined;version=bundle.versions.find(v=>v.id===(e.target as HTMLSelectElement).value)!;if(!version.nodes.some(n=>n.id===selected))selected=version.nodes.find(n=>n.kind==='target')?.id||'';void renderView();};
-async function init(){try{let response:Response;try{response=await fetch('/api/bundle',{headers:{Accept:'application/json'}});}catch{response=await fetch(new URL('../../examples/demo.bundle.json',import.meta.url));}if(response.status===404||(import.meta.env.DEV&&!response.headers.get('content-type')?.includes('application/json')&&response.ok)){response=await fetch(new URL('../../examples/demo.bundle.json',import.meta.url));}if(!response.ok)throw new Error(`HTTP ${response.status}`);bundle=await response.json();if(bundle.schemaVersion!==1||!Array.isArray(bundle.versions)||!bundle.versions.length)throw new Error('Expected schemaVersion 1 with nonempty versions');version=bundle.versions[0];document.querySelector('#version')!.innerHTML=bundle.versions.map(v=>`<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');await renderView();}catch(e){viewer.innerHTML=`<div class="empty"><h2>Bundle could not be loaded</h2><p>${esc(String(e))}</p><p>Provide examples/demo.bundle.json and reload. No synthetic evidence has been silently substituted.</p></div>`;detail.textContent='No data loaded.';}}
+async function init(){try{let response:Response;try{response=await fetch('/api/bundle',{headers:{Accept:'application/json'}});}catch{response=await fetch(new URL('../../examples/demo.bundle.json',import.meta.url));}if(response.status===404||(import.meta.env.DEV&&!response.headers.get('content-type')?.includes('application/json')&&response.ok)){response=await fetch(new URL('../../examples/demo.bundle.json',import.meta.url));}if(!response.ok)throw new Error(`HTTP ${response.status}`);bundle=await response.json();if(bundle.schemaVersion!==1||!Array.isArray(bundle.versions)||!bundle.versions.length)throw new Error('Expected schemaVersion 1 with nonempty versions');version=bundle.versions.find(v=>v.id==='v2')??bundle.versions[0];document.querySelector('#version')!.innerHTML=bundle.versions.map(v=>`<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');document.querySelector<HTMLSelectElement>('#version')!.value=version.id;await renderView();}catch(e){viewer.innerHTML=`<div class="empty"><h2>Bundle could not be loaded</h2><p>${esc(String(e))}</p><p>Provide examples/demo.bundle.json and reload. No synthetic evidence has been silently substituted.</p></div>`;detail.textContent='No data loaded.';}}
 void init();

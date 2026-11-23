@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "versions": [
+    {
+      "id": "review-snapshot",
+      "label": "Existing project | Order review",
+      "nodes": [
+        {"id":"target:review-order","kind":"target","label":"Review Order","description":"Synthetic representation of an existing order-review screen; the underlying app is not executed."},
+        {"id":"component:order-summary","kind":"component","label":"Order Summary","description":"Displays the line items and the current total."},
+        {"id":"service:calculate-total","kind":"service","label":"Calculate Total","description":"Returns the total for the current order."},
+        {"id":"data:line-items","kind":"data","label":"Line Items","description":"Provides the quantities and unit prices for calculation."},
+        {"id":"target:confirm-order","kind":"target","label":"Confirm Order","description":"The demo includes a known dependency, but no record of its implementation.","status":"missing"},
+        {"id":"evidence:review-note","kind":"evidence","label":"Selected Review Note","source":"Synthetic existing-project review / note-001","content":"The review screen renders the total returned by the calculation service. No agent action was supplied with this capture."}
+      ],
+      "edges": [
+        {"from":"target:review-order","to":"component:order-summary","type":"dependsOn"},
+        {"from":"component:order-summary","to":"service:calculate-total","type":"calls"},
+        {"from":"service:calculate-total","to":"data:line-items","type":"readsFrom"},
+        {"from":"target:confirm-order","to":"service:calculate-total","type":"dependsOn"},
+        {"from":"component:order-summary","to":"evidence:review-note","type":"documentedBy"}
+      ]
+    }
+  ]
+}

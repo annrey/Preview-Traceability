@@ -1,0 +1,31 @@
+# Reviewing New and Existing Software
+
+Preview-Traceability serves two entry points that share a graph and evidence model. It is designed primarily for developers reviewing work done with Codex; the CLI is provider-agnostic.
+
+## New: use the feature first
+
+Run the built-in Auto-assemble prototype. One attempt overlaps the core and is rejected; a valid placement actually updates the board. Open Inspect Logic to see the resulting runtime observations and the separate development graph. Return to the prototype without starting the run again. The built-in behavior is synthetic and does not prove a historical Codex action.
+
+A review finding about a runtime candidate should be anchored to the snapshot, stable object ID, run ID, and candidate ID. A button ID alone cannot identify a particular placement attempt. The viewer does not yet persist review annotations across reloads or versions.
+
+## Existing: start from a selected bundle
+
+Serve the included order-review bundle to exercise the same graph with a different project. This is a manually mapped, read-only representation, not an automatic website or repository importer:
+
+```sh
+cargo run --locked -- validate examples/existing.bundle.json
+cargo run --locked -- inspect examples/existing.bundle.json review-snapshot target:review-order
+cargo run --locked -- serve examples/existing.bundle.json
+```
+
+The required starting point for an existing project is an authorized artifact and an explicit stable object mapping. Code relationships can be read from a separately supplied graph in a future adapter. They must remain separate from any observed or claimed development history.
+
+## Give an agent a narrow task
+
+The [Preview Traceability skill](../skills/preview-traceability/SKILL.md) supplies one reusable review procedure. Installation is optional: a developer can point Codex or OpenCode at the skill file and the chosen bundle as part of an explicit review.
+
+An example review brief:
+
+> Inspect the Review Order object in the provided snapshot. Report the direct dependency, the available evidence, and what is still unknown. Do not start a new agent, modify the project, or collect any other logs.
+
+CLI validation and inspection are available now. Automatic session import, a resident agent, and invoking an agent from the browser remain out of scope. See the [adapter proposal](agent-integration.md).

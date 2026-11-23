@@ -20,7 +20,7 @@ Open the address printed in the terminal. The Rust server listens on loopback an
 
 ## Try the trace
 
-1. In v2, select **Auto-assemble** to inspect the original request and revision record.
+1. In v2, use **Auto-assemble**, open **Inspect Logic**, and select the button to inspect the original request and revision record.
 2. Open **Revision Record** to see which two objects it affects.
 3. Reselect the button and switch to v1 to see its earlier label, **Start Assembly**.
 4. Select **Assembly Workbench** to see an explicit evidence gap. The 3D view does not fill in missing facts.
@@ -50,3 +50,12 @@ This workbench does not automatically collect agent sessions, execute imported p
 Use the 2D Logic Map or 3D Context to inspect the same selected object across interface, logic, and development layers. Dependencies and evidence use separate relationship types. The sample includes a component, service, data, and a synthetic action linked to its session and agent. It does not scan a real app or agent history.
 
 See [the graph contract and walkthrough](docs/classified-graph.md).
+
+## Review new and existing software
+
+- **New feature:** use the built-in auto-assembly prototype, then open Inspect Logic to explain the observed result.
+- **Existing project:** serve a user-selected bundle to review mapped objects and their evidence without executing the original app. The included [order-review bundle](examples/existing.bundle.json) is synthetic.
+- **CLI:** use `validate <bundle.json>`, `inspect <bundle.json> <version-id> <object-id>`, or `serve [bundle.json]` after `cargo run --locked --`.
+- **Agent workflow:** use the [opt-in review skill](skills/preview-traceability/SKILL.md) and [review guide](docs/review-workflow.md) with a selected bundle. They do not launch an agent or scan session directories.
+
+The existing-project example uses an explicit manual mapping. Live Codex and OpenCode ingestion and persistent issue annotation are not implemented.

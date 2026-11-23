@@ -1,6 +1,6 @@
 # Classified Logic and Development Graph
 
-Preview-Traceability is a workbench for debugging Codex-assisted development. The source of a defect might be the interface, a rule, a service it calls, or an action that changed it. The graph preserves these distinctions. An annotation workflow and real agent ingestion remain outside this increment.
+Preview-Traceability is a workbench for debugging Codex-assisted development. The source of a defect might be the interface, a rule, a service it calls, or an action that changed it. The graph preserves these distinctions. Persistent annotations and real agent ingestion remain out of scope.
 
 ## What the views share
 
@@ -46,7 +46,7 @@ Its repository graph could become an optional input for the Logic layer after th
 
 The default entry should be the feature in use, not the graph. In **Use Prototype** mode, a click should do what a user would expect the feature to do. In **Inspect Logic** mode, the reviewer can select the same control, open its local logic and development graph in 2D or 3D, and return to the same prototype state. Do not make every prototype interaction select a graph node.
 
-A small next slice can make the existing auto-assembly button actually place one synthetic part. During review, select the button or the placement result and reveal the component, service, data, and confirmed tool action. A finding can then stay attached to the exact snapshot and object, with an optional reproduction step. Keep the generic graph available, but do not require reviewers to open it before reproducing a defect. The current HTML is a non-executing mock; neither the functional feature nor the annotation step ships in this graph increment.
+The built-in Auto-assemble example places one synthetic part and records both rejected and accepted candidates. Inspect Logic can show those observations beside the fixture graph without claiming a historical agent caused them. Keep the graph available, but do not require a reviewer to open it before reproducing a defect. Future annotations can attach to the exact snapshot, object, run, and candidate. Existing-project bundle previews remain read-only.
 
 ## Reference: Craft Anything
 

@@ -4,7 +4,7 @@ Designers and developers use this workbench to review AI-assisted prototypes. St
 
 ## Review walkthrough
 
-1. In v2, select **Auto-assemble**. The evidence panel should show both the original request and the revision record.
+1. In v2, use **Auto-assemble** to place a part, then open **Inspect Logic** and select the button in the graph. The evidence panel should show both the original request and the revision record. Runtime observations are shown separately.
 2. Select **Revision Record**. The reverse trace should show the button and the affected flow node, not unrelated UI.
 3. Reselect the button and switch to v1. The stable object ID should preserve the selection, and the earlier label should read **Start Assembly**.
 4. In v2, select **Assembly Workbench**. The viewer should report missing evidence instead of assigning nearby evidence to the title.
@@ -12,7 +12,7 @@ Designers and developers use this workbench to review AI-assisted prototypes. St
 
 ## Boundaries
 
-- The current release is a read-only synthetic demo. A hand-linked record demonstrates a relationship in the sample; it does not independently authenticate an outside source.
+- The built-in demo has a runnable, local synthetic feature. The evidence and imported bundles are read-only. A hand-linked record demonstrates a relationship in the sample; it does not independently authenticate an outside source.
 - A proposal, an approval, a recorded action, an observed artifact change, and a verified result are different things. Never promote one to another merely because they are adjacent in a session.
 - Do not ingest hidden reasoning. Future integrations use only user-selected visible messages, action records, and artifact differences.
 - The demo HTML is application-owned. Do not execute arbitrary imported HTML. Use screenshot hotspots for external artifacts until a separately reviewed isolation design is available.
