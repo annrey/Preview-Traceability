@@ -77,6 +77,30 @@ nav{flex-wrap:wrap}
 #find-dependents{background:#182634;color:#dce6ee;border:1px solid #344759;border-radius:5px;padding:7px;font-size:11px}
 #find-dependents + span{margin-left:5px;font-size:11px;overflow-wrap:anywhere}
 
+/* Canvas workbench: a board space with a floating tool bar over mapped frames. */
+#viewer.canvas{position:relative}
+.canvas-board{position:relative;min-height:640px;border:1px solid #232a32;border-radius:12px;background:#0a0d12 radial-gradient(#1c242e 1px,transparent 1px);background-size:24px 24px;overflow:hidden}
+.canvas-stage{position:absolute;inset:0;padding:26px;display:flex;gap:24px;align-items:flex-start;transform-origin:0 0}
+.canvas-frame{flex:1 1 0;min-width:0;max-height:calc(100% - 52px);overflow:auto;background:#10151c;border:1px solid #262e38;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+.canvas-frame-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #262e38;font:10px ui-monospace,monospace;letter-spacing:1.4px;color:#7f8fa1}
+.canvas-frame-head b{font-weight:600;color:#c6d2de;letter-spacing:0;overflow-wrap:anywhere}
+.canvas-artifact .browser-bar{border-radius:0}
+.canvas-artifact .mock{border-radius:0}
+.canvas-logic-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid #262e38}
+.canvas-logic-head select{background:#161d26;color:#e3ebf2;border:1px solid #333e4a;padding:6px 26px 6px 10px;border-radius:6px;font-size:11px}
+.canvas-board #logic-map{max-height:none;min-width:0}
+.canvas-toolbar{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:5;display:flex;align-items:center;gap:4px;padding:6px;background:#151a21f2;border:1px solid #2d3742;border-radius:12px;box-shadow:0 10px 32px rgba(0,0,0,.55);backdrop-filter:blur(8px);font-size:12px}
+.canvas-toolbar button{background:transparent;color:#aebccb;border:1px solid transparent;border-radius:8px;padding:6px 11px;font-size:12px}
+.canvas-toolbar button:hover{background:#1f2831;color:#e3ebf2}
+.canvas-toolbar button[aria-pressed="true"]{background:#203c37;color:#a5f0dc;border-color:#4d9a89}
+.canvas-toolbar button:disabled{opacity:.45;cursor:default}
+.canvas-toolbar-sep{width:1px;height:18px;background:#2d3742;margin:0 5px}
+#canvas-zoom{min-width:46px;text-align:center;color:#aebccb;font:11px ui-monospace,monospace}
+.canvas-toolbar #canvas-hint{white-space:nowrap;font-size:11px;padding:0 8px}
+.canvas-toolbar #canvas-count{color:#e7c98f;font-size:11px;white-space:nowrap;padding-right:6px}
+.canvas-board.hand-cursor,.canvas-board.hand-cursor *{cursor:grab!important}
+.canvas-board.hand-cursor.panning,.canvas-board.hand-cursor.panning *{cursor:grabbing!important}
+
 /* Preview canvas tools and page-local marks. */
 .canvas-dock{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid #304354;font-size:11px}
 .canvas-tools{display:flex;gap:5px}

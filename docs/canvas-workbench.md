@@ -1,6 +1,6 @@
 # Canvas Workbench
 
-Status: first interactive slice. The preview has Use, Select, and Mark tools, object pins, and links in both directions. The optional side-by-side layout, Hand, zoom, and persisted finding readback below remain proposals.
+Status: canvas workbench slice. A Canvas mode shows the mapped prototype and the selected object's logic side by side on one board, with a bottom toolbar holding Use, Select, Mark, and Hand plus zoom controls. Escape returns to Select. Persisted finding readback remains a proposal.
 
 The artifact is the main surface. A reviewer can use the prototype, point at a behavior, or open the logic behind it without learning the source tree first. The project map remains a peer entry for reviewers starting from a rule or module.
 

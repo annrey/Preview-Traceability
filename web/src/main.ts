@@ -9,15 +9,21 @@ import { displayContextLabel, edgeColor, edgeGroup, group, isRecord, neighborhoo
 type BundleVersion = Version & {capture?:unknown};
 type Bundle = {schemaVersion:number;versions:BundleVersion[]};
 const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-let bundle:Bundle, version:BundleVersion, selected='', mode='html', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
+let bundle:Bundle, version:BundleVersion, selected='', mode='canvas', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
 let previewMode:string|null=null;
 let canvasTool:CanvasTool='use';
 const canvasPins=new Map<string,Set<string>>();
 const pinned=(id:string)=>canvasPins.get(version.id)?.has(id)??false;
 const app=document.querySelector<HTMLDivElement>('#app')!;
-app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="project">Project Map</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><section id="impact-panel" aria-label="Reverse dependencies" hidden></section><div id="detail" aria-live="polite" tabindex="-1">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
+app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="canvas" class="active">Canvas</button><button data-mode="html">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="project">Project Map</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><section id="impact-panel" aria-label="Reverse dependencies" hidden></section><div id="detail" aria-live="polite" tabindex="-1">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
 const viewer=document.querySelector<HTMLDivElement>('#viewer')!;
 const detail=document.querySelector<HTMLDivElement>('#detail')!;
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&canvasTool!=='select'&&viewer.querySelector('[data-canvas-tool]')){
+    canvasTool='select';
+    renderCanvasDock();
+  }
+});
 const runs=new Map<string,AssemblyRun>();
 const canRunAssembly=()=>version.capture==null&&isAssemblySnapshot(previewMode,version);
 const currentRun=()=>canRunAssembly()?runs.get(version.id):undefined;
@@ -167,8 +173,9 @@ function wireAssembly(){
 }
 
 function activateCanvas(id?:string,action?:()=>void){
-  if(mode!=='html')return;
+  if(mode!=='html'&&mode!=='canvas')return;
   const intent=resolveCanvasIntent(canvasTool,!!action&&canRunAssembly());
+  if(intent==='pan')return;
   if(intent==='run'){action?.();return;}
   if(!id||!version.nodes.some(node=>node.id===id))return;
   if(intent==='mark'){
@@ -206,15 +213,17 @@ function renderCanvasDock(){
   viewer.querySelectorAll<HTMLElement>('[data-canvas-action]').forEach(reflectSelection);
   const hint=viewer.querySelector('#canvas-hint')!;
   hint.textContent=(runnable?'':'Read-only: ')+(canvasTool==='use'?'Run the built-in controls.'
-    :canvasTool==='select'?'Inspect a mapped object without running it.':'Pin a mapped object and open its local finding draft.');
+    :canvasTool==='select'?'Inspect a mapped object without running it.'
+    :canvasTool==='hand'?'Drag the board to pan.':'Pin a mapped object and open its local finding draft.');
+  viewer.querySelector('.canvas-board')?.classList.toggle('hand-cursor',canvasTool==='hand');
   const count=canvasPins.get(version.id)?.size??0;
   viewer.querySelector('#canvas-count')!.textContent=`${count} local ${count===1?'pin':'pins'}`;
 }
-function renderCapture(){
+function renderCapture(host:HTMLElement=viewer,withDock=true){
   const capture=readCapture(version.capture,version.nodes);
   const shell='<div class="flow-caption">CAPTURED PNG / READ-ONLY</div>';
   if(!capture){
-    viewer.innerHTML=shell+'<p class="empty">This capture is invalid. No image or hotspots are shown.</p>'+dock;
+    host.innerHTML=shell+'<p class="empty">This capture is invalid. No image or hotspots are shown.</p>'+(withDock?dock:'');
     return;
   }
   const nodes=new Map(version.nodes.map(node=>[node.id,node]));
@@ -234,7 +243,7 @@ function renderCapture(){
       <span>Mapped objects</span>
       ${contextual.map(({node})=>`<button type="button" data-node="${esc(node.id)}"
         aria-label="${esc(nodeCaption(node)+' · '+node.id)}">${esc(nodeCaption(node))}</button>`).join('')}
-    </div>`:''}${dock}`;
+    </div>`:''}${withDock?dock:''}`;
   const image=viewer.querySelector<HTMLImageElement>('#capture-image')!;
   const showImageError=()=>{
     if(!image.isConnected)return;
@@ -257,6 +266,93 @@ function wireCanvasDock(){
   renderCanvasDock();
 }
 
+let canvasZoom=1,canvasPan={x:0,y:0};
+function applyCanvasTransform(){
+  const stage=viewer.querySelector<HTMLElement>('.canvas-stage');
+  if(stage)stage.style.transform=`translate(${canvasPan.x}px, ${canvasPan.y}px) scale(${canvasZoom})`;
+}
+function setCanvasZoom(next:number){
+  canvasZoom=Math.min(2.5,Math.max(0.25,next));
+  const level=viewer.querySelector('#canvas-zoom');
+  if(level)level.textContent=`${Math.round(canvasZoom*100)}%`;
+  applyCanvasTransform();
+}
+function renderCanvasBoard(targets:Node[]){
+  canvasZoom=1;canvasPan={x:0,y:0};
+  viewer.innerHTML=`<div class="canvas-board" aria-label="Canvas workbench">
+    <div class="canvas-stage">
+      <section class="canvas-frame" aria-label="Mapped product prototype">
+        <header class="canvas-frame-head"><span>PRODUCT PROTOTYPE</span><b>${esc(version.label)}</b></header>
+        <div class="canvas-artifact"></div>
+      </section>
+      <section class="canvas-frame" aria-label="Logic behind the selected object">
+        <header class="canvas-frame-head"><span>LOGIC</span><b id="canvas-logic-focus"></b></header>
+        <div class="canvas-logic-head"><label>Relationships <select id="graph-filter"><option value="all">All</option><option value="logic">Logic</option><option value="evidence">Development Evidence</option></select></label><span id="graph-scope"></span></div>
+        <div id="logic-map"></div><div id="graph-relationships"></div>
+      </section>
+    </div>
+    <div class="canvas-toolbar" role="toolbar" aria-label="Canvas tools">
+      <button type="button" data-canvas-tool="use">Use</button>
+      <button type="button" data-canvas-tool="select">Select</button>
+      <button type="button" data-canvas-tool="mark">Mark</button>
+      <button type="button" data-canvas-tool="hand">Hand</button>
+      <span class="canvas-toolbar-sep" aria-hidden="true"></span>
+      <button type="button" id="canvas-zoom-out" aria-label="Zoom out">−</button>
+      <span id="canvas-zoom" role="status">100%</span>
+      <button type="button" id="canvas-zoom-in" aria-label="Zoom in">+</button>
+      <span id="canvas-hint" class="muted"></span><span id="canvas-count" role="status"></span>
+    </div>
+  </div>`;
+  const artifact=viewer.querySelector<HTMLElement>('.canvas-artifact')!;
+  if(version.capture!=null)renderCapture(artifact,false);
+  else if(canRunAssembly()){artifact.innerHTML=assemblyMarkup();wireAssembly();}
+  else artifact.innerHTML=genericMarkup(targets);
+  const filterSelect=viewer.querySelector<HTMLSelectElement>('#graph-filter')!;
+  filterSelect.value=filter;
+  filterSelect.onchange=()=>{filter=filterSelect.value as GraphFilter;renderLogicMap();choose(selected);};
+  renderLogicMap();
+  wireCanvasDock();
+  viewer.querySelector<HTMLButtonElement>('#canvas-zoom-out')!.onclick=()=>setCanvasZoom(canvasZoom/1.25);
+  viewer.querySelector<HTMLButtonElement>('#canvas-zoom-in')!.onclick=()=>setCanvasZoom(canvasZoom*1.25);
+  const board=viewer.querySelector<HTMLElement>('.canvas-board')!;
+  board.onpointerdown=event=>{
+    if(canvasTool!=='hand'||event.button!==0)return;
+    event.preventDefault();
+    board.classList.add('panning');
+    board.setPointerCapture(event.pointerId);
+    const startX=event.clientX-canvasPan.x,startY=event.clientY-canvasPan.y;
+    board.onpointermove=move=>{canvasPan={x:move.clientX-startX,y:move.clientY-startY};applyCanvasTransform();};
+    board.onpointerup=board.onpointercancel=()=>{
+      board.classList.remove('panning');
+      board.onpointermove=board.onpointerup=board.onpointercancel=null;
+    };
+  };
+}
+function assemblyMarkup(){
+  const hero=nodeFor(0),cta=nodeFor(1),flow=nodeFor(2);
+  return `<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / launch-preview</span><b>RUNNABLE PROTOTYPE</b></div>
+    <div class="mock">
+      <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
+      <button class="hero-anchor canvas-pin-target" data-node="${esc(hero?.id||'')}"><span class="anchor-label">${esc(hero?.id||'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label||'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
+      <section class="assembly-workbench" aria-label="Runnable assembly">
+        <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
+        <div class="assembly-actions">
+          <button type="button" class="mock-cta canvas-pin-target" id="run-assembly" data-canvas-action data-node="${esc(cta?.id||'')}">${esc(cta?.label||'Auto-assemble')}</button>
+          <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
+          <button type="button" class="assembly-control" id="inspect-logic" data-canvas-action data-node="${esc(cta?.id||'')}">Inspect Logic ↗</button>
+        </div>
+        <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
+      </section>
+      <button class="mock-card canvas-pin-target" data-node="${esc(flow?.id||'')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label||'Review before you publish')}</strong><span>${version.id==='v1'?'Confirm placement → Check the join':'Validate edge contact → Confirm placement'}</span></button>
+      <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
+    </div>`;
+}
+function genericMarkup(targets:Node[]){
+  return `<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / artifact-preview</span><b>READ-ONLY PREVIEW</b></div>
+    <div class="mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
+    ${targets.map(target=>`<button class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description||target.id)}</span></button>`).join('')}</div>`;
+}
+
 function reflectSelection(el:HTMLElement){
   const actionOnly=el.dataset.canvasAction!==undefined&&canvasTool==='use';
   const active=!actionOnly&&el.dataset.node===selected;
@@ -275,7 +371,7 @@ function choose(id:string){
   renderDetail();
   renderImpactControl();
   renderFinding();
-  if(changed && mode==='logic')renderLogicMap();
+  if(changed && (mode==='logic'||mode==='canvas'))renderLogicMap();
   if(changed && mode==='context'){renderRelationships();updateContext?.();}
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
   if(source && !source.isConnected && focusRegion){
@@ -286,7 +382,7 @@ function choose(id:string){
 }
 function wire(){
   document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action])').forEach(el=>{
-    el.onclick=()=>mode==='html'&&viewer.contains(el)?activateCanvas(el.dataset.node):choose(el.dataset.node!);
+    el.onclick=()=>(mode==='html'||mode==='canvas')&&viewer.contains(el)?activateCanvas(el.dataset.node):choose(el.dataset.node!);
   });
 }
 function inspectLogic(){
@@ -451,31 +547,14 @@ if(mode==='html'){
   if(version.capture!=null){
     renderCapture();
   }else if(canRunAssembly()){
-  const hero=nodeFor(0),cta=nodeFor(1),flow=nodeFor(2);
-  viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / launch-preview</span><b>RUNNABLE PROTOTYPE</b></div>
-    <div class="mock">
-      <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
-      <button class="hero-anchor canvas-pin-target" data-node="${esc(hero?.id||'')}"><span class="anchor-label">${esc(hero?.id||'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label||'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
-      <section class="assembly-workbench" aria-label="Runnable assembly">
-        <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
-        <div class="assembly-actions">
-          <button type="button" class="mock-cta canvas-pin-target" id="run-assembly" data-canvas-action data-node="${esc(cta?.id||'')}">${esc(cta?.label||'Auto-assemble')}</button>
-          <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
-          <button type="button" class="assembly-control" id="inspect-logic" data-canvas-action data-node="${esc(cta?.id||'')}">Inspect Logic ↗</button>
-        </div>
-        <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
-      </section>
-      <button class="mock-card canvas-pin-target" data-node="${esc(flow?.id||'')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label||'Review before you publish')}</strong><span>${version.id==='v1'?'Confirm placement → Check the join':'Validate edge contact → Confirm placement'}</span></button>
-      <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
-    </div>${dock}`;
+  viewer.innerHTML=assemblyMarkup()+dock;
   wireAssembly();
   }else{
-    viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / artifact-preview</span><b>READ-ONLY PREVIEW</b></div>
-      <div class="mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
-      ${targets.map(target=>`<button class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description||target.id)}</span></button>`).join('')}</div>${dock}`;
+    viewer.innerHTML=genericMarkup(targets)+dock;
   }
   wireCanvasDock();
 }
+if(mode==='canvas')renderCanvasBoard(targets);
 if(mode==='project')renderProjectMap();
 if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const schematic=canRunAssembly()?'\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm':'';const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+schematic;const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}
 
@@ -513,6 +592,8 @@ function renderRelationships(){
   const {nodes,edges,limited}=currentGraph();
   const byId=new Map(nodes.map(n=>[n.id,n]));
   document.querySelector('#graph-scope')!.textContent=`${nodes.length} nodes · ${edges.length} edges · up to 2 hops${limited?' · limited view':''}`;
+  const focusLabel=document.querySelector('#canvas-logic-focus');
+  if(focusLabel)focusLabel.textContent=version.nodes.find(n=>n.id===selected)?.label??'—';
   document.querySelector('#graph-relationships')!.innerHTML=`<details class="graph-links" open><summary>Relationship list</summary>${edges.map(e=>`<div class="graph-link"><button data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)} →</code><button data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('')||'<p class="muted">No connections match this filter for the selected node.</p>'}</details>`;
   wire();
 }

@@ -1,9 +1,9 @@
 import type { Edge, Version } from './graph';
 
-export type CanvasTool = 'use' | 'select' | 'mark';
+export type CanvasTool = 'use' | 'select' | 'mark' | 'hand';
 
-export function resolveCanvasIntent(tool: CanvasTool, runnable: boolean): 'run' | 'select' | 'mark' {
-  return tool === 'use' ? (runnable ? 'run' : 'select') : tool;
+export function resolveCanvasIntent(tool: CanvasTool, runnable: boolean): 'run' | 'select' | 'mark' | 'pan' {
+  return tool === 'use' ? (runnable ? 'run' : 'select') : tool === 'hand' ? 'pan' : tool;
 }
 
 const compare = (first: string, second: string) => first < second ? -1 : first > second ? 1 : 0;

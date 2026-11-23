@@ -10,6 +10,7 @@ test('canvas intent respects the selected tool and only runs runnable Use target
     assert.equal(resolveCanvasIntent('select', runnable), 'select');
     assert.equal(resolveCanvasIntent('mark', runnable), 'mark');
     assert.equal(resolveCanvasIntent('use', runnable), runnable ? 'run' : 'select');
+    assert.equal(resolveCanvasIntent('hand', runnable), 'pan');
   }
 });
 
