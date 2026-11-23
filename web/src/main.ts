@@ -22,6 +22,7 @@ document.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&canvasTool!=='select'&&viewer.querySelector('[data-canvas-tool]')){
     canvasTool='select';
     renderCanvasDock();
+    if(canRunAssembly())renderAssembly();
   }
 });
 const runs=new Map<string,AssemblyRun>();
@@ -210,6 +211,8 @@ function renderCanvasDock(){
   });
   viewer.querySelectorAll<HTMLElement>('.canvas-pin-target').forEach(target=>
     target.classList.toggle('canvas-pinned',pinned(target.dataset.node!)));
+  viewer.querySelectorAll<SVGElement>('#logic-map [data-node]').forEach(target=>
+    target.classList.toggle('logic-pinned',pinned(target.dataset.node!)));
   viewer.querySelectorAll<HTMLElement>('[data-canvas-action]').forEach(reflectSelection);
   const hint=viewer.querySelector('#canvas-hint')!;
   hint.textContent=(runnable?'':'Read-only: ')+(canvasTool==='use'?'Run the built-in controls.'
@@ -229,7 +232,7 @@ function renderCapture(host:HTMLElement=viewer,withDock=true){
   const nodes=new Map(version.nodes.map(node=>[node.id,node]));
   const hotspots=capture.hotspots.map(box=>({box,node:nodes.get(box.nodeId)!}));
   const contextual=hotspots.filter(({node})=>displayContextLabel(node.contextLabel));
-  viewer.innerHTML=shell+`<p id="capture-status" class="capture-status" role="status">Stored pixels only. ${capture.hotspots.length?'Select one of the explicitly mapped regions.':'No regions are mapped in this snapshot.'}</p>
+  host.innerHTML=shell+`<p id="capture-status" class="capture-status" role="status">Stored pixels only. ${capture.hotspots.length?'Select one of the explicitly mapped regions.':'No regions are mapped in this snapshot.'}</p>
     <div id="capture-frame" style="aspect-ratio:${capture.width}/${capture.height}">
       <img id="capture-image" src="${capture.imageSrc}" alt="Stored screenshot of ${esc(version.label)}">
       ${hotspots.map(({box,node})=>{
@@ -257,6 +260,7 @@ function renderCapture(host:HTMLElement=viewer,withDock=true){
 }
 function wireCanvasDock(){
   if(!canRunAssembly()&&canvasTool==='use')canvasTool='select';
+  if(!viewer.querySelector('[data-canvas-tool="hand"]')&&canvasTool==='hand')canvasTool='select';
   viewer.querySelectorAll<HTMLButtonElement>('[data-canvas-tool]').forEach(button=>button.onclick=()=>{
     if(button.disabled)return;
     canvasTool=button.dataset.canvasTool as CanvasTool;
@@ -317,6 +321,7 @@ function renderCanvasBoard(targets:Node[]){
   const board=viewer.querySelector<HTMLElement>('.canvas-board')!;
   board.onpointerdown=event=>{
     if(canvasTool!=='hand'||event.button!==0)return;
+    if((event.target as HTMLElement).closest('.canvas-toolbar'))return;
     event.preventDefault();
     board.classList.add('panning');
     board.setPointerCapture(event.pointerId);
@@ -622,7 +627,8 @@ function renderLogicMap(){
   const mount=document.querySelector('#logic-map')!;
   mount.innerHTML=`<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94aabd"/></marker></defs>${layers.map((label,i)=>`<rect class="map-column" x="${i*255+15}" y="11" width="240" height="${height-23}" rx="8"/><text class="map-layer" text-anchor="middle" x="${i*255+135}" y="36">${label}</text>`).join('')}${connections}${cards}</svg>`;
   mount.querySelectorAll<SVGGElement>('[data-node]').forEach(el=>{
-    el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}};
+    el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();
+      (mode==='html'||mode==='canvas')&&viewer.contains(el)?activateCanvas(el.dataset.node):choose(el.dataset.node!);}};
   });
   renderRelationships();
 
