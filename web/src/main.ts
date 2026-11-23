@@ -640,10 +640,11 @@ function spaceDiff(){
   // A link whose only change is the inferred flag appears as added+removed on
   // the same path; keep the new-state link and drop the overlapping old one.
   const removedEdges=d.removedEdges.filter(e=>(filter==='all'||edgeGroup(e)===filter)&&!addedPaths.has(`${e.from}→${e.to}→${e.type}`));
+  const flippedEdges=addedEdges.filter(a=>d.removedEdges.some(r=>r.from===a.from&&r.to===a.to&&r.type===a.type));
   const contextIds=new Set([...removedEdges,...addedEdges].flatMap(e=>[e.from,e.to]));
   const ghostIds=new Set(d.removed.filter(id=>!visible.has(id)));
   const context=new Set([...contextIds].filter(id=>!visible.has(id)&&!ghostIds.has(id)));
-  return {other,d,addedEdges,removedEdges,diff:{added:new Set(d.added),removed:new Set(d.removed),changed:new Set(d.changed),addedEdges,removedEdges,ghosts:other.nodes.filter(n=>ghostIds.has(n.id)),context:version.nodes.filter(n=>context.has(n.id))}};
+  return {other,d,addedEdges,removedEdges,flippedEdges,diff:{added:new Set(d.added),removed:new Set(d.removed),changed:new Set(d.changed),addedEdges,removedEdges,ghosts:other.nodes.filter(n=>ghostIds.has(n.id)),context:version.nodes.filter(n=>context.has(n.id))}};
 }
 
 function spaceOptions():SpaceOptions{
@@ -684,8 +685,9 @@ function startTour(){
     ...d.added.map(id=>({id,title:'Added',detail:`${cap(id)} is new in ${version.label}.`})),
     ...d.changed.map(id=>({id,title:'Changed',detail:`${cap(id)} differs from ${other.label}.`})),
     ...d.removed.map(id=>({id,title:'Removed',detail:`${cap(id)} existed in ${other.label} only.`})),
-    ...s.addedEdges.map(e=>({id:anchor(e),title:'New link',detail:`${link(e)} is new in ${version.label}.`})),
+    ...s.addedEdges.filter(e=>!s.flippedEdges.includes(e)).map(e=>({id:anchor(e),title:'New link',detail:`${link(e)} is new in ${version.label}.`})),
     ...s.removedEdges.map(e=>({id:anchor(e),title:'Removed link',detail:`${link(e)} existed in ${other.label} only.`})),
+    ...s.flippedEdges.map(e=>({id:anchor(e),title:'Inference changed',detail:`${link(e)} — ${isInferredEdge(e)?`confirmed in ${other.label}`:`inferred in ${other.label}`}.`})),
   ];
   tourIndex=-1;
   renderTourStep(1);
