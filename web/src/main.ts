@@ -630,26 +630,28 @@ function renderLogicMap(){
 
 }
 
+function spaceDiff(){
+  const other=spaceCompare?bundle.versions.find(v=>v.id===spaceCompare&&v.id!==version.id):undefined;
+  if(!other)return null;
+  const d=diffVersions(other,version);
+  const visible=new Set(currentGraph().nodes.map(n=>n.id));
+  const removedEdges=d.removedEdges.filter(e=>filter==='all'||edgeGroup(e)===filter);
+  const addedEdges=d.addedEdges.filter(e=>filter==='all'||edgeGroup(e)===filter);
+  const contextIds=new Set([...removedEdges,...addedEdges].flatMap(e=>[e.from,e.to]));
+  const ghostIds=new Set(d.removed.filter(id=>!visible.has(id)));
+  const context=new Set([...contextIds].filter(id=>!visible.has(id)&&!ghostIds.has(id)));
+  return {other,d,addedEdges,removedEdges,diff:{added:new Set(d.added),removed:new Set(d.removed),changed:new Set(d.changed),addedEdges,removedEdges,ghosts:other.nodes.filter(n=>ghostIds.has(n.id)),context:version.nodes.filter(n=>context.has(n.id))}};
+}
+
 function spaceOptions():SpaceOptions{
   const {nodes,edges}=currentGraph();
-  const other=spaceCompare?bundle.versions.find(v=>v.id===spaceCompare&&v.id!==version.id):undefined;
-  const diff=other?(()=>{
-    const d=diffVersions(other,version);
-    const visible=new Set(nodes.map(n=>n.id));
-    const removedEdges=d.removedEdges.filter(e=>filter==='all'||edgeGroup(e)===filter);
-    const addedEdges=d.addedEdges.filter(e=>filter==='all'||edgeGroup(e)===filter);
-    const contextIds=new Set([...removedEdges,...addedEdges].flatMap(e=>[e.from,e.to]));
-    const ghostIds=new Set([...d.removed,...contextIds].filter(id=>!visible.has(id)));
-    return {added:new Set(d.added),removed:new Set(d.removed),changed:new Set(d.changed),addedEdges,removedEdges,ghosts:other.nodes.filter(n=>ghostIds.has(n.id))};
-  })():null;
-  return {nodes,edges,selected,diff,onSelect:id=>activateCanvas(id)};
+  return {nodes,edges,selected,diff:spaceDiff()?.diff??null,onSelect:id=>activateCanvas(id)};
 }
 
 function updateTourButton(){
   const btn=viewer.querySelector<HTMLButtonElement>('#space-tour');if(!btn)return;
-  const other=spaceCompare?bundle.versions.find(v=>v.id===spaceCompare):undefined;
-  const d=other?diffVersions(other,version):null;
-  const count=d?d.added.length+d.removed.length+d.changed.length:0;
+  const s=spaceDiff();
+  const count=s?s.d.added.length+s.d.removed.length+s.d.changed.length+s.addedEdges.length+s.removedEdges.length:0;
   btn.hidden=!count;
   btn.textContent=`Walk through ${count} change${count===1?'':'s'}`;
 }
@@ -670,13 +672,17 @@ function renderTourStep(dir:number){
   spaceHandle?.flyTo(step.id);
 }
 function startTour(){
-  const other=spaceCompare?bundle.versions.find(v=>v.id===spaceCompare):undefined;if(!other)return;
-  const d=diffVersions(other,version);
+  const s=spaceDiff();if(!s)return;
+  const {other,d}=s;
   const cap=(id:string)=>nodeCaption(version.nodes.find(n=>n.id===id)??other.nodes.find(n=>n.id===id)??{label:id});
+  const link=(e:Edge)=>`${cap(e.from)} → ${cap(e.to)} · ${e.type}${isInferredEdge(e)?' · inferred':''}`;
+  const anchor=(e:Edge)=>e.from;
   tourSteps=[
     ...d.added.map(id=>({id,title:'Added',detail:`${cap(id)} is new in ${version.label}.`})),
     ...d.changed.map(id=>({id,title:'Changed',detail:`${cap(id)} differs from ${other.label}.`})),
     ...d.removed.map(id=>({id,title:'Removed',detail:`${cap(id)} existed in ${other.label} only.`})),
+    ...s.addedEdges.map(e=>({id:anchor(e),title:'New link',detail:`${link(e)} is new in ${version.label}.`})),
+    ...s.removedEdges.map(e=>({id:anchor(e),title:'Removed link',detail:`${link(e)} existed in ${other.label} only.`})),
   ];
   tourIndex=-1;
   renderTourStep(1);

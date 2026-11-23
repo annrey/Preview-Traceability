@@ -6,7 +6,10 @@ export type SpaceDiff = {
   changed: Set<string>;
   addedEdges: Edge[];
   removedEdges: Edge[];
+  /** Removed objects — rendered as red wireframe ghosts. */
   ghosts: Node[];
+  /** Surviving objects outside the neighborhood pulled in for diff links — neutral wireframe. */
+  context: Node[];
 } | null;
 
 export type SpaceOptions = {
@@ -27,7 +30,7 @@ export type SpaceHandle = {
 };
 
 type Vec3 = { x: number; y: number; z: number };
-type SimNode = { id: string; node: Node; pos: Vec3; vel: Vec3; fixed?: boolean; ghost: boolean };
+type SimNode = { id: string; node: Node; pos: Vec3; vel: Vec3; fixed?: boolean; ghost: boolean; context: boolean };
 
 const seed = (s: string) => {
   let h = 2166136261;
@@ -93,11 +96,15 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
         const a = seed(node.id) * Math.PI * 2, b = Math.acos(2 * seed(node.id + ':e') - 1), r = 7 + seed(node.id + ':r') * 5;
         return { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(node)] * (0.4 + seed(node.id + ':y') * 0.4), z: r * Math.sin(b) * Math.sin(a) };
       })();
-      state.sim.push({ id: node.id, node, pos: { ...pos }, vel: prev?.vel ?? { x: 0, y: 0, z: 0 }, ghost: false });
+      state.sim.push({ id: node.id, node, pos: { ...pos }, vel: prev?.vel ?? { x: 0, y: 0, z: 0 }, ghost: false, context: false });
     }
     for (const ghost of diff?.ghosts ?? []) {
       const a = seed(ghost.id) * Math.PI * 2, b = Math.acos(2 * seed(ghost.id + ':e') - 1), r = 8 + seed(ghost.id + ':r') * 4;
-      state.sim.push({ id: ghost.id, node: ghost, pos: { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(ghost)] * 0.5, z: r * Math.sin(b) * Math.sin(a) }, vel: { x: 0, y: 0, z: 0 }, ghost: true });
+      state.sim.push({ id: ghost.id, node: ghost, pos: { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(ghost)] * 0.5, z: r * Math.sin(b) * Math.sin(a) }, vel: { x: 0, y: 0, z: 0 }, ghost: true, context: false });
+    }
+    for (const ctx of diff?.context ?? []) {
+      const a = seed(ctx.id) * Math.PI * 2, b = Math.acos(2 * seed(ctx.id + ':e') - 1), r = 8 + seed(ctx.id + ':r') * 4;
+      state.sim.push({ id: ctx.id, node: ctx, pos: { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(ctx)] * 0.5, z: r * Math.sin(b) * Math.sin(a) }, vel: { x: 0, y: 0, z: 0 }, ghost: false, context: true });
     }
     const byId = new Map(state.sim.map(n => [n.id, n]));
     state.edges = [
@@ -107,17 +114,18 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
 
     for (const sn of state.sim) {
       const n = sn.node;
-      const isGhost = sn.ghost;
       const geo = new THREE.SphereGeometry(0.42, 24, 16);
-      const mat = isGhost
+      const mat = sn.ghost
         ? new THREE.MeshBasicMaterial({ color: '#e08a7d', wireframe: true, transparent: true, opacity: 0.5 })
-        : new THREE.MeshBasicMaterial({ color: nodeColor(n), transparent: true, opacity: n.status === 'missing' ? 0.9 : 1 });
+        : sn.context
+          ? new THREE.MeshBasicMaterial({ color: '#6c7f8c', wireframe: true, transparent: true, opacity: 0.45 })
+          : new THREE.MeshBasicMaterial({ color: nodeColor(n), transparent: true, opacity: n.status === 'missing' ? 0.9 : 1 });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(sn.pos.x, sn.pos.y, sn.pos.z);
       mesh.userData.id = sn.id;
-      mesh.userData.ghost = sn.ghost;
+      mesh.userData.ghost = sn.ghost || sn.context;
       resources.push(geo, mat); scene.add(mesh);
-      const label = sprite(nodeCaption(n), isGhost ? '#c99790' : nodeColor(n), 3.4);
+      const label = sprite(nodeCaption(n), sn.ghost ? '#c99790' : sn.context ? '#93a7b5' : nodeColor(n), 3.4);
       label.position.y = 0.85;
       mesh.add(label);
       let ring: InstanceType<typeof THREE.Mesh> | undefined;
@@ -136,7 +144,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       const mat = link.removed
         ? new THREE.LineDashedMaterial({ color: '#8c7f78', dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.4 })
         : link.added
-          ? new THREE.LineBasicMaterial({ color: '#7be3a3', transparent: true, opacity: 0.9 })
+          ? inferred
+            ? new THREE.LineDashedMaterial({ color: '#7be3a3', dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.7 })
+            : new THREE.LineBasicMaterial({ color: '#7be3a3', transparent: true, opacity: 0.9 })
         : inferred
           ? new THREE.LineDashedMaterial({ color: edgeColor(link.e), dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.45 })
           : new THREE.LineBasicMaterial({ color: edgeColor(link.e), transparent: true, opacity: 0.7 });
@@ -237,7 +247,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   // Picking + dragging
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
   let downX = 0, downY = 0, dragged: SimNode | null = null;
-  const toSim = (o: InstanceType<typeof THREE.Object3D>) => state.sim.find(n => n.id === o.userData.id && !n.ghost);
+  const toSim = (o: InstanceType<typeof THREE.Object3D>) => state.sim.find(n => n.id === o.userData.id && !n.ghost && !n.context);
   renderer.domElement.onpointerdown = e => {
     downX = e.clientX; downY = e.clientY; fly = null;
     const rect = renderer.domElement.getBoundingClientRect();
