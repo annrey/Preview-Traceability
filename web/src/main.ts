@@ -11,7 +11,7 @@ type BundleVersion = Version & {capture?:unknown};
 type Bundle = {schemaVersion:number;versions:BundleVersion[]};
 const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 let bundle:Bundle, version:BundleVersion, selected='', mode='space', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
-let spaceHandle:SpaceHandle|undefined, spaceCompare='', tourIndex=-1, tourSteps:{id:string;title:string;detail:string}[]=[];
+let spaceHandle:SpaceHandle|undefined, spaceCompare='', tourIndex=-1, tourSteps:{id:string;title:string;detail:string}[]=[], protoObserver:ResizeObserver|undefined;
 let previewMode:string|null=null;
 let canvasTool:CanvasTool='use';
 const canvasPins=new Map<string,Set<string>>();
@@ -658,6 +658,11 @@ function updateTourButton(){
   const count=s?s.d.added.length+s.d.removed.length+s.d.changed.length+s.addedEdges.length+s.removedEdges.length:0;
   btn.hidden=!count;
   btn.textContent=`Walk through ${count} change${count===1?'':'s'}`;
+  syncProtoTop();
+}
+function syncProtoTop(){
+  const hud=viewer.querySelector<HTMLElement>('.space-hud'),proto=viewer.querySelector<HTMLElement>('.space-proto');
+  if(hud&&proto)proto.style.top=`${hud.offsetTop+hud.offsetHeight+10}px`;
 }
 function renderTourStep(dir:number){
   tourIndex=Math.min(tourSteps.length-1,Math.max(0,tourIndex+dir));
@@ -694,7 +699,7 @@ function startTour(){
 }
 
 async function renderSpaceView(gen:number){
-  tourIndex=-1;tourSteps=[];
+  tourIndex=-1;tourSteps=[];protoObserver?.disconnect();protoObserver=undefined;
   const others=bundle.versions.filter(v=>v.id!==version.id);
   if(!others.some(v=>v.id===spaceCompare))spaceCompare='';
   const targets=version.nodes.filter(n=>n.kind==='target');
@@ -745,6 +750,8 @@ async function renderSpaceView(gen:number){
   wire();
   const mount=viewer.querySelector<HTMLElement>('#space-scene')!;
   try{
+    const hud=viewer.querySelector<HTMLElement>('.space-hud');
+    if(hud)protoObserver=new ResizeObserver(syncProtoTop),protoObserver.observe(hud);
     const handle=await createSpace(mount,spaceOptions());
     if(gen!==generation){handle.dispose();return;}
     spaceHandle=handle;
