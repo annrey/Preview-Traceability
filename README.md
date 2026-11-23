@@ -58,7 +58,7 @@ See [the graph contract and walkthrough](docs/classified-graph.md).
 - **CLI:** use `validate <bundle.json>`, `inspect <bundle.json> <version-id> <object-id>`, or `serve [bundle.json]` after `cargo run --locked --`.
 - **Agent workflow:** use the [opt-in review skill](skills/preview-traceability/SKILL.md) and [review guide](docs/review-workflow.md) with a selected bundle. They do not launch an agent or scan session directories.
 
-The existing-project example uses an explicit manual mapping. Live Codex and OpenCode ingestion and persistent issue annotation are not implemented.
+Only the built-in demo can run the synthetic assembly. An explicitly supplied bundle is read-only, even if it uses the same snapshot and object IDs. Live Codex and OpenCode ingestion and persistent issue annotation are not implemented.
 
 ## Findings and repair handoff
 
@@ -66,4 +66,4 @@ Use **Log a finding** on a selected object or runtime candidate, then download t
 
 ## Agent boundaries
 
-Rust validates and produces the versioned review report; the Markdown skill guides an explicitly invoked Codex or OpenCode review. A valid object with no direct links is not a validation failure. Read [Rust Core, Skill, and Agent](docs/agent-contract.md) for the three CLI outcomes and the division of responsibilities.
+Rust validates inputs and reports what was linked. The Skill tells Codex or OpenCode how to review, and the Agent judges what the evidence supports. See [Rust, Skill, and Agent](docs/agent-contract.md) for the result contract.

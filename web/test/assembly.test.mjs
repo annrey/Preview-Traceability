@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { assemble, fixtureCore, fixtureCandidates, isAssemblySnapshot } from '../src/assembly.ts';
 
 test('first run rejects A for overlap and installs edge-adjacent B without moving the core',()=>{
@@ -27,10 +28,21 @@ test('assembly stops at the first legal candidate',()=>{
   assert.equal(run.observations.length,1);
 });
 
-test('execution is only available for the known assembly snapshot',()=>{
+test('same snapshot and node IDs do not authorize assembly execution',()=>{
   const nodes=['target:hero','target:cta','target:flow-review','component:assembly-panel','service:placement','data:assembly-layout'].map(id=>({id}));
-  assert(isAssemblySnapshot({id:'v2',nodes}));
-  assert(!isAssemblySnapshot({id:'v1',nodes}));
-  assert(!isAssemblySnapshot({id:'v2',nodes:nodes.slice(0,3)}));
-  assert(!isAssemblySnapshot({id:'v2',nodes:[{id:'target:imported-app'}]}));
+  const lookalike={id:'v2',nodes};
+  for(const mode of ['read-only',null,'unknown','Assembly-Demo','assembly-demo, read-only']){
+    assert(!isAssemblySnapshot(mode,lookalike));
+  }
+  assert(!isAssemblySnapshot('assembly-demo',{id:'v2',nodes:nodes.slice(0,3)}));
+});
+
+test('exact fixture is read-only when imported; the built-in mode enables only v2',()=>{
+  const {versions:[v1,v2]}=JSON.parse(readFileSync(new URL('../../examples/demo.bundle.json',import.meta.url),'utf8'));
+  assert.equal(v1.id,'v1');
+  assert.equal(v2.id,'v2');
+  assert(!isAssemblySnapshot('read-only',v2));
+  assert(!isAssemblySnapshot(null,v2));
+  assert(!isAssemblySnapshot('assembly-demo',v1));
+  assert(isAssemblySnapshot('assembly-demo',v2));
 });

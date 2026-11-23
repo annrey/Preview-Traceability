@@ -49,8 +49,8 @@ const assemblyNodeIds=[
   'component:assembly-panel','service:placement','data:assembly-layout',
 ];
 
-export function isAssemblySnapshot(snapshot:{id:string;nodes:readonly {id:string}[]}):boolean{
-  if(snapshot.id!=='v2')return false;
+export function isAssemblySnapshot(previewMode:string|null,snapshot:{id:string;nodes:readonly {id:string}[]}):boolean{
+  if(previewMode!=='assembly-demo'||snapshot.id!=='v2')return false;
   const nodeIds=new Set(snapshot.nodes.map(node=>node.id));
   return assemblyNodeIds.every(id=>nodeIds.has(id));
 }

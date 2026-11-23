@@ -5,11 +5,14 @@ import { edgeColor, edgeGroup, group, isRecord, neighborhood, nodeColor, trace, 
 type Bundle = {schemaVersion:number;versions:Version[]};
 const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 let bundle:Bundle, version:Version, selected='', mode='html', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
+let previewMode:string|null=null;
 const app=document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><div id="detail" aria-live="polite">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
 const viewer=document.querySelector<HTMLDivElement>('#viewer')!;
 const detail=document.querySelector<HTMLDivElement>('#detail')!;
 const runs=new Map<string,AssemblyRun>();
+const canRunAssembly=()=>isAssemblySnapshot(previewMode,version);
+const currentRun=()=>canRunAssembly()?runs.get(version.id):undefined;
 let runNumber=0;
 const findingEditor=document.querySelector<HTMLElement>('#finding-editor')!;
 const findingFields=['title','reproduction','expected','actual'] as const;
@@ -25,7 +28,7 @@ function renderFinding(){
     return;
   }
   const snapshotId=version.id;
-  const run=runs.get(snapshotId);
+  const run=currentRun();
   const draftKey=JSON.stringify([snapshotId,node.id]);
   const renderKey=JSON.stringify([draftKey,run?.id]);
   if(renderedFindingKey===renderKey)return;
@@ -112,7 +115,7 @@ const cellsText=(cells:readonly Cell[])=>cells.map(([x,y])=>`[${x}, ${y}]`).join
 function renderAssembly(){
   const board=document.querySelector('#assembly-board');
   const summary=document.querySelector('#runtime-observations');
-  const run=runs.get(version.id);
+  const run=currentRun();
   if(board){
     const core=run?.core??fixtureCore;
     board.innerHTML=[0,1,2].map(x=>{
@@ -137,7 +140,7 @@ function wireAssembly(){
   const start=document.querySelector<HTMLButtonElement>('#run-assembly')!;
   const reset=document.querySelector<HTMLButtonElement>('#reset-assembly')!;
   start.onclick=()=>{
-    if(runs.has(version.id))return;
+    if(!canRunAssembly()||currentRun())return;
     const id=`local-run-${String(++runNumber).padStart(3,'0')}`;
     runs.set(version.id,assemble(id,version.id));
     renderAssembly();renderFinding();reset.focus();
@@ -201,13 +204,13 @@ function renderDetail(){
 }
 function nodeFor(index:number){const ids=['target:hero','target:cta','target:flow-review'];return version.nodes.find(n=>n.id===ids[index]);}
 let generation=0;
-async function renderView(){generation++;const gen=generation;updateContext=undefined;viewer.className=mode;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',(b as HTMLElement).dataset.mode===mode));
+async function renderView(){if(!bundle)return;generation++;const gen=generation;updateContext=undefined;viewer.className=mode;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',(b as HTMLElement).dataset.mode===mode));
 const targets=version.nodes.filter(n=>n.kind==='target');document.querySelector('#targets')!.innerHTML=version.nodes.map(nodeButton).join('');
 const initial=version.nodes.some(node=>node.id===selected)?selected:targets[0]?.id||version.nodes[0]?.id||'';
 selected=initial;
 renderFinding();
 if(mode==='html'){
-  if(isAssemblySnapshot(version)){
+  if(canRunAssembly()){
   const hero=nodeFor(0),cta=nodeFor(1),flow=nodeFor(2);
   viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / launch-preview</span><b>RUNNABLE PROTOTYPE</b></div>
     <div class="mock">
@@ -232,12 +235,12 @@ if(mode==='html'){
       ${targets.map(target=>`<button class="mock-card" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description||target.id)}</span></button>`).join('')}</div>`;
   }
 }
-if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const schematic=isAssemblySnapshot(version)?'\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm':'';const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+schematic;const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}
+if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const schematic=canRunAssembly()?'\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm':'';const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+schematic;const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}
 
 if(mode==='logic'||mode==='context'){
   viewer.innerHTML=`<div class="flow-caption">${mode==='logic'?'2D / LOGIC MAP':'3D / CLASSIFIED CONTEXT'} <span>${mode==='logic'?'select a node to refocus':'drag to orbit · scroll to zoom'}</span></div>
   <div class="graph-tools"><label>Relationships <select id="graph-filter"><option value="all">All</option><option value="logic">Logic</option><option value="evidence">Development Evidence</option></select></label><span id="graph-scope"></span></div>
-  ${isAssemblySnapshot(version)?'<section id="runtime-observations" class="runtime-observations graph-runtime" aria-label="Runtime observations" aria-live="polite"></section>':''}
+  ${canRunAssembly()?'<section id="runtime-observations" class="runtime-observations graph-runtime" aria-label="Runtime observations" aria-live="polite"></section>':''}
   <div id="${mode==='logic'?'logic-map':'scene'}"></div><div id="graph-relationships"></div>`;
   renderAssembly();
   const select=document.querySelector<HTMLSelectElement>('#graph-filter')!;
@@ -397,6 +400,24 @@ async function render3D(gen:number){
   try{resize();rebuild();}catch(error){cleanup3D();cleanup3D=undefined;updateContext=undefined;throw error;}
 }
 document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.onclick=()=>{cleanup3D?.();cleanup3D=undefined;mode=b.dataset.mode!;void renderView();});
-document.querySelector<HTMLSelectElement>('#version')!.onchange=e=>{cleanup3D?.();cleanup3D=undefined;version=bundle.versions.find(v=>v.id===(e.target as HTMLSelectElement).value)!;if(!version.nodes.some(n=>n.id===selected))selected=version.nodes.find(n=>n.kind==='target')?.id||'';void renderView();};
-async function init(){try{let response:Response;try{response=await fetch('/api/bundle',{headers:{Accept:'application/json'}});}catch{response=await fetch(new URL('../../examples/demo.bundle.json',import.meta.url));}if(response.status===404||(import.meta.env.DEV&&!response.headers.get('content-type')?.includes('application/json')&&response.ok)){response=await fetch(new URL('../../examples/demo.bundle.json',import.meta.url));}if(!response.ok)throw new Error(`HTTP ${response.status}`);bundle=await response.json();if(bundle.schemaVersion!==1||!Array.isArray(bundle.versions)||!bundle.versions.length)throw new Error('Expected schemaVersion 1 with nonempty versions');version=bundle.versions.find(v=>v.id==='v2')??bundle.versions[0];document.querySelector('#version')!.innerHTML=bundle.versions.map(v=>`<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');document.querySelector<HTMLSelectElement>('#version')!.value=version.id;await renderView();}catch(e){viewer.innerHTML=`<div class="empty"><h2>Bundle could not be loaded</h2><p>${esc(String(e))}</p><p>Provide examples/demo.bundle.json and reload. No synthetic evidence has been silently substituted.</p></div>`;detail.textContent='No data loaded.';}}
+document.querySelector<HTMLSelectElement>('#version')!.onchange=e=>{if(!bundle)return;cleanup3D?.();cleanup3D=undefined;version=bundle.versions.find(v=>v.id===(e.target as HTMLSelectElement).value)!;if(!version.nodes.some(n=>n.id===selected))selected=version.nodes.find(n=>n.kind==='target')?.id||'';void renderView();};
+async function init(){
+  try{
+    const response=await fetch('/api/bundle',{headers:{Accept:'application/json'}});
+    if(!response.ok)throw new Error(`HTTP ${response.status}`);
+    const loaded:Bundle=await response.json();
+    if(loaded?.schemaVersion!==1||!Array.isArray(loaded.versions)||!loaded.versions.length)throw new Error('Expected schemaVersion 1 with nonempty versions');
+    bundle=loaded;
+    previewMode=response.headers.get('X-Preview-Mode');
+    document.querySelector('.top-right .badge')!.textContent=previewMode==='assembly-demo'?'BUILT-IN SYNTHETIC DEMO':'LOCAL READ-ONLY REVIEW';
+    version=bundle.versions.find(v=>v.id==='v2')??bundle.versions[0];
+    const select=document.querySelector<HTMLSelectElement>('#version')!;
+    select.innerHTML=bundle.versions.map(v=>`<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
+    select.value=version.id;
+    await renderView();
+  }catch(e){
+    viewer.innerHTML=`<div class="empty"><h2>Bundle could not be loaded</h2><p>${esc(String(e))}</p><p>Check the local bundle server and reload. No synthetic evidence has been substituted.</p></div>`;
+    detail.textContent='No data loaded.';
+  }
+}
 void init();

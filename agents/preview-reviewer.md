@@ -8,4 +8,4 @@
 
 **Output:** Reproduction steps; expected and actual behavior; snapshot, object, and reported run IDs; direct evidence or an explicit gap; the smallest useful next check.
 
-**Stop:** If the anchor cannot be verified, report the missing input. If the anchor is valid but has no direct records, say so and do not infer an agent or cause. Review only; no edits, publication, or additional session collection unless requested.
+**Stop:** If the CLI fails, report the error and stop tracing that anchor. If it reports `noDirectLinks`, report the gap without inferring an agent or cause. Review only; no edits, publication, or additional session collection unless requested.

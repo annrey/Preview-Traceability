@@ -4,13 +4,13 @@ Preview-Traceability serves two entry points that share a graph and evidence mod
 
 ## New: use the feature first
 
-Run the built-in Auto-assemble prototype. One attempt overlaps the core and is rejected; a valid placement actually updates the board. Open Inspect Logic to see the resulting runtime observations and the separate development graph. Return to the prototype without starting the run again. The built-in behavior is synthetic and does not prove a historical Codex action.
+Start the server without a bundle path and run the built-in Auto-assemble prototype in v2. One attempt overlaps the core and is rejected; a valid placement actually updates the board. Open Inspect Logic to see the resulting runtime observations and the separate development graph. Return to the prototype without starting the run again. The built-in behavior is synthetic and does not prove a historical Codex action.
 
 A review finding about a runtime candidate should be anchored to the snapshot, stable object ID, run ID, and candidate ID. A button ID alone cannot identify a particular placement attempt. The viewer does not yet persist review annotations across reloads or versions.
 
 ## Existing: start from a selected bundle
 
-Serve the included order-review bundle to exercise the same graph with a different project. This is a manually mapped, read-only representation, not an automatic website or repository importer:
+Serve the included order-review bundle to exercise the same graph with a different project. Explicitly supplied bundles are always read-only, even if they match the built-in demo. This example is manually mapped; it does not import a website or repository automatically:
 
 ```sh
 cargo run --locked -- validate examples/existing.bundle.json
@@ -38,4 +38,4 @@ Select an object, then optionally attach the current run and a candidate. Open *
 cargo run --locked -- review examples/demo.bundle.json examples/demo.finding.json
 ```
 
-For a real review, replace both paths with the chosen local bundle and downloaded finding. The CLI verifies that the snapshot and object exist in that bundle and lists direct graph edges and explicitly linked record IDs. It does not authenticate the reported run/candidate, independently verify the text, identify a root cause, or launch an agent. Identical snapshot and object IDs in different bundles do not prove these are the original files; keep the finding with the bundle you reviewed.
+For a real review, replace both paths with the chosen local bundle and downloaded finding. If the anchor resolves, the CLI reports `directLinksFound` or `noDirectLinks` and lists direct graph edges and record IDs. A nonzero exit produces no report. It does not authenticate the reported run/candidate, independently verify the text, identify a root cause, or launch an agent. Identical snapshot and object IDs in different bundles do not prove these are the original files; keep the finding with the bundle you reviewed.

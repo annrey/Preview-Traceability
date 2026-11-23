@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    env, fs, io,
+    env, fmt, fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
 };
@@ -9,7 +9,7 @@ use axum::{
     body::Bytes, extract::State, http::header::CONTENT_TYPE, response::IntoResponse, routing::get,
     Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tower_http::services::ServeDir;
 
@@ -32,7 +32,7 @@ struct Bundle {
     versions: Vec<Version>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Finding {
     schema_version: u64,
@@ -43,13 +43,68 @@ struct Finding {
     actual: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FindingAnchor {
     snapshot_id: String,
     object_id: String,
-    run_id: Option<String>,
-    candidate_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    run_id: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    candidate_id: Option<Option<String>>,
+}
+
+// Preserve the existing wire distinction between an omitted field and explicit null.
+fn present_option<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewReport<'a> {
+    schema_version: u64,
+    version_id: &'a str,
+    finding: Finding,
+    object: &'a Node,
+    incoming_edges: Vec<&'a Edge>,
+    outgoing_edges: Vec<&'a Edge>,
+    linked_record_ids: BTreeSet<&'a str>,
+    link_status: LinkStatus,
+    scope: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum LinkStatus {
+    DirectLinksFound,
+    NoDirectLinks,
+}
+
+#[derive(Debug)]
+enum ReviewError {
+    InvalidFinding(String),
+    AnchorNotFound(String),
+}
+
+impl fmt::Display for ReviewError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidFinding(reason) => write!(f, "invalid finding: {reason}"),
+            Self::AnchorNotFound(reason) => {
+                write!(f, "anchor not found in selected bundle: {reason}")
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -60,16 +115,20 @@ struct Version {
     edges: Vec<Edge>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Node {
     id: String,
     label: String,
     kind: NodeKind,
-    #[serde(rename = "status")]
-    _status: Option<NodeStatus>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    status: Option<Option<NodeStatus>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum NodeKind {
     Target,
@@ -83,14 +142,14 @@ enum NodeKind {
     Action,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum NodeStatus {
     Supported,
     Missing,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Edge {
     from: String,
     to: String,
@@ -98,7 +157,7 @@ struct Edge {
     relation: Relation,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Relation {
     SupportedBy,
@@ -185,8 +244,14 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-async fn get_bundle(State(bytes): State<Bytes>) -> impl IntoResponse {
-    ([(CONTENT_TYPE, "application/json; charset=utf-8")], bytes)
+async fn get_bundle(State((bytes, mode)): State<(Bytes, &'static str)>) -> impl IntoResponse {
+    (
+        [
+            (CONTENT_TYPE.as_str(), "application/json; charset=utf-8"),
+            ("x-preview-mode", mode),
+        ],
+        bytes,
+    )
 }
 
 fn read_bundle(path: &Path) -> io::Result<Vec<u8>> {
@@ -228,20 +293,26 @@ fn inspect(bundle: &Value, version_id: &str, object_id: &str) -> Result<Value, S
     }))
 }
 
-fn review(bundle: &Value, finding_bytes: &[u8]) -> Result<Value, String> {
+fn review<'a>(bundle: &'a Bundle, finding_bytes: &[u8]) -> Result<ReviewReport<'a>, ReviewError> {
     let finding: Finding = serde_json::from_slice(finding_bytes).map_err(|e| {
-        format!(
+        ReviewError::InvalidFinding(format!(
             "finding does not match the schema (line {}, column {})",
             e.line(),
             e.column()
-        )
+        ))
     })?;
     if finding.schema_version != 1 {
-        return Err("unsupported finding schemaVersion; expected 1".into());
+        return Err(ReviewError::InvalidFinding(
+            "unsupported finding schemaVersion; expected 1".into(),
+        ));
     }
     let anchor = &finding.anchor;
-    if anchor.candidate_id.is_some() && anchor.run_id.is_none() {
-        return Err("anchor.candidateId requires anchor.runId".into());
+    let run_id = anchor.run_id.as_ref().and_then(|id| id.as_deref());
+    let candidate_id = anchor.candidate_id.as_ref().and_then(|id| id.as_deref());
+    if candidate_id.is_some() && run_id.is_none() {
+        return Err(ReviewError::InvalidFinding(
+            "anchor.candidateId requires anchor.runId".into(),
+        ));
     }
     for (field, text, max) in [
         ("title", Some(finding.title.as_str()), 200),
@@ -250,66 +321,82 @@ fn review(bundle: &Value, finding_bytes: &[u8]) -> Result<Value, String> {
         ("actual", Some(finding.actual.as_str()), 4000),
         ("anchor.snapshotId", Some(anchor.snapshot_id.as_str()), 128),
         ("anchor.objectId", Some(anchor.object_id.as_str()), 128),
-        ("anchor.runId", anchor.run_id.as_deref(), 128),
-        ("anchor.candidateId", anchor.candidate_id.as_deref(), 128),
+        ("anchor.runId", run_id, 128),
+        ("anchor.candidateId", candidate_id, 128),
     ] {
         if text.is_some_and(|value| {
             value.trim().is_empty() || value.chars().take(max + 1).count() > max
         }) {
-            return Err(format!(
+            return Err(ReviewError::InvalidFinding(format!(
                 "{field} must contain 1 to {max} characters and not be blank"
-            ));
+            )));
         }
     }
 
-    let mut report = inspect(bundle, &anchor.snapshot_id, &anchor.object_id)?;
-    let versions = &bundle["versions"];
-    let version = item_by_id(versions, &anchor.snapshot_id)
-        .ok_or_else(|| format!("unknown snapshot id: {}", anchor.snapshot_id))?;
-    let record_ids: BTreeSet<&str> = report["outgoingEdges"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|edge| matches!(edge["type"].as_str(), Some("documentedBy" | "supportedBy")))
-        .filter_map(|edge| edge["to"].as_str())
+    let version = bundle
+        .versions
+        .iter()
+        .find(|version| version.id == anchor.snapshot_id)
+        .ok_or_else(|| {
+            ReviewError::AnchorNotFound(format!("unknown version id: {}", anchor.snapshot_id))
+        })?;
+    let object = version
+        .nodes
+        .iter()
+        .find(|node| node.id == anchor.object_id)
+        .ok_or_else(|| {
+            ReviewError::AnchorNotFound(format!(
+                "unknown object id in version {}: {}",
+                version.id, anchor.object_id
+            ))
+        })?;
+    let incoming_edges: Vec<_> = version
+        .edges
+        .iter()
+        .filter(|edge| edge.to == object.id)
+        .collect();
+    let outgoing_edges: Vec<_> = version
+        .edges
+        .iter()
+        .filter(|edge| edge.from == object.id)
+        .collect();
+    let linked_record_ids: BTreeSet<_> = outgoing_edges
+        .iter()
+        .filter(|edge| {
+            matches!(
+                edge.relation,
+                Relation::DocumentedBy | Relation::SupportedBy
+            )
+        })
+        .map(|edge| edge.to.as_str())
         .chain(
-            report["incomingEdges"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|edge| edge["type"].as_str() == Some("affects"))
-                .filter_map(|edge| edge["from"].as_str()),
+            incoming_edges
+                .iter()
+                .filter(|edge| matches!(edge.relation, Relation::Affects))
+                .map(|edge| edge.from.as_str()),
         )
         .filter(|id| {
-            item_by_id(&version["nodes"], id)
-                .is_some_and(|node| matches!(node["kind"].as_str(), Some("action" | "evidence")))
+            version.nodes.iter().any(|node| {
+                node.id == *id && matches!(node.kind, NodeKind::Action | NodeKind::Evidence)
+            })
         })
         .collect();
-    let record_ids = serde_json::json!(record_ids);
-    let fields = |value: &Value, names: &[&str]| {
-        Value::Object(
-            names
-                .iter()
-                .filter_map(|name| value.get(name).map(|field| ((*name).into(), field.clone())))
-                .collect(),
-        )
+    let link_status = if linked_record_ids.is_empty() {
+        LinkStatus::NoDirectLinks
+    } else {
+        LinkStatus::DirectLinksFound
     };
-    report["object"] = fields(&report["object"], &["id", "label", "kind", "status"]);
-    for name in ["incomingEdges", "outgoingEdges"] {
-        report[name] = Value::Array(
-            report[name]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|edge| fields(edge, &["from", "to", "type"]))
-                .collect(),
-        );
-    }
-    report["schemaVersion"] = 1.into();
-    report["finding"] = serde_json::from_slice(finding_bytes).map_err(|e| e.to_string())?;
-    report["linkedRecordIds"] = record_ids;
-    report["scope"] = "Explicit direct bundle links only; runtime, source authenticity and causality are not verified.".into();
-    Ok(report)
+    Ok(ReviewReport {
+        schema_version: 1,
+        version_id: &version.id,
+        finding,
+        object,
+        incoming_edges,
+        outgoing_edges,
+        linked_record_ids,
+        link_status,
+        scope: "Explicit direct bundle links only; runtime, source authenticity and causality are not verified.",
+    })
 }
 
 #[tokio::main]
@@ -317,7 +404,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let args: Vec<_> = env::args_os().skip(1).collect();
     let command = args.first().and_then(|arg| arg.to_str());
-    let path = match (command, args.as_slice()) {
+    let (path, mode) = match (command, args.as_slice()) {
         (Some("-h" | "--help"), [_]) => {
             println!("{USAGE}");
             return Ok(());
@@ -339,7 +426,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         (Some("review"), [_, bundle_path, finding_path]) => {
-            let bundle: Value = serde_json::from_slice(&read_bundle(Path::new(bundle_path))?)?;
+            let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(bundle_path))?)?;
             let finding_path = Path::new(finding_path);
             let bytes = fs::read(finding_path).map_err(|e| {
                 io::Error::new(
@@ -350,27 +437,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let report = review(&bundle, &bytes).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("invalid finding {}: {e}", finding_path.display()),
+                    format!("{}: {e}", finding_path.display()),
                 )
             })?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             return Ok(());
         }
-        (Some("serve"), [_]) | (_, []) => root.join("examples/demo.bundle.json"),
-        (Some("serve"), [_, path]) => PathBuf::from(path),
+        (Some("serve"), [_]) | (_, []) => (root.join("examples/demo.bundle.json"), "assembly-demo"),
+        (Some("serve"), [_, path]) => (PathBuf::from(path), "read-only"),
         (Some("validate" | "inspect" | "review"), _) => return Err(USAGE.into()),
         (Some(command), _) if command.starts_with('-') => return Err(USAGE.into()),
-        (_, [path]) => PathBuf::from(path),
+        (_, [path]) => (PathBuf::from(path), "read-only"),
         _ => return Err(USAGE.into()),
     };
-    serve(root, read_bundle(&path)?).await
+    serve(root, read_bundle(&path)?, mode).await
 }
 
-async fn serve(root: &Path, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+async fn serve(
+    root: &Path,
+    bytes: Vec<u8>,
+    mode: &'static str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/api/bundle", get(get_bundle))
         .fallback_service(ServeDir::new(root.join("web/dist")))
-        .with_state(Bytes::from(bytes));
+        .with_state((Bytes::from(bytes), mode));
     let port = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse()?;
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
     println!("Preview available at http://{}", listener.local_addr()?);
@@ -380,7 +471,7 @@ async fn serve(root: &Path, bytes: Vec<u8>) -> Result<(), Box<dyn std::error::Er
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect, review, validate};
+    use super::{inspect, review, validate, ReviewError};
 
     #[test]
     fn review_validates_anchor_and_reports_only_explicit_direct_record_ids() {
@@ -391,7 +482,7 @@ mod tests {
                 {"id":"a","label":"Action","kind":"action"},
                 {"id":"e","label":"Evidence","kind":"evidence"},
                 {"id":"x","label":"Indirect","kind":"evidence"},
-                {"id":"s","label":"Session","kind":"session"}
+                {"id":"s","label":"Session","kind":"session","status":null}
             ],"edges":[
                 {"from":"c","to":"a","type":"documentedBy","note":"Unneeded metadata"},
                 {"from":"e","to":"c","type":"affects"},
@@ -402,6 +493,7 @@ mod tests {
             ]
         }]});
         validate(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+        let bundle: super::Bundle = serde_json::from_value(bundle).unwrap();
         let finding = serde_json::json!({
             "schemaVersion":1,
             "anchor":{"snapshotId":"v1","objectId":"c","runId":"run:1","candidateId":"candidate:1"},
@@ -409,15 +501,34 @@ mod tests {
         });
         let review_finding =
             |value: &serde_json::Value| review(&bundle, &serde_json::to_vec(value).unwrap());
-        let result = review_finding(&finding).unwrap();
+        let result = serde_json::to_value(review_finding(&finding).unwrap()).unwrap();
         assert_eq!(result["finding"], finding);
         assert_eq!(result["linkedRecordIds"], serde_json::json!(["a", "e"]));
+        assert_eq!(result["linkStatus"], "directLinksFound");
         assert_eq!(result["outgoingEdges"].as_array().unwrap().len(), 3);
         assert_eq!(
             result["object"],
             serde_json::json!({"id":"c","label":"Component","kind":"component"})
         );
         assert!(result["outgoingEdges"][0].get("note").is_none());
+
+        let mut no_links = finding.clone();
+        no_links["anchor"]["objectId"] = "s".into();
+        no_links["anchor"]["candidateId"] = serde_json::Value::Null;
+        let result = serde_json::to_value(review_finding(&no_links).unwrap()).unwrap();
+        assert_eq!(result["finding"], no_links);
+        assert_eq!(result["linkStatus"], "noDirectLinks");
+        assert_eq!(result["linkedRecordIds"], serde_json::json!([]));
+        assert_eq!(result["incomingEdges"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            result["object"].get("status"),
+            Some(&serde_json::Value::Null)
+        );
+        no_links["anchor"]["objectId"] = "not-a-node".into();
+        assert!(matches!(
+            review_finding(&no_links),
+            Err(ReviewError::AnchorNotFound(_))
+        ));
 
         for (field, value) in [
             ("/title", "A".repeat(201)),
@@ -433,12 +544,16 @@ mod tests {
         }
         let mut bad = finding.clone();
         bad["anchor"].as_object_mut().unwrap().remove("runId");
-        assert!(review_finding(&bad).unwrap_err().contains("requires"));
+        assert!(
+            matches!(review_finding(&bad), Err(ReviewError::InvalidFinding(reason)) if reason.contains("requires"))
+        );
         for field in ["", "/anchor"] {
             let mut bad = finding.clone();
             bad.pointer_mut(field).unwrap()["private-metadata"] = "not echoed".into();
             assert!(!review_finding(&bad)
-                .unwrap_err()
+                .err()
+                .unwrap()
+                .to_string()
                 .contains("private-metadata"));
         }
     }

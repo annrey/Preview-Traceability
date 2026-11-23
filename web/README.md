@@ -8,7 +8,7 @@ npm run dev  # localhost only
 npm run build
 ```
 
-The app requests `/api/bundle`; a missing API (404 / network unavailable) uses the bundled `../examples/demo.bundle.json`. Vite's development-only HTML fallback is also recognized. Successful invalid JSON/schema responses surface an error rather than silently loading demo data.
+The app requests `/api/bundle`. Vite dev and preview serve the bundled synthetic demo directly; the Rust server enables it only when started without a bundle path. Explicit files are read-only. Failed responses and invalid data show an error instead of substituting the demo.
 
 Schema v1: `versions: [{id,label,nodes:[{id,label,kind,description?,status?,source?,content?}],edges:[{from,to,type}]}]`. Node kinds: target, component, decision, service, data, evidence, session, agent, and action. `supportedBy` / `derivedFrom` point toward provenance; `affects` is evidence → target and is normalized for tracing. Stable target IDs persist between snapshots. Evidence selection reverses graph traversal to show affected targets.
 
