@@ -121,7 +121,7 @@ nav{flex-wrap:wrap}
 .space-proto-body .mock,.space-proto-body .browser-bar{border-radius:0}
 .space-shell > .canvas-dock{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:5;background:#151a21f2;border:1px solid #2d3742;border-radius:12px;backdrop-filter:blur(8px);box-shadow:0 10px 32px rgba(0,0,0,.55)}
 .space-shell > #graph-relationships{position:absolute;right:14px;bottom:14px;z-index:4;width:min(360px,38%);max-height:46%;overflow:auto;background:#141a22f2;border:1px solid #2a3440;border-radius:12px;padding:10px 14px;backdrop-filter:blur(8px);font-size:11px}
-#space-tour-bar{position:absolute;left:50%;bottom:62px;transform:translateX(-50%);z-index:6;display:flex;align-items:center;gap:10px;padding:8px 14px;background:#1b222cf5;border:1px solid #3a4756;border-radius:11px;box-shadow:0 10px 30px rgba(0,0,0,.55);font-size:11px;color:#dce6ee;white-space:nowrap}
+#space-tour-bar{position:absolute;left:50%;bottom:62px;transform:translateX(-50%);z-index:6;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px;max-width:calc(100% - 20px);padding:8px 14px;background:#1b222cf5;border:1px solid #3a4756;border-radius:11px;box-shadow:0 10px 30px rgba(0,0,0,.55);font-size:11px;color:#dce6ee}
 #space-tour-bar button{background:#1f2831;color:#dce6ee;border:1px solid #3a4756;border-radius:7px;padding:4px 10px;font-size:11px}
 #space-tour-bar button:hover{background:#26313c}
 #space-tour-bar button:disabled{opacity:.4}
