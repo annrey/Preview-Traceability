@@ -662,7 +662,11 @@ function updateTourButton(){
 }
 function syncProtoTop(){
   const hud=viewer.querySelector<HTMLElement>('.space-hud'),proto=viewer.querySelector<HTMLElement>('.space-proto');
-  if(hud&&proto)proto.style.top=`${hud.offsetTop+hud.offsetHeight+10}px`;
+  if(hud&&proto){
+    const top=hud.offsetTop+hud.offsetHeight+10;
+    proto.style.top=`${top}px`;
+    proto.style.maxHeight=`calc(100% - ${top+70}px)`;
+  }
 }
 function renderTourStep(dir:number){
   tourIndex=Math.min(tourSteps.length-1,Math.max(0,tourIndex+dir));
@@ -762,8 +766,9 @@ async function renderSpaceView(gen:number){
   }
 }
 
-document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.onclick=()=>{spaceHandle?.dispose();spaceHandle=undefined;mode=b.dataset.mode!;void renderView();});
-document.querySelector<HTMLSelectElement>('#version')!.onchange=e=>{if(!bundle)return;spaceHandle?.dispose();spaceHandle=undefined;version=bundle.versions.find(v=>v.id===(e.target as HTMLSelectElement).value)!;if(!version.nodes.some(n=>n.id===selected))selected=version.nodes.find(n=>n.kind==='target')?.id||'';void renderView();};
+const disposeSpace=()=>{spaceHandle?.dispose();spaceHandle=undefined;protoObserver?.disconnect();protoObserver=undefined;};
+document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.onclick=()=>{disposeSpace();mode=b.dataset.mode!;void renderView();});
+document.querySelector<HTMLSelectElement>('#version')!.onchange=e=>{if(!bundle)return;disposeSpace();version=bundle.versions.find(v=>v.id===(e.target as HTMLSelectElement).value)!;if(!version.nodes.some(n=>n.id===selected))selected=version.nodes.find(n=>n.kind==='target')?.id||'';void renderView();};
 async function init(){
   try{
     const response=await fetch('/api/bundle',{headers:{Accept:'application/json'}});
