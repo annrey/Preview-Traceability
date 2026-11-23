@@ -35,7 +35,7 @@ const m = el.id.match(/flowchart-n(\d+)-/);
 if (m && targets[+m[1]]) { el.dataset.node = targets[+m[1]].id; ... }
 ```
 
-This couples `data-node` to Mermaid's internal element naming (`flowchart-n<index>-...`) and to `g.node` iteration order matching `targets[]`. A Mermaid upgrade that changes either silently binds the wrong object ID. A fallback mapping by rendered label — or asserting the binding in a test — would surface a break instead of mislabeling.
+This couples `data-node` to Mermaid's internal element naming: the declaration index is read out of the element's own ID (`flowchart-n<index>-...`), so SVG traversal order is not involved. If a Mermaid upgrade changes the ID format, the match returns `null` and the node stays unbound — no error is raised and the text fallback does not run, so diagram selection silently stops working. Asserting the binding in a test, or a fallback mapping by rendered label, would surface a break instead.
 
 ### 5. Impact contract couples magic numbers — low
 
