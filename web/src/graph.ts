@@ -1,0 +1,53 @@
+export type Node = {id:string;label:string;kind:string;description?:string;status?:string;content?:string;source?:string};
+export type Edge = {from:string;to:string;type:string};
+export type Version = {id:string;label:string;nodes:Node[];edges:Edge[]};
+export type GraphFilter = 'all'|'logic'|'evidence';
+
+const logic = new Set(['dependsOn','readsFrom','calls']);
+const provenance = new Set(['supportedBy','derivedFrom','affects','documentedBy','recordedIn','performedBy']);
+export const isRecord = (node:Node) => ['evidence','session','agent','action'].includes(node.kind);
+export const edgeGroup = (edge:Edge) => logic.has(edge.type) ? 'logic' : provenance.has(edge.type) ? 'evidence' : 'other';
+export const group = (node:Node) => isRecord(node) ? 2 : ['target','component'].includes(node.kind) ? 0 : 1;
+export const nodeColor = (node:Node) => node.status === 'missing' ? '#ea786f' : ({
+  target:'#67ddc8', decision:'#9b94ff', component:'#87afff', service:'#74c2ef', data:'#aaa3e8',
+  evidence:'#f4bb6d', session:'#f5d47c', agent:'#ed9bb6', action:'#f49d77',
+} as Record<string,string>)[node.kind] ?? '#9cafbf';
+export const edgeColor = (edge:Edge) => edgeGroup(edge) === 'logic' ? '#76c7ee' : edgeGroup(edge) === 'evidence' ? '#eed093' : '#9cafbf';
+
+export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', reverse=false, maxDepth=3) {
+  const seen = new Set([id]);
+  let frontier = [id];
+  for(let depth=0;depth<maxDepth && frontier.length;depth++){
+    const next:string[] = [];
+    const layer=new Set(frontier);
+    for(const e of edges){
+      if(edgeGroup(e)!==filter)continue;
+      // The affects relation is stored evidence → target, unlike the other provenance relations.
+      const invert=reverse !== (e.type==='affects');
+      const [from,to]=invert?[e.to,e.from]:[e.from,e.to];
+      if(layer.has(from) && !seen.has(to)){seen.add(to);next.push(to);}
+    }
+    frontier=next;
+  }
+  return seen;
+}
+
+export function neighborhood(version:Version, id:string, filter:GraphFilter, maxDepth=2, maxNodes=15, maxEdges=24) {
+  const known = new Map(version.nodes.map(node => [node.id,node]));
+  const edges = version.edges.filter(edge => known.has(edge.from) && known.has(edge.to) && (filter === 'all' || edgeGroup(edge) === filter));
+  const seen = new Set(known.has(id) ? [id] : []);
+  let frontier = [...seen];
+  for(let depth=0;depth<maxDepth && frontier.length && seen.size<maxNodes;depth++){
+    const layer = new Set(frontier);
+    const next:string[] = [];
+    for(const edge of edges){
+      const adjacent = layer.has(edge.from) ? edge.to : layer.has(edge.to) ? edge.from : undefined;
+      if(adjacent && !seen.has(adjacent)){seen.add(adjacent);next.push(adjacent);}
+      if(seen.size>=maxNodes)break;
+    }
+    frontier=next;
+  }
+  const nodes = [...seen].map(key=>known.get(key)!);
+  const connected = edges.filter(edge=>seen.has(edge.from)&&seen.has(edge.to));
+  return {nodes, edges:connected.slice(0,maxEdges), limited: (seen.size<known.size && edges.some(edge=>seen.has(edge.from)!==seen.has(edge.to)))||connected.length>maxEdges};
+}

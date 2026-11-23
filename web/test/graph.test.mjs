@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+import { neighborhood, trace } from '../src/graph.ts';
+
+const demo = JSON.parse(readFileSync(new URL('../../examples/demo.bundle.json', import.meta.url), 'utf8'));
+const version = demo.versions.find(({id}) => id === 'v2');
+const cta = 'target:cta';
+const action = 'action:validate-before-confirm';
+const service = 'service:placement';
+
+test('logical dependencies do not pull in development evidence', () => {
+  const logical = trace(version.edges, cta, 'logic');
+  assert.deepEqual([...logical], [cta,'component:assembly-panel',service,'data:assembly-layout']);
+  assert(!trace(version.edges, cta, 'evidence').has(action));
+});
+
+test('reverse trace only follows evidence, and retains non-target logical objects', () => {
+  assert.deepEqual([...trace(version.edges, action, 'evidence', true)].sort(), [action,service,'target:flow-review'].sort());
+  assert(trace(version.edges, action, 'evidence').has('session:assembly-revision'));
+  assert(trace(version.edges, action, 'evidence').has('agent:implementation'));
+});
+
+test('focus neighborhood is bounded, direction-preserving, and filterable', () => {
+  const logical = neighborhood(version, cta, 'logic');
+  assert(logical.nodes.some(({id}) => id === service));
+  assert(!logical.nodes.some(({id}) => id === 'data:assembly-layout'));
+  assert(logical.limited);
+  assert(logical.edges.every(({type}) => ['dependsOn','calls','readsFrom'].includes(type)));
+  const proof = neighborhood(version, action, 'evidence', 2, 3, 1);
+  assert.equal(proof.nodes.length,3);
+  assert.equal(proof.edges.length,1);
+  assert(proof.limited);
+});
+
+test('affects edges retain their recorded direction but normalize during traversal', () => {
+  const edge = {from:'evidence:one',to:'target:one',type:'affects'};
+  assert(trace([edge], edge.to, 'evidence').has(edge.from));
+  assert(trace([edge], edge.from, 'evidence', true).has(edge.to));
+  const graph = {nodes:[{id:edge.from},{id:edge.to}],edges:[edge]};
+  assert.deepEqual(neighborhood(graph, edge.to, 'all').edges,[edge]);
+});

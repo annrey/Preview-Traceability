@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env, fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -31,8 +31,7 @@ struct Version {
 struct Node {
     id: String,
     label: String,
-    #[serde(rename = "kind")]
-    _kind: NodeKind,
+    kind: NodeKind,
     #[serde(rename = "status")]
     _status: Option<NodeStatus>,
 }
@@ -43,6 +42,12 @@ enum NodeKind {
     Target,
     Decision,
     Evidence,
+    Component,
+    Service,
+    Data,
+    Session,
+    Agent,
+    Action,
 }
 
 #[derive(Deserialize)]
@@ -57,15 +62,39 @@ struct Edge {
     from: String,
     to: String,
     #[serde(rename = "type")]
-    _relation: Relation,
+    relation: Relation,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Relation {
     SupportedBy,
     DerivedFrom,
     Affects,
+    DependsOn,
+    ReadsFrom,
+    Calls,
+    DocumentedBy,
+    RecordedIn,
+    PerformedBy,
+}
+
+impl Relation {
+    fn accepts(&self, from: &NodeKind, to: &NodeKind) -> bool {
+        use NodeKind::*;
+        match self {
+            Self::DocumentedBy => matches!(
+                (from, to),
+                (
+                    Target | Decision | Component | Service | Data,
+                    Action | Evidence
+                )
+            ),
+            Self::RecordedIn => matches!((from, to), (Action, Session)),
+            Self::PerformedBy => matches!((from, to), (Action, Agent)),
+            _ => true,
+        }
+    }
 }
 
 fn validate(bytes: &[u8]) -> Result<(), String> {
@@ -88,7 +117,7 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
         if !version_ids.insert(version.id.as_str()) {
             return Err(format!("duplicate version id: {}", version.id));
         }
-        let mut node_ids = HashSet::new();
+        let mut nodes = HashMap::new();
         for node in &version.nodes {
             if node.id.trim().is_empty() || node.label.trim().is_empty() {
                 return Err(format!(
@@ -96,7 +125,7 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
                     version.id
                 ));
             }
-            if !node_ids.insert(node.id.as_str()) {
+            if nodes.insert(node.id.as_str(), &node.kind).is_some() {
                 return Err(format!(
                     "version {} has duplicate node id: {}",
                     version.id, node.id
@@ -104,13 +133,19 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
             }
         }
         for (index, edge) in version.edges.iter().enumerate() {
-            for id in [&edge.from, &edge.to] {
-                if !node_ids.contains(id.as_str()) {
-                    return Err(format!(
+            let kind = |id: &str| {
+                nodes.get(id).copied().ok_or_else(|| {
+                    format!(
                         "version {} edge {index} references unknown node: {id}",
                         version.id
-                    ));
-                }
+                    )
+                })
+            };
+            if !edge.relation.accepts(kind(&edge.from)?, kind(&edge.to)?) {
+                return Err(format!(
+                    "version {} edge {index} has invalid endpoint kinds for {:?}: {} -> {}",
+                    version.id, edge.relation, edge.from, edge.to
+                ));
             }
         }
     }
@@ -155,6 +190,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::validate;
+
+    #[test]
+    fn classifies_new_logic_and_provenance_edges() {
+        let nodes: Vec<_> = [
+            "target",
+            "decision",
+            "evidence",
+            "component",
+            "service",
+            "data",
+            "session",
+            "agent",
+            "action",
+        ]
+        .into_iter()
+        .map(|kind| serde_json::json!({"id":kind,"label":kind,"kind":kind}))
+        .collect();
+        let bundle = |from: &str, to: &str, relation: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion":1,
+                "versions":[{
+                    "id":"v1","label":"Version 1","nodes":nodes,
+                    "edges":[{"from":from,"to":to,"type":relation}]
+                }]
+            }))
+            .unwrap()
+        };
+
+        for (from, to, relation) in [
+            ("component", "service", "dependsOn"),
+            ("service", "data", "readsFrom"),
+            ("component", "service", "calls"),
+            ("target", "action", "documentedBy"),
+            ("decision", "evidence", "documentedBy"),
+            ("data", "evidence", "documentedBy"),
+            ("action", "session", "recordedIn"),
+            ("action", "agent", "performedBy"),
+        ] {
+            assert_eq!(validate(&bundle(from, to, relation)), Ok(()), "{relation}");
+        }
+        for (from, to, relation) in [
+            ("action", "component", "documentedBy"),
+            ("service", "agent", "documentedBy"),
+            ("session", "action", "recordedIn"),
+            ("action", "data", "recordedIn"),
+            ("action", "session", "performedBy"),
+            ("component", "agent", "performedBy"),
+        ] {
+            let error = validate(&bundle(from, to, relation)).unwrap_err();
+            assert!(error.contains("invalid endpoint kinds"), "{error}");
+        }
+    }
 
     #[test]
     fn validates_version_graphs_and_rejects_invalid_references() {

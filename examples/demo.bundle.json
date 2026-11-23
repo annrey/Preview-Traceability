@@ -37,6 +37,24 @@
           "label": "Original Request",
           "source": "Synthetic conversation demo-chat-001 / msg-001",
           "content": "Give us a differently shaped part each time and have the system attach it automatically."
+        },
+        {
+          "id": "component:assembly-panel",
+          "kind": "component",
+          "label": "Assembly Panel",
+          "description": "Owns the screen state and sends the placement request."
+        },
+        {
+          "id": "service:placement",
+          "kind": "service",
+          "label": "Placement Service",
+          "description": "Runs the join check and confirms the placement according to this snapshot."
+        },
+        {
+          "id": "data:assembly-layout",
+          "kind": "data",
+          "label": "Assembly Layout",
+          "description": "Read-only input to the join check: occupied cells and positions of existing parts."
         }
       ],
       "edges": [
@@ -54,6 +72,31 @@
           "from": "decision:placement",
           "to": "evidence:request",
           "type": "supportedBy"
+        },
+        {
+          "from": "target:hero",
+          "to": "component:assembly-panel",
+          "type": "dependsOn"
+        },
+        {
+          "from": "target:cta",
+          "to": "component:assembly-panel",
+          "type": "dependsOn"
+        },
+        {
+          "from": "component:assembly-panel",
+          "to": "service:placement",
+          "type": "calls"
+        },
+        {
+          "from": "service:placement",
+          "to": "data:assembly-layout",
+          "type": "readsFrom"
+        },
+        {
+          "from": "target:flow-review",
+          "to": "service:placement",
+          "type": "dependsOn"
         }
       ]
     },
@@ -108,6 +151,46 @@
           "label": "Revision Record",
           "source": "Synthetic run demo-run-002 / action-004",
           "content": "Renamed Start Assembly to Auto-assemble and moved the join check before confirmation. This is sample data, not an actual AI run log."
+        },
+        {
+          "id": "component:assembly-panel",
+          "kind": "component",
+          "label": "Assembly Panel",
+          "description": "Owns the screen state and sends the placement request."
+        },
+        {
+          "id": "service:placement",
+          "kind": "service",
+          "label": "Placement Service",
+          "description": "Runs the join check and confirms the placement according to this snapshot."
+        },
+        {
+          "id": "data:assembly-layout",
+          "kind": "data",
+          "label": "Assembly Layout",
+          "description": "Read-only input to the join check: occupied cells and positions of existing parts."
+        },
+        {
+          "id": "session:assembly-revision",
+          "kind": "session",
+          "label": "Assembly Revision Session",
+          "description": "Synthetic development session. This is not a link to a private conversation.",
+          "source": "Synthetic Codex session / demo-session-002"
+        },
+        {
+          "id": "agent:implementation",
+          "kind": "agent",
+          "label": "Implementation Agent",
+          "description": "The sample actor that performed the recorded action.",
+          "source": "Synthetic agent / demo-agent-001"
+        },
+        {
+          "id": "action:validate-before-confirm",
+          "kind": "action",
+          "label": "Move Validation Before Confirmation",
+          "description": "The synthetic tool action associated with the review node and placement service.",
+          "source": "Synthetic tool action / demo-action-004",
+          "content": "Tool: apply_patch. Sample change: move the join check before placement confirmation. This is a demonstration record, not an actual tool log."
         }
       ],
       "edges": [
@@ -135,6 +218,51 @@
           "from": "decision:placement",
           "to": "evidence:review",
           "type": "supportedBy"
+        },
+        {
+          "from": "target:hero",
+          "to": "component:assembly-panel",
+          "type": "dependsOn"
+        },
+        {
+          "from": "target:cta",
+          "to": "component:assembly-panel",
+          "type": "dependsOn"
+        },
+        {
+          "from": "component:assembly-panel",
+          "to": "service:placement",
+          "type": "calls"
+        },
+        {
+          "from": "service:placement",
+          "to": "data:assembly-layout",
+          "type": "readsFrom"
+        },
+        {
+          "from": "target:flow-review",
+          "to": "service:placement",
+          "type": "dependsOn"
+        },
+        {
+          "from": "target:flow-review",
+          "to": "action:validate-before-confirm",
+          "type": "documentedBy"
+        },
+        {
+          "from": "service:placement",
+          "to": "action:validate-before-confirm",
+          "type": "documentedBy"
+        },
+        {
+          "from": "action:validate-before-confirm",
+          "to": "session:assembly-revision",
+          "type": "recordedIn"
+        },
+        {
+          "from": "action:validate-before-confirm",
+          "to": "agent:implementation",
+          "type": "performedBy"
         }
       ]
     }
