@@ -43,3 +43,16 @@ nav{flex-wrap:wrap}
 .runtime-observations li code{opacity:.8;margin-left:4px}
 .runtime-observations .runtime-disclaimer{opacity:.85}
 .graph-runtime{margin:0 15px 10px;border-color:#344d5b;background:#142736;color:#bdd9de}
+
+/* Findings are reviewer-authored, separate from bundle evidence. */
+#finding-editor{margin:0 0 17px}
+#finding-editor details{background:#15212e;border:1px solid #304354;border-radius:6px;padding:11px 12px;margin:0;color:#a9bbcc}
+#finding-editor summary{color:#b2ebdc;font-weight:600;cursor:pointer}
+#finding-editor p{line-height:1.5;margin:8px 0}
+#finding-editor .finding-anchor{color:#dce7ef}
+#finding-editor label{display:block;margin:9px 0;color:#b3c8d8}
+#finding-editor input,#finding-editor textarea,#finding-editor select{display:block;width:100%;margin:4px 0 0;padding:6px 8px;background:#101923;color:#e3ebf2;border:1px solid #405569;border-radius:4px;font:inherit}
+#finding-editor textarea{resize:vertical}
+#finding-editor button{border:1px solid #487469;border-radius:4px;background:#1d3c36;color:#bcebdc;padding:7px 10px;font-size:11px}
+#finding-editor .finding-status:empty{margin:0}
+#finding-editor .finding-status{color:#ead39e}

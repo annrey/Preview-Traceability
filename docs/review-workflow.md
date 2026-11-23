@@ -29,3 +29,13 @@ An example review brief:
 > Inspect the Review Order object in the provided snapshot. Report the direct dependency, the available evidence, and what is still unknown. Do not start a new agent, modify the project, or collect any other logs.
 
 CLI validation and inspection are available now. Automatic session import, a resident agent, and invoking an agent from the browser remain out of scope. See the [adapter proposal](agent-integration.md).
+
+## Export a finding for Codex
+
+Select an object, then optionally attach the current run and a candidate. Open **Log a finding**, enter the reproduction steps and expected and actual behavior, and explicitly **Download finding JSON**. The finding contains only the text you enter and the selected version, object, and optional run/candidate IDs. Before sharing, review what you typed. The browser does not upload the file or include the bundle or source excerpts. Drafts are session-local and may be lost on reload.
+
+```sh
+cargo run --locked -- review examples/demo.bundle.json examples/demo.finding.json
+```
+
+For a real review, replace both paths with the chosen local bundle and downloaded finding. The CLI verifies that the snapshot and object exist in that bundle and lists direct graph edges and explicitly linked record IDs. It does not authenticate the reported run/candidate, independently verify the text, identify a root cause, or launch an agent. Identical snapshot and object IDs in different bundles do not prove these are the original files; keep the finding with the bundle you reviewed.

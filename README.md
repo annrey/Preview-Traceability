@@ -59,3 +59,7 @@ See [the graph contract and walkthrough](docs/classified-graph.md).
 - **Agent workflow:** use the [opt-in review skill](skills/preview-traceability/SKILL.md) and [review guide](docs/review-workflow.md) with a selected bundle. They do not launch an agent or scan session directories.
 
 The existing-project example uses an explicit manual mapping. Live Codex and OpenCode ingestion and persistent issue annotation are not implemented.
+
+## Findings and repair handoff
+
+Use **Log a finding** on a selected object or runtime candidate, then download the finding JSON locally. For Codex or OpenCode, run `cargo run --locked -- review <bundle.json> <finding.json>` to resolve the reported snapshot and object and list directly associated record IDs. See [the handoff walkthrough](docs/review-workflow.md#export-a-finding-for-codex). This does not start an agent, verify runtime IDs, or attach session content automatically.

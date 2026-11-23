@@ -1,15 +1,112 @@
 import './style.css';
+import { createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
 import { edgeColor, edgeGroup, group, isRecord, neighborhood, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
 type Bundle = {schemaVersion:number;versions:Version[]};
 const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 let bundle:Bundle, version:Version, selected='', mode='html', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
 const app=document.querySelector<HTMLDivElement>('#app')!;
-app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><div id="detail" aria-live="polite">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
+app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><div id="detail" aria-live="polite">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
 const viewer=document.querySelector<HTMLDivElement>('#viewer')!;
 const detail=document.querySelector<HTMLDivElement>('#detail')!;
 const runs=new Map<string,AssemblyRun>();
 let runNumber=0;
+const findingEditor=document.querySelector<HTMLElement>('#finding-editor')!;
+const findingFields=['title','reproduction','expected','actual'] as const;
+type FindingDraft = {input:FindingInput;runId?:string;candidateId?:string};
+const findingDrafts=new WeakMap<Bundle,Map<string,FindingDraft>>();
+let renderedFindingKey='';
+
+function renderFinding(){
+  const node=version.nodes.find(n=>n.id===selected);
+  if(!node){
+    findingEditor.hidden=true;
+    renderedFindingKey='';
+    return;
+  }
+  const snapshotId=version.id;
+  const run=runs.get(snapshotId);
+  const draftKey=JSON.stringify([snapshotId,node.id]);
+  const renderKey=JSON.stringify([draftKey,run?.id]);
+  if(renderedFindingKey===renderKey)return;
+  renderedFindingKey=renderKey;
+  let drafts=findingDrafts.get(bundle);
+  if(!drafts){drafts=new Map();findingDrafts.set(bundle,drafts);}
+  const draft=drafts.get(draftKey)??{input:{title:'',reproduction:'',expected:'',actual:''}};
+  drafts.set(draftKey,draft);
+  if(draft.runId!==run?.id){
+    delete draft.runId;
+    delete draft.candidateId;
+  }
+  const open=findingEditor.querySelector('details')?.open;
+  const labels=['Title','Steps to reproduce','Expected result','Actual result'];
+  findingEditor.hidden=false;
+  findingEditor.innerHTML=`<details${open?' open':''}><summary>Log a finding</summary>
+    <p class="finding-anchor"><strong>${esc(node.label)}</strong><br><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
+    <p>Drafts stay in this page until it closes or reloads. Nothing is uploaded.</p>
+    <form>
+      ${findingFields.map((key,i)=>`<label>${labels[i]}
+        ${key==='title'?`<input name="${key}" required>`:`<textarea name="${key}" rows="2" required></textarea>`}
+      </label>`).join('')}
+      ${run?`<label>Local runtime reference <select name="run"><option value="">None</option><option value="${esc(run.id)}">${esc(run.id)}</option></select></label>
+      <label>Candidate (optional) <select name="candidate"><option value="">None</option>${run.observations.map(({candidate})=>`<option value="${esc(candidate.id)}">Candidate ${esc(candidate.id)}</option>`).join('')}</select></label>
+      <p>Runtime references do not create a development evidence link.</p>`:''}
+      <button type="submit">Download finding JSON</button>
+      <p class="finding-status" role="status" aria-live="polite"></p>
+    </form>
+  </details>`;
+  const form=findingEditor.querySelector('form')!;
+  const status=form.querySelector<HTMLElement>('.finding-status')!;
+  for(const key of findingFields){
+    const field=form.elements.namedItem(key) as HTMLInputElement|HTMLTextAreaElement;
+    field.value=draft.input[key];
+    field.oninput=()=>{draft.input[key]=field.value;status.textContent='';};
+  }
+  if(run){
+    const runField=form.elements.namedItem('run') as HTMLSelectElement;
+    const candidateField=form.elements.namedItem('candidate') as HTMLSelectElement;
+    runField.value=draft.runId??'';
+    candidateField.value=draft.candidateId??'';
+    candidateField.disabled=!draft.runId;
+    runField.onchange=()=>{
+      draft.runId=runField.value===run.id?run.id:undefined;
+      candidateField.disabled=!draft.runId;
+      if(!draft.runId){draft.candidateId=undefined;candidateField.value='';}
+      status.textContent='';
+    };
+    candidateField.onchange=()=>{
+      draft.candidateId=run.observations.some(o=>o.candidate.id===candidateField.value)?candidateField.value:undefined;
+      status.textContent='';
+    };
+  }
+  form.onsubmit=event=>{
+    event.preventDefault();
+    for(const key of findingFields){
+      draft.input[key]=(form.elements.namedItem(key) as HTMLInputElement|HTMLTextAreaElement).value;
+    }
+    const anchor:FindingAnchor={snapshotId,objectId:node.id};
+    if(run && draft.runId===run.id){
+      anchor.runId=run.id;
+      if(draft.candidateId)anchor.candidateId=draft.candidateId;
+    }
+    try{
+      const finding=createFinding(anchor,draft.input);
+      const blob=new Blob([JSON.stringify(finding,null,2)+'\n'],{type:'application/json'});
+      const url=URL.createObjectURL(blob);
+      const download=document.createElement('a');
+      download.href=url;
+      download.download=`finding-${(snapshotId+'-'+node.id).replace(/[^A-Za-z0-9_-]/g,'-').slice(0,90)}.json`;
+      findingEditor.append(download);
+      download.click();
+      download.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      status.textContent='Download requested. The draft is still in this page.';
+    }catch(error){
+      status.textContent=error instanceof Error?error.message:'Could not create the finding.';
+    }
+  };
+}
+
 
 const cellsText=(cells:readonly Cell[])=>cells.map(([x,y])=>`[${x}, ${y}]`).join(', ');
 function renderAssembly(){
@@ -43,11 +140,11 @@ function wireAssembly(){
     if(runs.has(version.id))return;
     const id=`local-run-${String(++runNumber).padStart(3,'0')}`;
     runs.set(version.id,assemble(id,version.id));
-    renderAssembly();reset.focus();
+    renderAssembly();renderFinding();reset.focus();
   };
   reset.onclick=()=>{
     runs.delete(version.id);
-    renderAssembly();start.focus();
+    renderAssembly();renderFinding();start.focus();
   };
   const inspect=document.querySelector<HTMLButtonElement>('#inspect-logic')!;
   inspect.onclick=()=>{
@@ -65,6 +162,7 @@ function choose(id:string){
   const focusRegion = source?.closest('#viewer') ? viewer : source?.closest('#detail') ? detail : undefined;
   selected=id;
   renderDetail();
+  renderFinding();
   if(changed && mode==='logic')renderLogicMap();
   if(changed && mode==='context'){renderRelationships();updateContext?.();}
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(e=>{
@@ -105,6 +203,9 @@ function nodeFor(index:number){const ids=['target:hero','target:cta','target:flo
 let generation=0;
 async function renderView(){generation++;const gen=generation;updateContext=undefined;viewer.className=mode;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',(b as HTMLElement).dataset.mode===mode));
 const targets=version.nodes.filter(n=>n.kind==='target');document.querySelector('#targets')!.innerHTML=version.nodes.map(nodeButton).join('');
+const initial=version.nodes.some(node=>node.id===selected)?selected:targets[0]?.id||version.nodes[0]?.id||'';
+selected=initial;
+renderFinding();
 if(mode==='html'){
   if(isAssemblySnapshot(version)){
   const hero=nodeFor(0),cta=nodeFor(1),flow=nodeFor(2);
@@ -132,8 +233,7 @@ if(mode==='html'){
   }
 }
 if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const schematic=isAssemblySnapshot(version)?'\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm':'';const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+schematic;const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}
-const initial=version.nodes.some(node=>node.id===selected)?selected:targets[0]?.id||version.nodes[0]?.id||'';
-selected=initial;
+
 if(mode==='logic'||mode==='context'){
   viewer.innerHTML=`<div class="flow-caption">${mode==='logic'?'2D / LOGIC MAP':'3D / CLASSIFIED CONTEXT'} <span>${mode==='logic'?'select a node to refocus':'drag to orbit · scroll to zoom'}</span></div>
   <div class="graph-tools"><label>Relationships <select id="graph-filter"><option value="all">All</option><option value="logic">Logic</option><option value="evidence">Development Evidence</option></select></label><span id="graph-scope"></span></div>
@@ -159,7 +259,7 @@ if(mode==='logic'||mode==='context'){
 if(gen!==generation)return;
 wire();
 if(selected)choose(selected);
-else {detail.innerHTML='<p>No nodes in this snapshot.</p>';document.querySelector('#count')!.textContent='00';}
+else {renderFinding();detail.innerHTML='<p>No nodes in this snapshot.</p>';document.querySelector('#count')!.textContent='00';}
 }
 
 const layers = ['Surface','Logic & design','Development evidence'];

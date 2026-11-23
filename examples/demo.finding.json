@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "anchor": {
+    "snapshotId": "v2",
+    "objectId": "target:cta",
+    "runId": "local-run-001",
+    "candidateId": "A"
+  },
+  "title": "Evaluate the visibility of the rejected placement",
+  "reproduction": "Open v2 and select Auto-assemble. Inspect candidate A in Runtime observations.",
+  "expected": "A rejected candidate should show where it overlaps the core.",
+  "actual": "This synthetic finding is a handoff example, not a claim that the current interface is defective."
+}
