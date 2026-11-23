@@ -39,7 +39,7 @@ There is one active tool at a time. Escape cancels the current unsaved marking g
 ## First acceptance pass
 
 1. In Use mode, start the assembly. Switch to Select and click the same button; no second run occurs.
-2. In Mark mode, pin that button and enter a finding. Toggle Preview and Logic: the selection and draft remain on the same object. Both is a future view.
+2. In Mark mode, pin that button and enter a finding. Canvas keeps the prototype and that object's logic side by side; switching Canvas and HTML preview keeps the selection and draft on the same object.
 3. Open the placement rule and find its dependents. Select Auto-assemble in the results and return to the prototype without resetting it.
 4. Repeat with a read-only imported sample. Selecting and marking still work; imported pages do not execute.
 5. Future import check: with the original run unavailable, keep the finding and its reported reference visible while displaying new runs as reproductions.
