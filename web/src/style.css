@@ -89,7 +89,7 @@ nav{flex-wrap:wrap}
 .canvas-logic-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid #262e38}
 .canvas-logic-head select{background:#161d26;color:#e3ebf2;border:1px solid #333e4a;padding:6px 26px 6px 10px;border-radius:6px;font-size:11px}
 .canvas-board #logic-map{max-height:none;min-width:0}
-.canvas-toolbar{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:5;display:flex;align-items:center;gap:4px;padding:6px;background:#151a21f2;border:1px solid #2d3742;border-radius:12px;box-shadow:0 10px 32px rgba(0,0,0,.55);backdrop-filter:blur(8px);font-size:12px}
+.canvas-toolbar{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:5;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px;max-width:calc(100% - 16px);padding:6px;background:#151a21f2;border:1px solid #2d3742;border-radius:12px;box-shadow:0 10px 32px rgba(0,0,0,.55);backdrop-filter:blur(8px);font-size:12px}
 .canvas-toolbar button{background:transparent;color:#aebccb;border:1px solid transparent;border-radius:8px;padding:6px 11px;font-size:12px}
 .canvas-toolbar button:hover{background:#1f2831;color:#e3ebf2}
 .canvas-toolbar button[aria-pressed="true"]{background:#203c37;color:#a5f0dc;border-color:#4d9a89}
@@ -100,6 +100,8 @@ nav{flex-wrap:wrap}
 .canvas-toolbar #canvas-count{color:#e7c98f;font-size:11px;white-space:nowrap;padding-right:6px}
 .canvas-board.hand-cursor,.canvas-board.hand-cursor *{cursor:grab!important}
 .canvas-board.hand-cursor.panning,.canvas-board.hand-cursor.panning *{cursor:grabbing!important}
+.canvas-board.hand-cursor{touch-action:none}
+.map-node.logic-pinned rect{stroke-width:2.5px;stroke-dasharray:5 3}
 
 /* Preview canvas tools and page-local marks. */
 .canvas-dock{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid #304354;font-size:11px}
