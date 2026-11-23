@@ -4,6 +4,7 @@ export type SpaceDiff = {
   added: Set<string>;
   removed: Set<string>;
   changed: Set<string>;
+  addedEdges: Edge[];
   removedEdges: Edge[];
   ghosts: Node[];
 } | null;
@@ -55,9 +56,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
 
   let resources: { dispose: () => void }[] = [];
   let raf = 0, alive = true, alpha = 1;
-  const state: { sim: SimNode[]; edges: { e: Edge; a: SimNode; b: SimNode; removed?: boolean }[] } = { sim: [], edges: [] };
+  const state: { sim: SimNode[]; edges: { e: Edge; a: SimNode; b: SimNode; removed?: boolean; added?: boolean }[] } = { sim: [], edges: [] };
   const visuals = new Map<string, { mesh: InstanceType<typeof THREE.Mesh>; ring?: InstanceType<typeof THREE.Mesh>; label: InstanceType<typeof THREE.Sprite> }>();
-  const linkObjects: InstanceType<typeof THREE.Object3D>[] = [];
+  const edgeVisuals: { line: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> }[] = [];
   let selectedId = '', diff: SpaceDiff = null;
   let fly: { target: Vec3; goal: Vec3; t: number } | null = null;
   let onSelect = options.onSelect;
@@ -81,7 +82,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     scene.clear();
     scene.background = new THREE.Color('#0c131c');
     resources.forEach(r => r.dispose()); resources = [];
-    visuals.clear(); linkObjects.length = 0;
+    visuals.clear(); edgeVisuals.length = 0;
     selectedId = opts.selected; diff = opts.diff; onSelect = opts.onSelect;
 
     const kept = new Map(state.sim.map(n => [n.id, n]));
@@ -100,7 +101,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     }
     const byId = new Map(state.sim.map(n => [n.id, n]));
     state.edges = [
-      ...opts.edges.map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)! })).filter(l => l.a && l.b),
+      ...opts.edges.map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, added: !!diff?.addedEdges.includes(e) })).filter(l => l.a && l.b),
       ...(diff?.removedEdges ?? []).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, removed: true })).filter(l => l.a && l.b),
     ];
 
@@ -134,32 +135,37 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
       const mat = link.removed
         ? new THREE.LineDashedMaterial({ color: '#8c7f78', dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.4 })
+        : link.added
+          ? new THREE.LineBasicMaterial({ color: '#7be3a3', transparent: true, opacity: 0.9 })
         : inferred
           ? new THREE.LineDashedMaterial({ color: edgeColor(link.e), dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.45 })
           : new THREE.LineBasicMaterial({ color: edgeColor(link.e), transparent: true, opacity: 0.7 });
       const line = new THREE.Line(geo, mat);
       line.computeLineDistances();
-      resources.push(geo, mat); scene.add(line); linkObjects.push(line);
+      resources.push(geo, mat); scene.add(line);
+      let cone: InstanceType<typeof THREE.Mesh> | undefined;
       if (!link.removed) {
         const dir = new THREE.Vector3().subVectors(pts[1], pts[0]);
         const len = dir.length();
         if (len > 1.5) {
-          const cone = new THREE.ConeGeometry(0.12, 0.32, 8);
-          const cmat = new THREE.MeshBasicMaterial({ color: edgeColor(link.e), transparent: true, opacity: inferred ? 0.5 : 0.8 });
-          const cm = new THREE.Mesh(cone, cmat);
-          cm.position.copy(pts[0]).addScaledVector(dir, 0.82);
-          cm.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-          resources.push(cone, cmat); scene.add(cm); linkObjects.push(cm);
+          const cgeo = new THREE.ConeGeometry(0.12, 0.32, 8);
+          const cmat = new THREE.MeshBasicMaterial({ color: link.added ? '#7be3a3' : edgeColor(link.e), transparent: true, opacity: inferred ? 0.5 : 0.8 });
+          cone = new THREE.Mesh(cgeo, cmat);
+          cone.position.copy(pts[0]).addScaledVector(dir, 0.82);
+          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+          resources.push(cgeo, cmat); scene.add(cone);
         }
       }
+      edgeVisuals.push({ line, cone });
     }
     alpha = 1;
   }
 
   function tick() {
     // Repulsion (O(n^2) — graphs here stay small), springs, centering, weak layer pull.
+    const settled = alpha < 0.005 && !dragged;
     const k = Math.min(1, alpha);
-    for (let i = 0; i < state.sim.length; i++) {
+    for (let i = 0; !settled && i < state.sim.length; i++) {
       const a = state.sim[i];
       if (a.fixed) continue;
       for (let j = i + 1; j < state.sim.length; j++) {
@@ -175,7 +181,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       a.vel.y += (LAYER_Y[g] - a.pos.y) * 0.015 * k;
       a.vel.x -= a.pos.x * 0.006 * k; a.vel.z -= a.pos.z * 0.006 * k;
     }
-    for (const l of state.edges) {
+    for (const l of settled ? [] : state.edges) {
       const rest = 4.2;
       const dx = l.b.pos.x - l.a.pos.x, dy = l.b.pos.y - l.a.pos.y, dz = l.b.pos.z - l.a.pos.z;
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01;
@@ -183,7 +189,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       if (!l.a.fixed) { l.a.vel.x += dx / d * f; l.a.vel.y += dy / d * f; l.a.vel.z += dz / d * f; }
       if (!l.b.fixed) { l.b.vel.x -= dx / d * f; l.b.vel.y -= dy / d * f; l.b.vel.z -= dz / d * f; }
     }
-    for (const a of state.sim) {
+    if (!settled) for (const a of state.sim) {
       if (a.fixed) continue;
       a.pos.x += a.vel.x * 0.55; a.pos.y += a.vel.y * 0.55; a.pos.z += a.vel.z * 0.55;
       a.vel.x *= 0.82; a.vel.y *= 0.82; a.vel.z *= 0.82;
@@ -198,29 +204,23 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       v.mesh.scale.setScalar(s);
       if (v.ring) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
     }
-    let ei = 0;
-    for (const l of state.edges) {
-      const line = linkObjects[ei] as InstanceType<typeof THREE.Line>;
-      if (!l.removed) {
-        const cone = linkObjects[ei + 1] as InstanceType<typeof THREE.Mesh>;
-        if (cone) {
-          const dir = new THREE.Vector3(l.b.pos.x - l.a.pos.x, l.b.pos.y - l.a.pos.y, l.b.pos.z - l.a.pos.z);
-          const len = dir.length();
-          cone.visible = len > 1.5;
-          if (cone.visible) {
-            cone.position.set(l.a.pos.x, l.a.pos.y, l.a.pos.z).addScaledVector(dir, 0.82);
-            cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-          }
+    if (!settled) state.edges.forEach((l, i) => {
+      const v = edgeVisuals[i]; if (!v) return;
+      if (v.cone) {
+        const dir = new THREE.Vector3(l.b.pos.x - l.a.pos.x, l.b.pos.y - l.a.pos.y, l.b.pos.z - l.a.pos.z);
+        const len = dir.length();
+        v.cone.visible = len > 1.5;
+        if (v.cone.visible) {
+          v.cone.position.set(l.a.pos.x, l.a.pos.y, l.a.pos.z).addScaledVector(dir, 0.82);
+          v.cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
         }
       }
-      ei += l.removed ? 1 : 2;
-      if (!line) continue;
-      const pos = line.geometry.getAttribute('position') as InstanceType<typeof THREE.BufferAttribute>;
+      const pos = v.line.geometry.getAttribute('position') as InstanceType<typeof THREE.BufferAttribute>;
       pos.setXYZ(0, l.a.pos.x, l.a.pos.y, l.a.pos.z);
       pos.setXYZ(1, l.b.pos.x, l.b.pos.y, l.b.pos.z);
       pos.needsUpdate = true;
-      line.computeLineDistances();
-    }
+      v.line.computeLineDistances();
+    });
     // Camera fly
     if (fly) {
       fly.t = Math.min(1, fly.t + 0.02);
@@ -237,7 +237,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   // Picking + dragging
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
   let downX = 0, downY = 0, dragged: SimNode | null = null;
-  const toSim = (o: InstanceType<typeof THREE.Object3D>) => state.sim.find(n => n.id === o.userData.id);
+  const toSim = (o: InstanceType<typeof THREE.Object3D>) => state.sim.find(n => n.id === o.userData.id && !n.ghost);
   renderer.domElement.onpointerdown = e => {
     downX = e.clientX; downY = e.clientY; fly = null;
     const rect = renderer.domElement.getBoundingClientRect();
@@ -257,8 +257,10 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     alpha = Math.max(alpha, 0.4);
   };
   renderer.domElement.onpointerup = e => {
-    if (dragged) { dragged.fixed = false; dragged = null; controls.enabled = true; return; }
+    const wasDrag = dragged;
+    if (dragged) { dragged.fixed = false; dragged = null; controls.enabled = true; }
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+    if (wasDrag && !wasDrag.ghost) { onSelect(wasDrag.id); return; }
     const rect = renderer.domElement.getBoundingClientRect();
     ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
     ray.setFromCamera(ptr, camera);
