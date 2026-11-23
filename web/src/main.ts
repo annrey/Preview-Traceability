@@ -1,6 +1,7 @@
 import './style.css';
 import { loadProjectIndex } from './project-index';
 import { loadImpact } from './impact';
+import { explicitNodeLinks, resolveCanvasIntent, type CanvasTool } from './canvas';
 import { createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
 import { edgeColor, edgeGroup, group, isRecord, neighborhood, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
@@ -8,6 +9,9 @@ type Bundle = {schemaVersion:number;versions:Version[]};
 const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 let bundle:Bundle, version:Version, selected='', mode='html', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
 let previewMode:string|null=null;
+let canvasTool:CanvasTool='use';
+const canvasPins=new Map<string,Set<string>>();
+const pinned=(id:string)=>canvasPins.get(version.id)?.has(id)??false;
 const app=document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="project">Project Map</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><section id="impact-panel" aria-label="Reverse dependencies" hidden></section><div id="detail" aria-live="polite" tabindex="-1">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
 const viewer=document.querySelector<HTMLDivElement>('#viewer')!;
@@ -134,29 +138,93 @@ function renderAssembly(){
   }
   const start=document.querySelector<HTMLButtonElement>('#run-assembly');
   const reset=document.querySelector<HTMLButtonElement>('#reset-assembly');
-  if(start)start.disabled=!!run;
-  if(reset)reset.disabled=!run;
+  if(start)start.disabled=canvasTool==='use'&&!!run;
+  if(reset)reset.disabled=canvasTool!=='use'||!run;
 }
 
 function wireAssembly(){
   const start=document.querySelector<HTMLButtonElement>('#run-assembly')!;
   const reset=document.querySelector<HTMLButtonElement>('#reset-assembly')!;
-  start.onclick=()=>{
-    if(!canRunAssembly()||currentRun())return;
+  start.onclick=()=>activateCanvas(start.dataset.node,()=>{
+    if(currentRun())return;
     const id=`local-run-${String(++runNumber).padStart(3,'0')}`;
     runs.set(version.id,assemble(id,version.id));
     renderAssembly();renderFinding();reset.focus();
-  };
-  reset.onclick=()=>{
+  });
+  reset.onclick=()=>activateCanvas(undefined,()=>{
+    if(!currentRun())return;
     runs.delete(version.id);
     renderAssembly();renderFinding();start.focus();
-  };
+  });
   const inspect=document.querySelector<HTMLButtonElement>('#inspect-logic')!;
-  inspect.onclick=()=>{
+  inspect.onclick=()=>activateCanvas(inspect.dataset.node,()=>{
     choose(inspect.dataset.node!);
     inspectLogic();
-  };
+  });
   renderAssembly();
+}
+
+function activateCanvas(id?:string,action?:()=>void){
+  if(mode!=='html')return;
+  const intent=resolveCanvasIntent(canvasTool,!!action&&canRunAssembly());
+  if(intent==='run'){action?.();return;}
+  if(!id||!version.nodes.some(node=>node.id===id))return;
+  if(intent==='mark'){
+    let pins=canvasPins.get(version.id);
+    if(!pins){pins=new Set();canvasPins.set(version.id,pins);}
+    pins.add(id);
+  }
+  choose(id);
+  if(intent==='mark'){
+    renderCanvasDock();
+    const draft=findingEditor.querySelector('details');
+    if(draft){
+      draft.open=true;
+      draft.querySelector<HTMLInputElement>('[name="title"]')?.focus();
+    }
+  }
+}
+
+const dock=`<div class="canvas-dock" role="group" aria-label="Preview tools">
+  <div class="canvas-tools">
+    <button type="button" data-canvas-tool="use">Use</button>
+    <button type="button" data-canvas-tool="select">Select</button>
+    <button type="button" data-canvas-tool="mark">Mark</button>
+  </div>
+  <span id="canvas-hint" class="muted"></span><span id="canvas-count" role="status"></span>
+</div>`;
+function renderCanvasDock(){
+  const runnable=canRunAssembly();
+  viewer.querySelectorAll<HTMLButtonElement>('[data-canvas-tool]').forEach(button=>{
+    button.disabled=button.dataset.canvasTool==='use'&&!runnable;
+    button.setAttribute('aria-pressed',String(button.dataset.canvasTool===canvasTool));
+  });
+  viewer.querySelectorAll<HTMLElement>('.canvas-pin-target').forEach(target=>
+    target.classList.toggle('canvas-pinned',pinned(target.dataset.node!)));
+  viewer.querySelectorAll<HTMLElement>('[data-canvas-action]').forEach(reflectSelection);
+  const hint=viewer.querySelector('#canvas-hint')!;
+  hint.textContent=(runnable?'':'Read-only: ')+(canvasTool==='use'?'Run the built-in controls.'
+    :canvasTool==='select'?'Inspect a mapped object without running it.':'Pin a mapped object and open its local finding draft.');
+  const count=canvasPins.get(version.id)?.size??0;
+  viewer.querySelector('#canvas-count')!.textContent=`${count} local ${count===1?'pin':'pins'}`;
+}
+function wireCanvasDock(){
+  if(!canRunAssembly()&&canvasTool==='use')canvasTool='select';
+  viewer.querySelectorAll<HTMLButtonElement>('[data-canvas-tool]').forEach(button=>button.onclick=()=>{
+    if(button.disabled)return;
+    canvasTool=button.dataset.canvasTool as CanvasTool;
+    renderCanvasDock();
+    if(canRunAssembly())renderAssembly();
+  });
+  renderCanvasDock();
+}
+
+function reflectSelection(el:HTMLElement){
+  const actionOnly=el.dataset.canvasAction!==undefined&&canvasTool==='use';
+  const active=!actionOnly&&el.dataset.node===selected;
+  el.classList.toggle('selected',active);
+  if(actionOnly)el.removeAttribute('aria-pressed');
+  else el.setAttribute('aria-pressed',String(active));
 }
 
 function choose(id:string){
@@ -171,18 +239,18 @@ function choose(id:string){
   renderFinding();
   if(changed && mode==='logic')renderLogicMap();
   if(changed && mode==='context'){renderRelationships();updateContext?.();}
-  document.querySelectorAll<HTMLElement>('[data-node]').forEach(e=>{
-    const active=e.dataset.node===id;
-    e.classList.toggle('selected',active);
-    e.setAttribute('aria-pressed',String(active));
-  });
+  document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
   if(source && !source.isConnected && focusRegion){
     Array.from(focusRegion.querySelectorAll<HTMLElement|SVGElement>('[data-node]')).find(el=>el.dataset.node===id)?.focus();
   }else if(source && !source.isConnected && fromImpact){
     detail.focus();
   }
 }
-function wire(){document.querySelectorAll<HTMLElement>('[data-node]:not(#inspect-logic)').forEach(el=>el.onclick=()=>choose(el.dataset.node!));}
+function wire(){
+  document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action])').forEach(el=>{
+    el.onclick=()=>mode==='html'&&viewer.contains(el)?activateCanvas(el.dataset.node):choose(el.dataset.node!);
+  });
+}
 function inspectLogic(){
   document.querySelector<HTMLButtonElement>('[data-mode="logic"]')!.click();
   document.querySelector<HTMLSelectElement>('#graph-filter')?.focus();
@@ -203,6 +271,10 @@ function renderDetail(){
   const contextPath=evidenceSelection?trace(version.edges,node.id,'evidence'):new Set<string>();
   const recordContext=version.nodes.filter(n=>n.id!==node.id&&isRecord(n)&&(contextPath.has(n.id)||evidencePath.has(n.id)));
   const dependencies=version.nodes.filter(n=>n.id!==node.id&&logicPath.has(n.id));
+  const {incoming,outgoing}=explicitNodeLinks(version,node.id);
+  const byId=new Map(version.nodes.map(item=>[item.id,item]));
+  const linkButton=(id:string,type:string)=>`<button type="button" data-node="${esc(id)}">
+    ${esc(byId.get(id)?.label??id)}<span>${esc(type)}</span></button>`;
   document.querySelector('#count')!.textContent=String(records.length).padStart(2,'0');
   detail.innerHTML=`<div class="selected-heading"><span class="eyebrow">${esc(node.kind)} / ${esc(version.label)}</span><h2>${esc(node.label)}</h2><code>${esc(node.id)}</code></div><p class="description">${esc(node.description||'No description provided for this node.')}</p>${!evidenceSelection&&sourceHint?`<p class="source">Source hint: ${esc(sourceHint)}</p>`:''}<div class="status ${missing?'warning':''}">${missing?'◌ Evidence gap detected':'✓ Supporting records available'}<small>${missing?'Missing records are not inferred or fabricated.':'Linked records are not independently verified.'}</small></div>
     <h3>${evidenceSelection?'Selected development record':'Supporting evidence'}</h3>
@@ -210,7 +282,11 @@ function renderDetail(){
     <h3>${evidenceSelection?'Affected targets and logic nodes · reverse trace':'Decision path'}</h3><div class="path">${links.map(nodeButton).join('')||'<p class="muted">No linked records in this snapshot.</p>'}</div>
     ${evidenceSelection&&recordContext.length?`<h3>Linked development records</h3><div class="path">${recordContext.map(nodeButton).join('')}</div>`:''}
     ${!evidenceSelection?`<h3>Logical dependencies</h3><div class="path">${dependencies.map(nodeButton).join('')||'<p class="muted">No linked dependencies in this snapshot.</p>'}</div>`:''}
-    <details><summary>Graph connections</summary>${version.edges.filter(e=>e.from===node.id||e.to===node.id).map(e=>`<p class="edge-text">${esc(e.from)}<br><b>${esc(e.type)}</b> → ${esc(e.to)}</p>`).join('')||'<p class="muted">No direct connections.</p>'}</details>`;
+    <details class="direct-links" open><summary>Direct links in this snapshot</summary>
+      <h3>Incoming</h3><div class="path">${incoming.map(edge=>linkButton(edge.from,edge.type)).join('')||'<p class="muted">No explicit incoming links.</p>'}</div>
+      <h3>Outgoing</h3><div class="path">${outgoing.map(edge=>linkButton(edge.to,edge.type)).join('')||'<p class="muted">No explicit outgoing links.</p>'}</div>
+    </details>
+    ${pinned(node.id)?'<p class="local-pin-reference"><strong>Local pin.</strong> Kept in this page only. Not a graph link or development evidence.</p>':''}`;
   wire();
 }
 const impactPanel=document.querySelector<HTMLElement>('#impact-panel')!;
@@ -337,25 +413,26 @@ if(mode==='html'){
   viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / launch-preview</span><b>RUNNABLE PROTOTYPE</b></div>
     <div class="mock">
       <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
-      <button class="hero-anchor" data-node="${esc(hero?.id||'')}"><span class="anchor-label">${esc(hero?.id||'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label||'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
+      <button class="hero-anchor canvas-pin-target" data-node="${esc(hero?.id||'')}"><span class="anchor-label">${esc(hero?.id||'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label||'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
       <section class="assembly-workbench" aria-label="Runnable assembly">
         <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
         <div class="assembly-actions">
-          <button type="button" class="mock-cta" id="run-assembly">${esc(cta?.label||'Auto-assemble')}</button>
+          <button type="button" class="mock-cta canvas-pin-target" id="run-assembly" data-canvas-action data-node="${esc(cta?.id||'')}">${esc(cta?.label||'Auto-assemble')}</button>
           <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
-          <button type="button" class="assembly-control" id="inspect-logic" data-node="${esc(cta?.id||'')}">Inspect Logic ↗</button>
+          <button type="button" class="assembly-control" id="inspect-logic" data-canvas-action data-node="${esc(cta?.id||'')}">Inspect Logic ↗</button>
         </div>
         <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
       </section>
-      <button class="mock-card" data-node="${esc(flow?.id||'')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label||'Review before you publish')}</strong><span>${version.id==='v1'?'Confirm placement → Check the join':'Validate edge contact → Confirm placement'}</span></button>
+      <button class="mock-card canvas-pin-target" data-node="${esc(flow?.id||'')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label||'Review before you publish')}</strong><span>${version.id==='v1'?'Confirm placement → Check the join':'Validate edge contact → Confirm placement'}</span></button>
       <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
-    </div>`;
+    </div>${dock}`;
   wireAssembly();
   }else{
     viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / artifact-preview</span><b>READ-ONLY PREVIEW</b></div>
       <div class="mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
-      ${targets.map(target=>`<button class="mock-card" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description||target.id)}</span></button>`).join('')}</div>`;
+      ${targets.map(target=>`<button class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description||target.id)}</span></button>`).join('')}</div>${dock}`;
   }
+  wireCanvasDock();
 }
 if(mode==='project')renderProjectMap();
 if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const schematic=canRunAssembly()?'\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm':'';const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+schematic;const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}

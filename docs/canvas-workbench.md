@@ -1,6 +1,6 @@
 # Canvas Workbench
 
-Status: interaction proposal. The current workbench has separate preview and graph views; the canvas layout below is not implemented.
+Status: first interactive slice. The preview has Use, Select, and Mark tools, object pins, and links in both directions. The optional side-by-side layout, Hand, zoom, and persisted finding readback below remain proposals.
 
 The artifact is the main surface. A reviewer can use the prototype, point at a behavior, or open the logic behind it without learning the source tree first. The project map remains a peer entry for reviewers starting from a rule or module.
 
@@ -39,11 +39,20 @@ There is one active tool at a time. Escape cancels the current unsaved marking g
 ## First acceptance pass
 
 1. In Use mode, start the assembly. Switch to Select and click the same button; no second run occurs.
-2. In Mark mode, pin that button and enter a finding. Toggle Preview, Logic, and Both: the selection and draft remain on the same object.
+2. In Mark mode, pin that button and enter a finding. Toggle Preview and Logic: the selection and draft remain on the same object. Both is a future view.
 3. Open the placement rule and find its dependents. Select Auto-assemble in the results and return to the prototype without resetting it.
 4. Repeat with a read-only imported sample. Selecting and marking still work; imported pages do not execute.
-5. With the original run unavailable, keep the finding and its reported reference visible while displaying new runs as reproductions.
+5. Future import check: with the original run unavailable, keep the finding and its reported reference visible while displaying new runs as reproductions.
 
 Reference: [Figma's UI3 design notes](https://www.figma.com/blog/making-the-move-to-ui3-a-guide-to-figmas-next-chapter/) for the bottom toolbar and [Figma's comment workflow](https://help.figma.com/hc/en-us/articles/360041547593-View-and-manage-comments) for opening a result from a canvas pin or an inspector. These are interaction references, not dependencies.
 
 [FigCraft](https://github.com/storytold/figcraft#built-for-agents) is a reference for keeping a shared command model behind the UI and agent-facing interfaces. Keep deterministic reads such as `index`, `impact`, and `review` callable through the shared core. Canvas tools own pointer gestures and drafts. A graph query does not grant permission to control the prototype, edit files, or publish findings.
+
+
+## Links in both directions
+
+The inspector lists **Incoming links** and **Outgoing links** for the selected object. It shows explicit, direct relationships in the current snapshot and preserves the original direction and type. A local finding pin is an annotation on the object, not an edge or development record.
+
+For example, the placement service has outgoing links to its rule and input data. The assembly panel's recorded call appears as an incoming link. Select the panel to see the same call as outgoing. **Find dependents** remains a different query: it traverses reverse logic links and excludes evidence. The `inspect` command exposes the same recorded edge directions to an agent.
+
+[Obsidian Backlinks](https://obsidian.md/help/plugins/backlinks) distinguishes linked from unlinked mentions; [Outgoing links](https://obsidian.md/help/Plugins/Outgoing%2Blinks) shows references in the other direction. Borrow the pair, but do not infer a link from a name match or treat a backlink as causality.

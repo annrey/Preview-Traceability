@@ -76,3 +76,13 @@ nav{flex-wrap:wrap}
 #impact-status:empty{margin:0}
 #find-dependents{background:#182634;color:#dce6ee;border:1px solid #344759;border-radius:5px;padding:7px;font-size:11px}
 #find-dependents + span{margin-left:5px;font-size:11px;overflow-wrap:anywhere}
+
+/* Preview canvas tools and page-local marks. */
+.canvas-dock{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid #304354;font-size:11px}
+.canvas-tools{display:flex;gap:5px}
+.canvas-tools button{background:#182634;color:#dce6ee;border:1px solid #344759;border-radius:5px;padding:6px 11px}
+.canvas-tools button[aria-pressed="true"]{background:#203c37;color:#a5f0dc;border-color:#4d9a89}
+#canvas-count{margin-left:auto;color:#e7c98f;white-space:nowrap}
+.canvas-pin-target.canvas-pinned::after{content:"PIN";display:inline-block;width:max-content;margin-left:8px;padding:2px 4px;border-radius:3px;background:#f1cb7f;color:#362b14;font:9px ui-monospace,monospace}
+.local-pin-reference{border-left:2px solid #e7c98f;padding:6px 9px;color:#e7c98f;font-size:11px;line-height:1.5}
+.canvas-tools button:disabled{opacity:.5;cursor:default}

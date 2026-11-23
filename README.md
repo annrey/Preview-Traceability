@@ -31,7 +31,8 @@ Open the address printed in the terminal. The Rust server listens on loopback an
 - `src/`: Rust/Axum bundle validation and HTTP server.
 - `examples/demo.bundle.json`: two synthetic design snapshots linked by stable object IDs.
 - [Product specification](docs/product-spec.md)
-- [Canvas workbench proposal](docs/canvas-workbench.md)
+- [Canvas workbench and roadmap](docs/canvas-workbench.md)
+- [Non-invasive mapping plan](docs/mapping-contract.md)
 - [Agent integration proposal](docs/agent-integration.md)
 
 The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs persist across revisions; edge endpoints must exist within the same snapshot. The server validates structure, not the truth of the evidence. Live agent ingestion is not implemented.
@@ -42,7 +43,7 @@ The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs pe
 
 **MIT-licensed design and integration references.** [JSON Canvas](https://github.com/obsidianmd/jsoncanvas) informed the proposal to keep diagrams portable and relationships explicit. [xyflow](https://github.com/xyflow/xyflow) is a reference for the proposed 2D review interaction: selectable nodes, directional edges, and focused navigation without a 3D camera. [OpenCode](https://github.com/anomalyco/opencode) provides a documented session-export and event-stream reference for the proposed adapter. [Understand Anything](https://github.com/Egonex-AI/Understand-Anything) informed the roadmap for layered codebase exploration and change-impact overlays. [Craft Anything](https://github.com/storytold/craft-anything) (MIT or Apache-2.0) informed the proposed separation of working prototypes, captured evidence, and verification checks. These are references, not bundled code or claims of format compatibility.
 
-**Other references.** [Graphify](https://github.com/Graphify-Labs/graphify) informed the shared project-query workflow; it is not a dependency or an import format. [FigCraft](https://github.com/storytold/figcraft) informed the canvas proposal and the shared command boundary. [Archify](https://github.com/tt-a1i/archify) is a product reference for interactive diagrams and change walkthroughs. Its [current notice](https://github.com/tt-a1i/archify/blob/main/NOTICE) distinguishes its Apache-2.0 distribution from earlier MIT grants and separately licensed components. [Codex](https://github.com/openai/codex) is an Apache-2.0 integration reference. [W3C PROV](https://www.w3.org/TR/prov-primer/) informed the distinction between artifacts, activities, and actors. No code from these references was copied into this project.
+**Other references.** [Obsidian Backlinks](https://obsidian.md/help/plugins/backlinks) inspired the separate incoming and outgoing link views. [Graphify](https://github.com/Graphify-Labs/graphify) informed the shared project-query workflow; it is not a dependency or an import format. [FigCraft](https://github.com/storytold/figcraft) informed the canvas proposal and the shared command boundary. [Archify](https://github.com/tt-a1i/archify) is a product reference for interactive diagrams and change walkthroughs. Its [current notice](https://github.com/tt-a1i/archify/blob/main/NOTICE) distinguishes its Apache-2.0 distribution from earlier MIT grants and separately licensed components. [Codex](https://github.com/openai/codex) is an Apache-2.0 integration reference. [W3C PROV](https://www.w3.org/TR/prov-primer/) informed the distinction between artifacts, activities, and actors. No code from these references was copied into this project.
 
 This workbench does not automatically collect agent sessions, execute imported pages, or publish local project data.
 

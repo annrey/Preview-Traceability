@@ -1,0 +1,29 @@
+# Non-Invasive Mapping
+
+Status: design boundary and implementation plan. The current canvas runs only its own synthetic fixture. Imported bundles represent selected objects and relationships; they do not run or instrument the target.
+
+## Keep the target untouched
+
+Read only the artifacts or source locations the user selects. Keep mappings, index output, and findings in separate workbench files. Do not inject scripts, add SDKs to the target, edit its source or settings, attach a debugger, or execute imported HTML. Do not collect session history or transfer project content automatically.
+
+Possible inputs are an authorized screenshot or recording, an existing UI or scene export, a workflow diagram, a selected source snapshot, or an independently supplied run receipt. A screenshot can show what was visible; it cannot prove which function executed. An existing run receipt can support an execution claim only within its captured scope.
+
+## Resolve the presentation before linking logic
+
+| Stage | Inputs | Output and boundary |
+| --- | --- | --- |
+| Pin to a revision | Selected artifact, captured version, stable identity when supplied | Record the captured version. A future digest of the exact bytes can reject wrong-file matches; it does not authenticate a source. |
+| Locate the object | Explicit object key, a selector from a supplied tree, or a region in a captured frame | Prefer a user-confirmed map and exact keys. Store a frame region as a locator, not as cross-version object identity. |
+| Suggest code candidates | Existing references, source paths and symbols; later static parsing of selected files | Return a bounded list of candidates and why they matched. A syntax match is not an observed runtime call. |
+| Confirm or leave unresolved | A reviewer selection, multiple candidates, or no sufficient match | Confirm only explicit mappings. Keep ambiguous and unresolved results distinct; never choose by label similarity alone. |
+| Navigate either way | Confirmed typed links in the selected snapshot | Show incoming and outgoing links; use reverse dependency traversal only for structural impact. A mention, finding, or run receipt is not a dependency. |
+
+A minimal sidecar describes the selected snapshot, a stable object ID, the artifact locator, and an optional source anchor with relative path, revision, and symbol. The locator may vary by adapter; the object ID and recorded relationship semantics do not. An imported note may reference an object without being appended to the target artifact.
+
+## Implementation order
+
+1. Start with a captured storefront screen and manually confirmed hotspots. Keep the imported artwork and JSON read-only. Two buttons with the same label must still be distinguishable by their stable keys or by explicit reviewer selection.
+2. Use exact existing identifiers and supplied scene/export structure next; retain alternatives when suggestions are ambiguous. In a new revision, keep the original anchor and show it as unresolved or ask for reconfirmation rather than moving it silently.
+3. Try a static syntax adapter only when a concrete mapping task needs it. Use parsed facts as structural leads; preserve file/range and extractor identity. Treat OCR, string similarity, and visual matches as optional candidate ranking, never automatic confirmation. Do not add a vector store or run-time hooks for the first import.
+
+References: the [W3C Web Annotation Data Model](https://www.w3.org/TR/annotation-model/) separates selectors from the state of the target; [Tree-sitter queries](https://tree-sitter.github.io/tree-sitter/using-parsers/queries/1-syntax.html) provide syntax matches, not execution evidence; [Graphify](https://github.com/Graphify-Labs/graphify) separates extracted and inferred relationships. These are design references, not bundled dependencies.
