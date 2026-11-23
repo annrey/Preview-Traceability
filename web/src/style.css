@@ -116,6 +116,7 @@ nav{flex-wrap:wrap}
 .space-proto{position:absolute;top:56px;left:14px;z-index:4;width:min(430px,42%);background:#141a22f2;border:1px solid #2a3440;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.5);backdrop-filter:blur(8px);overflow:hidden;display:flex;flex-direction:column;max-height:calc(100% - 140px)}
 .space-proto .canvas-frame-head button{margin-left:auto;background:transparent;border:0;color:#aebccb;font-size:14px;padding:0 4px;cursor:pointer}
 .space-proto.collapsed .space-proto-body{display:none}
+@media (max-width:700px){.space-proto{top:104px}}
 .space-proto-body{overflow:auto;font-size:12px}
 .space-proto-body .mock,.space-proto-body .browser-bar{border-radius:0}
 .space-shell > .canvas-dock{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:5;background:#151a21f2;border:1px solid #2d3742;border-radius:12px;backdrop-filter:blur(8px);box-shadow:0 10px 32px rgba(0,0,0,.55)}
