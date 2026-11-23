@@ -30,6 +30,7 @@ Open the address printed in the terminal. The Rust server listens on loopback an
 - `web/`: TypeScript, Vite, Mermaid, and Three.js frontend.
 - `src/`: Rust/Axum bundle validation and HTTP server.
 - `examples/demo.bundle.json`: two synthetic design snapshots linked by stable object IDs.
+- [Product requirements and decision history](docs/requirements-and-decisions.md)
 - [Product specification](docs/product-spec.md)
 - [Canvas workbench and roadmap](docs/canvas-workbench.md)
 - [Non-invasive mapping plan](docs/mapping-contract.md)
