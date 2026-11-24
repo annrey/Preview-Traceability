@@ -64,7 +64,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   const edgeVisuals: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> }[] = [];
   let particles: InstanceType<typeof THREE.Points> | undefined;
   let selectedId = '', diff: SpaceDiff = null, frameCount = 0, wasSettled = false;
-  let fly: { target: Vec3; goal: Vec3; t: number } | null = null;
+  let fly: { id: string; t: number } | null = null;
   let onSelect = options.onSelect;
 
   // Gently arched tube between endpoints — the "glowing conduit" look.
@@ -301,11 +301,16 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     frameCount++;
     // Camera fly
     if (fly) {
-      fly.t = Math.min(1, fly.t + 0.02);
-      const e = 1 - Math.pow(1 - fly.t, 3);
-      controls.target.lerp(new THREE.Vector3(fly.target.x, fly.target.y, fly.target.z), e * 0.2 + 0.06);
-      camera.position.lerp(new THREE.Vector3(fly.goal.x, fly.goal.y, fly.goal.z), e * 0.2 + 0.06);
-      if (fly.t >= 1) fly = null;
+      const sn = state.sim.find(n => n.id === fly!.id);
+      if (!sn) { fly = null; }
+      else {
+        fly.t = Math.min(1, fly.t + 0.02);
+        const e = 1 - Math.pow(1 - fly.t, 3);
+        const dir = camera.position.clone().sub(controls.target).normalize();
+        controls.target.lerp(new THREE.Vector3(sn.pos.x, sn.pos.y, sn.pos.z), e * 0.2 + 0.06);
+        camera.position.lerp(new THREE.Vector3(sn.pos.x + dir.x * 7, sn.pos.y + dir.y * 7 + 1.5, sn.pos.z + dir.z * 7), e * 0.2 + 0.06);
+        if (fly.t >= 1) fly = null;
+      }
     }
     controls.update();
     renderer.render(scene, camera);
@@ -367,10 +372,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   return {
     update(opts) { rebuild(opts); },
     flyTo(id) {
-      const sn = state.sim.find(n => n.id === id);
-      if (!sn) return;
-      const dir = camera.position.clone().sub(controls.target).normalize();
-      fly = { target: { x: sn.pos.x, y: sn.pos.y, z: sn.pos.z }, goal: { x: sn.pos.x + dir.x * 7, y: sn.pos.y + dir.y * 7 + 1.5, z: sn.pos.z + dir.z * 7 }, t: 0 };
+      if (!state.sim.some(n => n.id === id)) return;
+      fly = { id, t: 0 };
     },
     positionOf(id) { const sn = state.sim.find(n => n.id === id); return sn ? { ...sn.pos } : null; },
     dispose() {
