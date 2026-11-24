@@ -1330,6 +1330,20 @@ code {
   will-change: transform, opacity;
 }
 
+.scene-edge-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(9, 14, 22, 0.86);
+  border: 1px solid color-mix(in srgb, var(--edge-accent, #76c7ee) 40%, transparent);
+  color: var(--edge-accent, #76c7ee);
+  font: 9px var(--font-mono);
+  white-space: nowrap;
+  will-change: transform, opacity;
+}
+
 /* Responsive adjustments */
 @media (max-width: 960px) {
   .hud-top-center {

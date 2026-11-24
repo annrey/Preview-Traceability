@@ -154,7 +154,7 @@ export function mountScene3D(
   type ProjectedLabel = {
     el: HTMLDivElement;
     worldPos: THREE.Vector3;
-    kind: 'node' | 'layer';
+    kind: 'node' | 'layer' | 'edge';
     nodeId?: string;
     priority: number;
   };
@@ -175,6 +175,7 @@ export function mountScene3D(
     animToTarget.copy(toTarget);
     animStart = performance.now();
     animDuration = duration;
+    requestRender();
   };
 
   const cancelCameraAnim = () => {
@@ -228,6 +229,7 @@ export function mountScene3D(
       camera.position.copy(pos);
       controls.target.copy(target);
       controls.update();
+      requestRender();
     }
   };
 
@@ -264,6 +266,7 @@ export function mountScene3D(
       item.el.classList.toggle('is-dim', !isSelected && !isHovered && !isAdjacent && !!currentSelected);
       item.priority = isSelected ? 3 : isHovered ? 2.5 : isAdjacent ? 2 : 1;
     });
+    requestRender();
   };
 
   const rebuild = ({ nodes, edges }: GraphSlice, selectedId: string, cameraMode: RebuildCameraMode = 'none') => {
@@ -437,6 +440,20 @@ export function mountScene3D(
       arrow.scale.setScalar(touchesSelected ? 1.05 : 0.82);
       resources.push(arrowMat);
       graphGroup.add(arrow);
+
+      if (touchesSelected) {
+        const edgeEl = document.createElement('div');
+        edgeEl.className = 'scene-edge-label';
+        edgeEl.style.setProperty('--edge-accent', color);
+        edgeEl.textContent = edge.type;
+        labelLayer.append(edgeEl);
+        labels.push({
+          el: edgeEl,
+          worldPos: curve.getPoint(0.5).add(new THREE.Vector3(0, 0.14, 0)),
+          kind: 'edge',
+          priority: 1.6,
+        });
+      }
     });
 
     updateHoverVisuals();
@@ -529,9 +546,9 @@ export function mountScene3D(
       const dist = camera.position.distanceTo(item.worldPos);
       const depthScale = THREE.MathUtils.clamp(12 / Math.max(6, dist), 0.78, 1.06);
 
-      // Prevent non-selected node labels from piling on top of higher-priority labels
-      const boxW = item.kind === 'layer' ? 120 : 148;
-      const boxH = item.kind === 'layer' ? 24 : 34;
+      // Prevent non-selected node/edge labels from piling on top of higher-priority labels
+      const boxW = item.kind === 'layer' ? 120 : item.kind === 'edge' ? 92 : 148;
+      const boxH = item.kind === 'layer' ? 24 : item.kind === 'edge' ? 20 : 34;
       let occluded = false;
       if (item.priority < 2.5) {
         for (const box of placed) {
@@ -542,7 +559,7 @@ export function mountScene3D(
         }
       }
 
-      if (occluded && item.kind === 'node') {
+      if (occluded && item.kind !== 'layer') {
         item.el.style.opacity = '0';
         continue;
       }
@@ -553,23 +570,23 @@ export function mountScene3D(
     }
   };
 
-  let width = 1;
-  let height = 1;
-  const resize = () => {
-    width = Math.max(1, mount.clientWidth);
-    height = Math.max(1, mount.clientHeight);
-    camera.aspect = width / height;
-    camera.updateProjectionMatrix();
-    renderer.setSize(width, height);
-  };
-  const ro = new ResizeObserver(resize);
-  ro.observe(mount);
-  resize();
-
   let rafId = 0;
-  const tick = (now: number) => {
+  let needsRender = false;
+  const prevCamPos = new THREE.Vector3();
+  const prevTarget = new THREE.Vector3();
+
+  function requestRender() {
     if (disposed) return;
-    rafId = requestAnimationFrame(tick);
+    needsRender = true;
+    if (!rafId) rafId = requestAnimationFrame(tick);
+  }
+
+  function tick(now: number) {
+    rafId = 0;
+    if (disposed) return;
+
+    prevCamPos.copy(camera.position);
+    prevTarget.copy(controls.target);
 
     if (animDuration > 0) {
       const t = Math.min(1, (now - animStart) / animDuration);
@@ -579,20 +596,45 @@ export function mountScene3D(
       if (t >= 1) animDuration = 0;
     }
 
-    controls.update();
+    const dampingActive = controls.update();
     renderer.render(scene, camera);
     updateLabels();
+    needsRender = false;
+
+    const moved =
+      prevCamPos.distanceToSquared(camera.position) > 1e-8 ||
+      prevTarget.distanceToSquared(controls.target) > 1e-8;
+    if (animDuration > 0 || dampingActive || moved || needsRender) {
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  const onControlsChange = () => requestRender();
+  controls.addEventListener('change', onControlsChange);
+
+  let width = 1;
+  let height = 1;
+  const resize = () => {
+    width = Math.max(1, mount.clientWidth);
+    height = Math.max(1, mount.clientHeight);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    renderer.setSize(width, height);
+    requestRender();
   };
-  rafId = requestAnimationFrame(tick);
+  const ro = new ResizeObserver(resize);
+  ro.observe(mount);
+  resize();
 
   return {
     rebuild,
     setPreset: (preset: CameraPreset) => frameCamera(preset, true),
     dispose: () => {
       disposed = true;
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       controls.removeEventListener('start', cancelCameraAnim);
+      controls.removeEventListener('change', onControlsChange);
       controls.dispose();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
