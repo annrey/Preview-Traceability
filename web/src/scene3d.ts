@@ -303,9 +303,30 @@ export function mountScene3D(
       // Overhead plan view angled slightly forward so card faces and Z-depth planes remain legible
       pos.set(center.x, center.y + dist * 1.08, center.z + dist * 0.44);
     } else if (preset === 'focus' && currentSelected && nodePositions.has(currentSelected)) {
-      const nodePos = nodePositions.get(currentSelected)!;
-      target.copy(nodePos);
-      pos.set(nodePos.x + 2.5, nodePos.y + 1.05, nodePos.z + 4.8);
+      const focusIds = new Set<string>([currentSelected]);
+      currentEdges.forEach(e => {
+        if (e.from === currentSelected) focusIds.add(e.to);
+        if (e.to === currentSelected) focusIds.add(e.from);
+      });
+      const focusBox = new THREE.Box3();
+      focusIds.forEach(id => {
+        const p = nodePositions.get(id);
+        if (!p) return;
+        focusBox.expandByPoint(new THREE.Vector3(p.x - CARD_SIZE.width * 0.65, p.y - CARD_SIZE.height * 0.8, p.z - 0.5));
+        focusBox.expandByPoint(new THREE.Vector3(p.x + CARD_SIZE.width * 0.65, p.y + CARD_SIZE.height * 0.8, p.z + 0.5));
+      });
+      const focusCenter = new THREE.Vector3();
+      const focusSize = new THREE.Vector3();
+      focusBox.getCenter(focusCenter);
+      focusBox.getSize(focusSize);
+      const focusRadius = Math.max(2.6, focusSize.length() * 0.5);
+      const focusDist = computeFitDistance(focusRadius);
+      target.copy(focusCenter);
+      pos.set(
+        focusCenter.x + focusDist * 0.52,
+        focusCenter.y + focusDist * 0.24,
+        focusCenter.z + focusDist * 0.82,
+      );
     } else {
       // 3/4 exploded axonometric angle: Surface plane in front-left, Logic & Evidence receding along -Z
       pos.set(center.x + dist * 0.58, center.y + dist * 0.24, center.z + dist * 0.78);
