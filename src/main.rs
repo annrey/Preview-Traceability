@@ -635,8 +635,21 @@ async fn get_bundle(State(state): State<ServerState>) -> impl IntoResponse {
 const MAX_BUNDLE_BYTES: u64 = 256 * 1024 * 1024;
 
 fn read_bundle(path: &Path) -> io::Result<Vec<u8>> {
-    // Read with a hard ceiling instead of checking metadata first, so a file
-    // cannot grow past the cap between the check and the read.
+    // Reject oversized files from metadata first (no large allocation), then
+    // still read with a hard ceiling so a file cannot grow past the cap
+    // between the check and the read.
+    let size = fs::metadata(path)
+        .map_err(|e| io::Error::new(e.kind(), format!("could not read {}: {e}", path.display())))?
+        .len();
+    if size > MAX_BUNDLE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "bundle {} is {size} bytes, over the {MAX_BUNDLE_BYTES}-byte limit",
+                path.display()
+            ),
+        ));
+    }
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(|e| io::Error::new(e.kind(), format!("could not read {}: {e}", path.display())))?

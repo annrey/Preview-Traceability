@@ -47,7 +47,7 @@ test('rejects wrong anchors, invalid hops and out-of-contract result limits',asy
 
 test('accepts results within the bounded contract beyond the previous literals',async t=>{
   const {signal}=new AbortController();
-  const wide={...impact,maxHops:8,items:Array(60).fill(impact.items[0]),total:60};
+  const wide={...impact,maxHops:8,items:[...Array(60).fill(impact.items[0]),{...impact.items[1],hops:5}],total:61};
   t.mock.method(globalThis,'fetch',async()=>Response.json(wide));
   assert.deepEqual(await loadImpact(snapshotId,objectId,signal),wide);
 });
