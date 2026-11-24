@@ -1377,7 +1377,18 @@ code {
 @media (max-width: 960px) {
   .hud-top-center {
     top: auto;
-    bottom: 66px;
+    bottom: 64px;
+    z-index: 30;
+    max-width: calc(100vw - 24px);
+    overflow-x: auto;
+  }
+
+  .floating-drawer {
+    bottom: 118px;
+  }
+
+  .runtime-popover {
+    bottom: 118px;
   }
 
   .inspector-drawer,
@@ -1388,5 +1399,49 @@ code {
 
   .dock-hint {
     display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .hud-top-left {
+    left: 10px;
+    max-width: calc(52vw - 14px);
+    padding: 4px 6px;
+  }
+
+  .hud-top-left .badge,
+  .hud-top-left .hud-sep {
+    display: none;
+  }
+
+  .snapshot-picker {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .snapshot-picker select {
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hud-top-right {
+    right: 10px;
+    max-width: calc(46vw - 14px);
+    padding: 4px 6px;
+    gap: 4px;
+  }
+
+  .hud-top-right .hud-btn {
+    padding: 5px 7px;
+    gap: 4px;
+  }
+
+  #inspector-trigger-label {
+    max-width: 52px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
