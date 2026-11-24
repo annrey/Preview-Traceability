@@ -109,6 +109,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
         pos.setXYZ(0, l.a.pos.x, l.a.pos.y, l.a.pos.z);
         pos.setXYZ(1, l.b.pos.x, l.b.pos.y, l.b.pos.z);
         pos.needsUpdate = true;
+        v.line.geometry.computeBoundingSphere();
         v.line.computeLineDistances();
       }
       if (v.tube) {
