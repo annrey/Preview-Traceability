@@ -93,7 +93,15 @@ pub(super) fn query(
     }
     Ok(
         json!({"schemaVersion":1,"snapshotId":snapshot,"fromId":from,"toId":to,"maxHops":1,
-        "relation":"calls","status":status,"nodes":nodes,"edges":explicit.into_iter().collect::<Vec<_>>(),"gaps":gaps}),
+        "relation":"calls","status":status,"nodes":nodes,"edges":explicit.into_iter().map(|edge| {
+            let mut projected = serde_json::to_value(edge).unwrap();
+            // `note` stays out of review output but belongs to the
+            // recorded link this query reports.
+            if let Some(note) = &edge.note {
+                projected["note"] = json!(note);
+            }
+            projected
+        }).collect::<Vec<_>>(),"gaps":gaps}),
     )
 }
 
@@ -153,6 +161,14 @@ mod tests {
         assert_eq!(query(&b, "v1", "a", "c"), Err("object_not_found"));
         assert_eq!(query(&b, "missing", "a", "b"), Err("snapshot_not_found"));
         assert_eq!(query(&b, "v1", "a", "b").unwrap()["edges"], json!([]));
+    }
+
+    #[test]
+    fn reports_the_recorded_link_with_its_note() {
+        let b = bundle(json!({"schemaVersion":1,"versions":[{"id":"v","label":"V","nodes":[{"id":"a","label":"A","kind":"target"},{"id":"b","label":"B","kind":"service"}],"edges":[{"from":"a","to":"b","type":"calls","note":"reviewer flagged this hop"}]}]}));
+        let edges = &query(&b, "v", "a", "b").unwrap()["edges"];
+        assert_eq!(edges[0]["note"], "reviewer flagged this hop");
+        assert_eq!(edges[0]["from"], "a");
     }
 
     #[test]
