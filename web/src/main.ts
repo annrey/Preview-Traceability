@@ -8,6 +8,7 @@ import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell 
 import { displayContextLabel, diffVersions, edgeColor, edgeGroup, group, isInferredEdge, isRecord, neighborhood, nodeCaption, nodeColor, trace, type Edge, type GraphFilter, type Node, type Version } from './graph';
 import type { CameraPreset, Scene3DController } from './scene3d';
 import { createSpace, type SpaceDiff, type SpaceHandle, type SpaceOptions } from './space';
+import { loadPath, pathGraph, sameEdge, type PathResult } from './path-query';
 
 type BundleVersion = Version & { capture?: unknown };
 type Bundle = { schemaVersion: number; versions: BundleVersion[] };
@@ -18,6 +19,8 @@ const esc = (s: unknown = '') => (typeof s === 'string' ? s : '').replace(/[&<>"
 let bundle: Bundle;
 let version: BundleVersion;
 let selected = '';
+let pathResult: PathResult | null = null;
+let pathRequest = 0;
 let mode = 'space';
 let spaceHandle: SpaceHandle | undefined, spaceCompare = '', tourIndex = -1, tourSteps: { id: string; title: string; detail: string }[] = [], protoObserver: ResizeObserver | undefined;
 let filter: GraphFilter = 'all';
@@ -529,6 +532,7 @@ function reflectSelection(el: HTMLElement) {
 function choose(id: string, openDetails = false) {
   if (!version.nodes.some(node => node.id === id)) return;
   const changed = selected !== id;
+  if (changed) { pathResult = null; pathRequest++; }
   const source = document.activeElement?.closest('[data-node]');
   const fromLinks = !!source?.closest('#links-pane');
   const focusRegion = source?.closest('#viewer') ? viewer
@@ -549,6 +553,7 @@ function choose(id: string, openDetails = false) {
     scene3D?.rebuild(currentGraph(), selected, 'focus');
   }
   if (changed && mode === 'space') {
+    renderPathPanel();
     renderRelationships();
     spaceHandle?.update(spaceOptions());
     spaceHandle?.flyTo(selected);
@@ -751,7 +756,7 @@ function renderProjectMap() {
 }
 
 const layers = ['Surface', 'Logic & architecture', 'Provenance & evidence'];
-const currentGraph = () => neighborhood(version, selected, filter);
+const currentGraph = () => pathGraph(version, selected, filter, pathResult);
 
 function renderRelationships() {
   const { nodes, edges, limited } = currentGraph();
@@ -766,7 +771,7 @@ function renderRelationships() {
 }
 
 function renderLogicMap() {
-  const { nodes, edges } = currentGraph();
+  const { nodes, edges, pathNodes, pathEdges } = currentGraph();
   const rows = layers.map((_, i) => nodes.filter(n => group(n) === i));
   const width = 840;
   const height = Math.max(340, 100 + Math.max(1, ...rows.map(row => row.length)) * 74);
@@ -811,13 +816,13 @@ function renderLogicMap() {
       }
     }
   }
-  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${s.color}" stroke-opacity="${s.active ? '0.92' : isInferredEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isInferredEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${isInferredEdge(s.e) ? ' · inferred' : ''}</text></g>`).join('');
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#ff5900' : s.color}" stroke-opacity="${s.active ? '0.92' : isInferredEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isInferredEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${isInferredEdge(s.e) ? ' · inferred' : ''}</text></g>`).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
   const cards = nodes.map(n => {
     const { x, y } = positions.get(n.id)!;
     const caption = nodeCaption(n);
-    return `<g class="map-node" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}" transform="translate(${x - 92} ${y - 25})"><title>${esc(caption)} · ${esc(n.id)}</title><rect width="184" height="50" rx="10" stroke="${nodeColor(n)}"/><text x="12" y="18" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="12" y="36" class="map-title">${esc(trunc(caption, 24))}</text></g>`;
+    return `<g class="map-node ${pathNodes.has(n.id) ? 'path-highlight' : ''}" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}" transform="translate(${x - 92} ${y - 25})"><title>${esc(caption)} · ${esc(n.id)}</title><rect width="184" height="50" rx="10" stroke="${nodeColor(n)}"/><text x="12" y="18" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="12" y="36" class="map-title">${esc(trunc(caption, 24))}</text></g>`;
   }).join('');
 
   const mount = document.querySelector('#logic-map')!;
@@ -892,7 +897,7 @@ async function renderView() {
       });
       const safeLabel = (s: string) => s.replace(/["<>\[\]{}]/g, '');
       const schematic = canRunAssembly() ? '\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm' : '';
-      const chart = 'flowchart TD\n' + targets.map((n, i) => `n${i}["${safeLabel(n.label)}"]`).join('\n') + schematic;
+      const chart = 'flowchart TD\n' + targets.map((n, i) => `n${i}["${safeLabel(nodeCaption(n))}"]`).join('\n') + schematic;
       const result = await mermaid.render(`flow${gen}`, chart);
       if (gen !== generation) return;
       diagram.innerHTML = result.svg;
@@ -902,7 +907,7 @@ async function renderView() {
           el.dataset.node = targets[+m[1]].id;
           el.setAttribute('tabindex', '0');
           el.setAttribute('role', 'button');
-          el.setAttribute('aria-label', targets[+m[1]].label);
+          el.setAttribute('aria-label', nodeCaption(targets[+m[1]]));
           el.onkeydown = e => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
@@ -912,7 +917,7 @@ async function renderView() {
         }
       });
     } catch {
-      diagram.innerHTML = '<p class="muted">Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>' + targets.map(n => `<button type="button" data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');
+      diagram.innerHTML = '<p class="muted">Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>' + targets.map(n => `<button type="button" data-node="${esc(n.id)}">${esc(nodeCaption(n))}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');
     }
   }
 
@@ -1004,8 +1009,27 @@ function artifactCardMarkup() {
 }
 
 function spaceOptions(): SpaceOptions {
-  const { nodes, edges } = currentGraph();
-  return { nodes, edges, selected, diff: spaceDiff()?.diff ?? null, onSelect: id => activateCanvas(id) };
+  const { nodes, edges, pathNodes, pathEdges } = currentGraph();
+  return { nodes, edges, pathNodes, pathEdges, selected, diff: spaceDiff()?.diff ?? null, onSelect: id => activateCanvas(id) };
+}
+
+function renderPathPanel() {
+  const panel=viewer.querySelector<HTMLElement>('#path-panel');
+  if(!panel)return;
+  const result=pathResult;
+  panel.innerHTML=`<form id="path-form"><label>One-hop calls from <code>${esc(selected)}</code> to <select id="path-to" aria-label="Path destination">${version.nodes.filter(n=>n.id!==selected).map(n=>`<option value="${esc(n.id)}" ${n.id===result?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${result ? result.status==='found' ? `<strong>Declared calls path</strong><p><code>${esc(result.fromId)}</code> → calls → <code>${esc(result.toId)}</code></p>${result.nodes.filter(n=>n.source!=null).map(n=>`<p>${esc(n.id)} source: ${esc(typeof n.source==='string'?n.source:JSON.stringify(n.source))}</p>`).join('')}<p>${result.gaps.map(g=>esc((g.nodeId ? g.nodeId+': ' : '')+g.kind)).join(' · ')}</p><p>Declared links do not verify source authenticity or causality.</p>` : result.status==='inferred_only' ? 'Only an inferred calls edge exists; it is not confirmed.' : 'No declared one-hop calls path.' : 'Select a destination to query the local bundle.'}</div>`;
+  panel.querySelector<HTMLFormElement>('#path-form')!.onsubmit=event=>{
+    event.preventDefault();
+    const destination=panel.querySelector<HTMLSelectElement>('#path-to')!.value;
+    const snapshot=version.id, start=selected, request=++pathRequest;
+    pathResult=null; spaceHandle?.update(spaceOptions());
+    panel.querySelector<HTMLElement>('#path-status')!.textContent='Querying path…';
+    void loadPath(snapshot,start,destination,new AbortController().signal).then(result=>{
+      if(request!==pathRequest||snapshot!==version.id||start!==selected)return;
+      pathResult=result; renderPathPanel(); spaceHandle?.update(spaceOptions());
+      if(result.status==='found')spaceHandle?.flyTo(start);
+    }).catch(error=>{if(request===pathRequest&&panel.isConnected)panel.querySelector<HTMLElement>('#path-status')!.textContent=error instanceof Error?error.message:'Path lookup failed.';});
+  };
 }
 
 function updateTourButton() {
@@ -1081,8 +1105,10 @@ async function renderSpaceView(gen: number) {
       <div class="space-proto-body"></div>
     </section>
     <div id="space-tour-bar" role="status" hidden></div>
+    <section id="path-panel" class="path-panel" aria-label="Path query"></section>
   </div>`;
   const filterSelect = viewer.querySelector<HTMLSelectElement>('#graph-filter')!;
+  renderPathPanel();
   filterSelect.value = filter;
   const resetTour = () => { tourIndex = -1; tourSteps = []; viewer.querySelector<HTMLElement>('#space-tour-bar')!.hidden = true; };
   filterSelect.onchange = () => {
@@ -1131,6 +1157,7 @@ const disposeSpace = () => { spaceHandle?.dispose(); spaceHandle = undefined; pr
 
 document.querySelector<HTMLSelectElement>('#version')!.onchange = e => {
   if (!bundle) return;
+  pathResult = null; pathRequest++;
   version = bundle.versions.find(v => v.id === (e.target as HTMLSelectElement).value)!;
   if (!version.nodes.some(n => n.id === selected)) selected = version.nodes.find(n => n.kind === 'target')?.id || '';
   void renderView();

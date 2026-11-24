@@ -1,4 +1,5 @@
 import { edgeColor, group, isInferredEdge, nodeCaption, nodeColor, type Edge, type Node } from './graph';
+import { sameEdge } from './path-query';
 
 export type SpaceDiff = {
   added: Set<string>;
@@ -15,6 +16,8 @@ export type SpaceDiff = {
 export type SpaceOptions = {
   nodes: Node[];
   edges: Edge[];
+  pathNodes: Set<string>;
+  pathEdges: Edge[];
   selected: string;
   diff: SpaceDiff;
   onSelect: (id: string) => void;
@@ -61,7 +64,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   let raf = 0, alive = true, alpha = 1;
   const state: { sim: SimNode[]; edges: { e: Edge; a: SimNode; b: SimNode; removed?: boolean; added?: boolean }[] } = { sim: [], edges: [] };
   const visuals = new Map<string, { mesh: InstanceType<typeof THREE.Mesh>; ring?: InstanceType<typeof THREE.Mesh>; label: InstanceType<typeof THREE.Sprite> }>();
-  const edgeVisuals: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> }[] = [];
+  const edgeVisuals: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh>; radius?: number }[] = [];
   let particles: InstanceType<typeof THREE.Points> | undefined;
   let selectedId = '', diff: SpaceDiff = null, frameCount = 0, wasSettled = false;
   let fly: { id: string; dir: Vec3; t: number } | null = null;
@@ -114,7 +117,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       }
       if (v.tube) {
         v.tube.geometry.dispose();
-        v.tube.geometry = new THREE.TubeGeometry(curve, 20, 0.05, 8, false);
+        v.tube.geometry = new THREE.TubeGeometry(curve, 20, v.radius ?? 0.05, 8, false);
       }
       if (v.cone) {
         const len = curve.getLength();
@@ -206,9 +209,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       label.position.y = 0.85;
       mesh.add(label);
       let ring: InstanceType<typeof THREE.Mesh> | undefined;
-      if (diff && (diff.added.has(n.id) || diff.changed.has(n.id))) {
+      if (opts.pathNodes.has(n.id) || (diff && (diff.added.has(n.id) || diff.changed.has(n.id)))) {
         const rgeo = new THREE.TorusGeometry(0.62, 0.05, 10, 40);
-        const rmat = new THREE.MeshBasicMaterial({ color: diff.added.has(n.id) ? '#7be3a3' : '#f4bb6d' });
+        const rmat = new THREE.MeshBasicMaterial({ color: opts.pathNodes.has(n.id) ? '#ff5900' : diff?.added.has(n.id) ? '#7be3a3' : '#f4bb6d' });
         ring = new THREE.Mesh(rgeo, rmat);
         mesh.add(ring); resources.push(rgeo, rmat);
       }
@@ -217,8 +220,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     for (const link of state.edges) {
       const inferred = isInferredEdge(link.e);
       const curve = edgeCurve(link);
-      const color = link.added ? '#4cc58a' : edgeColor(link.e);
-      const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> } = {};
+      const onPath = !link.removed && opts.pathEdges.some(edge => sameEdge(edge, link.e));
+      const color = onPath ? '#ff5900' : link.added ? '#4cc58a' : edgeColor(link.e);
+      const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh>; radius?: number } = { radius: onPath ? 0.12 : 0.05 };
       if (link.removed || inferred) {
         // Dashed cue: removed links and importer-asserted (inferred) links are
         // not solid conduits — they stay thin dashes.
@@ -229,7 +233,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
         resources.push(geo, mat); scene.add(line);
         visual.line = line;
       } else {
-        const tgeo = new THREE.TubeGeometry(curve, 20, 0.05, 8, false);
+        const tgeo = new THREE.TubeGeometry(curve, 20, onPath ? 0.12 : 0.05, 8, false);
         const tmat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5, roughness: 0.4, metalness: 0, transparent: true, opacity: link.added ? 0.85 : 0.62 });
         const tube = new THREE.Mesh(tgeo, tmat);
         resources.push(tgeo, tmat); scene.add(tube);

@@ -51,7 +51,7 @@ export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', revers
     const next:string[] = [];
     const layer=new Set(frontier);
     for(const e of edges){
-      if(edgeGroup(e)!==filter)continue;
+      if(edgeGroup(e)!==filter || (filter==='evidence' && isInferredEdge(e)))continue;
       // The affects relation is stored evidence → target, unlike the other provenance relations.
       const invert=reverse !== (e.type==='affects');
       const [from,to]=invert?[e.to,e.from]:[e.from,e.to];

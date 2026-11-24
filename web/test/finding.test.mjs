@@ -23,6 +23,10 @@ test('rejects blank and oversized fields, counting Unicode code points', () => {
   assert.doesNotThrow(() => createFinding(anchor, {...input, title:'💡'.repeat(200)}));
   assert.throws(() => createFinding(anchor, {...input, title:'💡'.repeat(201)}), /Title/);
   assert.throws(() => createFinding({...anchor, objectId:'x'.repeat(129)}, input), /Object ID/);
+  for (const field of ['snapshotId', 'objectId']) {
+    assert.doesNotThrow(() => createFinding({...anchor, [field]:'界'.repeat(128)}, input));
+    assert.throws(() => createFinding({...anchor, [field]:'界'.repeat(129)}, input));
+  }
 });
 
 test('does not silently change the stable object ID', () => {

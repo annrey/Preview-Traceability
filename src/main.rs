@@ -16,6 +16,7 @@ use tower_http::services::ServeDir;
 
 mod capture;
 mod impact;
+mod path_query;
 mod project_index;
 
 const USAGE: &str = "Usage:
@@ -23,6 +24,7 @@ const USAGE: &str = "Usage:
   preview-provenance inspect <bundle.json> <version-id> <object-id>
   preview-provenance index <bundle.json> <snapshot-id> [query]
   preview-provenance impact <bundle.json> <snapshot-id> <object-id>
+  preview-provenance path <bundle.json> <snapshot-id> <from-id> <to-id>
   preview-provenance review <bundle.json> <finding.json>
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
@@ -429,16 +431,17 @@ fn review<'a>(bundle: &'a Bundle, finding_bytes: &[u8]) -> Result<ReviewReport<'
     let linked_record_ids: BTreeSet<_> = outgoing_edges
         .iter()
         .filter(|edge| {
-            matches!(
-                edge.relation,
-                Relation::DocumentedBy | Relation::SupportedBy
-            )
+            !edge.inferred
+                && matches!(
+                    edge.relation,
+                    Relation::DocumentedBy | Relation::SupportedBy
+                )
         })
         .map(|edge| edge.to.as_str())
         .chain(
             incoming_edges
                 .iter()
-                .filter(|edge| matches!(edge.relation, Relation::Affects))
+                .filter(|edge| !edge.inferred && matches!(edge.relation, Relation::Affects))
                 .map(|edge| edge.from.as_str()),
         )
         .filter(|id| {
@@ -512,6 +515,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&result)?);
             return Ok(());
         }
+        (Some("path"), [_, path, snapshot, from, to]) => {
+            let snapshot = snapshot.to_str().ok_or("snapshot id must be valid UTF-8")?;
+            let from = from.to_str().ok_or("from id must be valid UTF-8")?;
+            let to = to.to_str().ok_or("to id must be valid UTF-8")?;
+            let bundle: Value = serde_json::from_slice(&read_bundle(Path::new(path))?)?;
+            let result =
+                path_query::query(&bundle, snapshot, from, to).map_err(|e| e.to_string())?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(());
+        }
         (Some("review"), [_, bundle_path, finding_path]) => {
             let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(bundle_path))?)?;
             let finding_path = Path::new(finding_path);
@@ -532,7 +545,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         (Some("serve"), [_]) | (_, []) => (root.join("examples/demo.bundle.json"), "assembly-demo"),
         (Some("serve"), [_, path]) => (PathBuf::from(path), "read-only"),
-        (Some("validate" | "inspect" | "index" | "impact" | "review"), _) => {
+        (Some("validate" | "inspect" | "index" | "impact" | "path" | "review"), _) => {
             return Err(USAGE.into())
         }
         (Some(command), _) if command.starts_with('-') => return Err(USAGE.into()),
@@ -552,6 +565,7 @@ async fn serve(
         .route("/api/bundle", get(get_bundle))
         .route("/api/project-index", get(project_index::get_index))
         .route("/api/impact", get(impact::get_impact))
+        .route("/api/path", get(path_query::get_path))
         .fallback_service(ServeDir::new(root.join("web/dist")))
         .with_state(ServerState {
             bytes: Bytes::from(bytes),
@@ -649,11 +663,14 @@ mod tests {
                 {"id":"a","label":"Action","kind":"action"},
                 {"id":"e","label":"Evidence","kind":"evidence"},
                 {"id":"x","label":"Indirect","kind":"evidence"},
+                {"id":"i","label":"Inferred","kind":"evidence"},
                 {"id":"s","label":"Session","kind":"session","status":null}
             ],"edges":[
                 {"from":"c","to":"a","type":"documentedBy","note":"Unneeded metadata"},
                 {"from":"e","to":"c","type":"affects"},
                 {"from":"c","to":"e","type":"supportedBy"},
+                {"from":"c","to":"i","type":"supportedBy","inferred":true},
+                {"from":"i","to":"c","type":"affects","inferred":true},
                 {"from":"c","to":"d","type":"supportedBy"},
                 {"from":"d","to":"x","type":"documentedBy"},
                 {"from":"a","to":"s","type":"recordedIn"}
@@ -672,12 +689,20 @@ mod tests {
         assert_eq!(result["finding"], finding);
         assert_eq!(result["linkedRecordIds"], serde_json::json!(["a", "e"]));
         assert_eq!(result["linkStatus"], "directLinksFound");
-        assert_eq!(result["outgoingEdges"].as_array().unwrap().len(), 3);
+        assert_eq!(result["outgoingEdges"].as_array().unwrap().len(), 4);
+        assert_eq!(result["outgoingEdges"][2]["inferred"], true);
+        assert_eq!(result["incomingEdges"][1]["inferred"], true);
         assert_eq!(
             result["object"],
             serde_json::json!({"id":"c","label":"Component","kind":"component"})
         );
         assert!(result["outgoingEdges"][0].get("note").is_none());
+
+        let mut inferred_only = finding.clone();
+        inferred_only["anchor"]["objectId"] = "i".into();
+        let result = serde_json::to_value(review_finding(&inferred_only).unwrap()).unwrap();
+        assert_eq!(result["linkedRecordIds"], serde_json::json!([]));
+        assert_eq!(result["linkStatus"], "noDirectLinks");
 
         let mut no_links = finding.clone();
         no_links["anchor"]["objectId"] = "s".into();
