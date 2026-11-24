@@ -6,6 +6,14 @@ Preview-Traceability is a local workbench for reviewing design decisions. Select
 
 The first demo is a synthetic auto-assembly prototype. It contains no real conversations, external logs, account credentials, or personal data.
 
+## Highlights
+
+- **Full-screen canvas, floating HUD.** The preview fills the viewport; the view switcher, snapshot controls, node and relationship drawers, and a bottom tool dock float above it. The Inspector is a collapsible overlay, not a fixed sidebar.
+- **One graph, two readings.** The 2D Logic Map favors fast scanning and keyboard access; the 3D Context reads depth — Surface up front (+Z), Logic & architecture mid-plane, Provenance & evidence receding (−Z) — as thin schematic cards. Both render the same bounded neighborhood slice (2 hops, ≤ 15 nodes / ≤ 24 edges) around the selected object.
+- **Explicit relationships only.** Solid edges are declared dependencies; dashed edges are development evidence. A `missing` marker is a declared gap, never an inference.
+- **Agent-ready handoff.** Findings export as anchored JSON that `review` resolves to a snapshot, object, and linked record IDs for Codex or OpenCode.
+- **Rust-backed queries.** One index powers Project Map search plus the `index`, `inspect`, `impact`, and `/api/impact` paths — structural dependents are reported apart from evidence.
+
 ## Run locally
 
 Requires Node.js 22.12+ or a supported newer LTS release, and stable Rust.
@@ -38,6 +46,24 @@ Open the address printed in the terminal. The Rust server listens on loopback an
 - [Agent integration proposal](docs/agent-integration.md)
 
 The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs persist across revisions; edge endpoints must exist within the same snapshot. The server validates structure, not the truth of the evidence. Live agent ingestion is not implemented.
+
+## Sample bundles
+
+Every sample is synthetic: no real conversations, credentials, logs, or app code.
+
+| File | What it demonstrates |
+|---|---|
+| `examples/demo.bundle.json` | The built-in demo — two snapshots (v1/v2) of the auto-assembly prototype linked by stable object IDs, with decisions, evidence, and the only runnable synthetic assembly (**Use** tool, v2). |
+| `examples/existing.bundle.json` | Reviewing an existing project: one order-review snapshot with a declared `missing` evidence gap, inspected without executing the original app. |
+| `examples/captured-orders.bundle.json` + `examples/captured-orders.logic.mjs` | A captured PNG frame whose two same-label **Review** hotspots are disambiguated by `contextLabel`; the `.mjs` file is the implementation the service nodes cite and is never loaded. |
+| `examples/demo.finding.json` | A finding export anchored to `v2` / `target:cta`; hand it to `review` to resolve the anchor. |
+
+```sh
+cargo run --locked -- serve examples/existing.bundle.json          # browse read-only
+cargo run --locked -- validate examples/captured-orders.bundle.json
+cargo run --locked -- index examples/demo.bundle.json v2 assembly  # query the index
+cargo run --locked -- review examples/demo.bundle.json examples/demo.finding.json
+```
 
 ## Acknowledgments
 
@@ -75,3 +101,12 @@ Use **Log a finding** on a selected object or runtime candidate, then download t
 ## Agent boundaries
 
 Rust validates inputs and reports what was linked. The Skill tells Codex or OpenCode how to review, and the Agent judges what the evidence supports. See [Rust, Skill, and Agent](docs/agent-contract.md) for the result contract.
+
+## Tests
+
+```sh
+npm --prefix web test   # 34 frontend tests
+cargo test --locked     # 12 Rust tests
+```
+
+`web/test/*.test.mjs` covers assembly legality and read-only imports, canvas tool intents and link direction, capture/hotspot validation, finding export fields, graph traversal and the neighborhood slice, the impact and index API contracts, and 3D scene layout (Z-plane order, dense packing, multi-edge lanes, self-loop routing). The Rust suite covers bundle validation and the index/impact paths.
