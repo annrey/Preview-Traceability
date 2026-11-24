@@ -257,6 +257,18 @@ fn first_text(value: &Value, keys: &[&str]) -> String {
 
 // --- redaction ------------------------------------------------------------
 
+/// Byte-wise ASCII case-insensitive search — unlike `to_lowercase()`,
+/// byte offsets stay valid for the original string no matter how
+/// Unicode characters around the key map under lowercasing.
+fn find_ascii_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
+    let hay = haystack.as_bytes();
+    let needle = needle.as_bytes();
+    (from.min(hay.len())..hay.len()).find(|&i| {
+        hay.get(i..i + needle.len())
+            .is_some_and(|window| window.eq_ignore_ascii_case(needle))
+    })
+}
+
 fn redact_kv(input: &str) -> String {
     const KEYS: [&str; 10] = [
         "token", "api_key", "apikey", "password", "passwd", "secret", "access_key",
@@ -266,9 +278,7 @@ fn redact_kv(input: &str) -> String {
     for key in KEYS {
         let mut from = 0usize;
         loop {
-            let lower = out.to_lowercase();
-            let Some(rel) = lower[from..].find(key) else { break };
-            let pos = from + rel;
+            let Some(pos) = find_ascii_ci(&out, key, from) else { break };
             let mut j = pos + key.len();
             // Tolerate a closing quote, spaces, then '=' or ':', then spaces.
             let bytes = out.as_bytes();
@@ -290,10 +300,15 @@ fn redact_kv(input: &str) -> String {
                 j += 1;
             }
             let start = j;
-            while j < out.len() && !matches!(bytes[j], b'"' | b'\'' | b',' | b';' | b')' | b'}')
-                && !(bytes[j] as char).is_whitespace()
-            {
-                j += 1;
+            // Walk whole chars: a byte-level whitespace check would stop
+            // mid-codepoint (e.g. at the second byte of 'à') and the
+            // replace_range would panic on the non-boundary index.
+            while j < out.len() {
+                let c = out[j..].chars().next().unwrap();
+                if matches!(c, '"' | '\'' | ',' | ';' | ')' | '}') || c.is_whitespace() {
+                    break;
+                }
+                j += c.len_utf8();
             }
             // Always splice the replacement — including an empty value —
             // so the cursor never runs past the string.
@@ -341,13 +356,14 @@ fn redact_path_prefix(input: &str, prefix: &str, separator: char, segments: usiz
                 .find(|c: char| c == separator || c.is_whitespace() || matches!(c, '"' | '\''))
                 .unwrap_or(rest.len());
             out.push('…');
-            if end == rest.len() || rest.as_bytes()[end] != separator as u8 {
-                let tail = &rest[end.min(rest.len())..];
-                out.push_str(tail);
-                rest = "";
-            } else {
+            if end < rest.len() && rest.as_bytes()[end] == separator as u8 {
                 out.push(separator);
                 rest = &rest[end + 1..];
+            } else {
+                // Keep scanning the tail: a later path with the same
+                // prefix still holds an account name worth hiding.
+                rest = &rest[end..];
+                break;
             }
         }
     }
@@ -399,6 +415,9 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
         ..NativeIds::default()
     };
     let item_type = str_field(item, "type").unwrap_or_default();
+    // A salted draft is one of several records for one event (a
+    // multi-file patch): keep a compact raw so N files do not retain
+    // N copies of the whole event for id generation.
     let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact, salt: &str| Draft {
         kind,
         label: label(&label_text),
@@ -406,7 +425,7 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
         native: native.clone_ids(),
         artifact,
         line,
-        raw: raw.to_owned(),
+        raw: if salt.is_empty() { raw.to_owned() } else { salt.to_owned() },
         salt: salt.to_owned(),
     };
     match item_type {
@@ -585,6 +604,7 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
         ..NativeIds::default()
     };
     let part_type = str_field(part, "type").unwrap_or_default();
+    // Same as the codex importer: salted drafts keep a compact raw.
     let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact, salt: &str| Draft {
         kind,
         label: label(&label_text),
@@ -592,7 +612,7 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
         native: native.clone_ids(),
         artifact,
         line,
-        raw: raw.to_owned(),
+        raw: if salt.is_empty() { raw.to_owned() } else { salt.to_owned() },
         salt: salt.to_owned(),
     };
     match part_type {
@@ -1047,5 +1067,13 @@ mod tests {
         assert_eq!(redact("pre -----BEGIN PRIVATE KEY-----\nMIIabc"), "pre [redacted-key]");
         // Windows home path keeps the rest of the line.
         assert_eq!(redact("open C:\\Users\\alice\\f.txt now"), "open C:\\Users\\…\\f.txt now");
+        // Unicode around a credential never shifts or panics the cursor.
+        assert_eq!(redact("password=à"), "password=[redacted]");
+        assert_eq!(redact("İ token=abc"), "İ token=[redacted]");
+        // Every path is redacted even when an earlier one ends in prose.
+        assert_eq!(
+            redact("/Users/alice wrote /Users/bob/f.txt"),
+            "/Users/… wrote /Users/…/f.txt"
+        );
     }
 }
