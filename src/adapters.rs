@@ -534,8 +534,7 @@ fn redact_kv(input: &str) -> String {
     let mut out = input.to_string();
     for key in CREDENTIAL_KEYS {
         let mut from = 0usize;
-        loop {
-            let Some(pos) = find_ascii_ci(&out, key, from) else { break };
+        while let Some(pos) = find_ascii_ci(&out, key, from) {
             let mut j = pos + key.len();
             // Tolerate a closing quote, spaces, then '=' or ':', then spaces.
             let bytes = out.as_bytes();
@@ -586,9 +585,11 @@ fn redact_kv(input: &str) -> String {
                 // long alphanumeric run quadratic.
                 let boundary = j == start
                     || !matches!(out.as_bytes()[j - 1], b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-');
-                if quote.is_some() && boundary && assignment_at(&out, j) {
-                    j = skip_assignment(&out, j, quote.unwrap() as u8);
-                    continue;
+                if boundary && assignment_at(&out, j) {
+                    if let Some(q) = quote {
+                        j = skip_assignment(&out, j, q);
+                        continue;
+                    }
                 }
                 j += c.len_utf8();
             }
@@ -1159,11 +1160,14 @@ fn claudecode_entry_record(
                             call_id: call_id.map(str::to_owned),
                             ..NativeIds::default()
                         };
-                        if matches!(tool.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
-                            && file_path.is_some()
-                            && !failed
-                        {
-                            let path = file_path.unwrap().to_owned();
+                        let file_path = file_path.filter(|_| {
+                            matches!(
+                                tool.as_str(),
+                                "Edit" | "Write" | "MultiEdit" | "NotebookEdit"
+                            ) && !failed
+                        });
+                        if let Some(path) = file_path {
+                            let path = path.to_owned();
                             sink.push(draft(
                                 "observedArtifactChange",
                                 format!("changed {path}"),
@@ -1310,15 +1314,14 @@ fn devin_event_record(event: &Value, line: u64, raw: &str, salt: &str, sink: &mu
                 // `TOKEN=secret cargo test` prefix cannot leak.
                 command
                     .split_whitespace()
-                    .skip_while(|word| {
+                    .find(|word| {
                         let Some((key, _)) = word.split_once('=') else {
-                            return false;
+                            return true;
                         };
                         let mut chars = key.chars();
-                        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                        !(chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
                     })
-                    .next()
                     .unwrap_or("")
                     .to_owned()
             } else {
@@ -1655,7 +1658,7 @@ pub(super) fn run(args: &[std::ffi::OsString]) -> Result<(), ImportError> {
         [provider, file] if provider == "claudecode" => ("claudecode", file.as_str()),
         [provider, file] if provider == "devin" => ("devin", file.as_str()),
         [provider, format, file] if provider == "opencode" && (format == "export" || format == "run") => {
-            (if format == &"export" { "opencode-export" } else { "opencode-run" }, file.as_str())
+            (if format == "export" { "opencode-export" } else { "opencode-run" }, file.as_str())
         }
         _ => {
             return Err(fail(
