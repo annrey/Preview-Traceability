@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { diffVersions, isInferredEdge, nodeCaption, neighborhood, trace } from '../src/graph.ts';
+import { diffVersions, edgeState, edgeStateLabel, isInferredEdge, isUnconfirmedEdge, nodeCaption, neighborhood, trace } from '../src/graph.ts';
 
 const demo = JSON.parse(readFileSync(new URL('../../examples/demo.bundle.json', import.meta.url), 'utf8'));
 const version = demo.versions.find(({id}) => id === 'v2');
@@ -63,6 +63,20 @@ test('inferred edges stay opt-in and never implied by relation type',()=>{
   assert.equal(isInferredEdge({from:'a',to:'b',type:'dependsOn'}),false);
   assert.equal(isInferredEdge({from:'a',to:'b',type:'affects'}),false);
   assert.equal(isInferredEdge({from:'a',to:'b',type:'affects',inferred:true}),true);
+});
+
+test('confirmation is the link lifecycle and overrides the inferred origin',()=>{
+  const edge=(extra={})=>({from:'a',to:'b',type:'supportedBy',...extra});
+  assert.equal(edgeState(edge()),'declared');
+  assert.equal(edgeState(edge({inferred:true})),'inferred');
+  assert.equal(edgeState(edge({inferred:true,confirmation:{state:'confirmed'}})),'confirmed');
+  assert.equal(edgeState(edge({confirmation:{state:'unresolved'}})),'unresolved');
+  assert.equal(edgeState(edge({confirmation:{state:'stale'}})),'stale');
+  assert.equal(isUnconfirmedEdge(edge({inferred:true,confirmation:{state:'confirmed'}})),false);
+  assert.equal(isUnconfirmedEdge(edge({confirmation:{state:'unresolved'}})),true);
+  assert.equal(isUnconfirmedEdge(edge({confirmation:{state:'stale'}})),true);
+  assert.equal(edgeStateLabel(edge()),'');
+  assert.equal(edgeStateLabel(edge({confirmation:{state:'confirmed'}})),' · confirmed');
 });
 
 test('evidence trace excludes inferred links while retaining direct links',()=>{

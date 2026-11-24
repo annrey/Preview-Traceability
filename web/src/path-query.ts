@@ -1,7 +1,7 @@
-import { isInferredEdge, neighborhood, type Edge, type GraphFilter, type Node, type Version } from './graph.ts';
+import { edgeState, isUnconfirmedEdge, neighborhood, type Edge, type GraphFilter, type Node, type Version } from './graph.ts';
 
 export type PathResult = {schemaVersion:1;snapshotId:string;fromId:string;toId:string;maxHops:1;relation:'calls';status:'found'|'no_path'|'inferred_only';nodes:Node[];edges:Edge[];gaps:{kind:string;nodeId?:string}[]};
-export const sameEdge = (a:Edge,b:Edge) => a.from===b.from && a.to===b.to && a.type===b.type && isInferredEdge(a)===isInferredEdge(b);
+export const sameEdge = (a:Edge,b:Edge) => a.from===b.from && a.to===b.to && a.type===b.type && edgeState(a)===edgeState(b);
 
 export async function loadPath(snapshotId:string,fromId:string,toId:string,signal:AbortSignal):Promise<PathResult> {
   const response=await fetch('/api/path?'+new URLSearchParams({snapshot:snapshotId,from:fromId,to:toId}),{headers:{Accept:'application/json'},signal});
@@ -11,7 +11,7 @@ export async function loadPath(snapshotId:string,fromId:string,toId:string,signa
   if(data?.schemaVersion!==1||data.snapshotId!==snapshotId||data.fromId!==fromId||data.toId!==toId||data.maxHops!==1||data.relation!=='calls'||
     !['found','no_path','inferred_only'].includes(data.status)||!Array.isArray(data.nodes)||!Array.isArray(data.edges)||!Array.isArray(data.gaps)||
     (data.status==='found' ? data.nodes.length!==2||data.nodes[0]?.id!==fromId||data.nodes[1]?.id!==toId||data.edges.length!==1||
-      data.edges[0]?.from!==fromId||data.edges[0]?.to!==toId||data.edges[0]?.type!=='calls'||isInferredEdge(data.edges[0]) : data.nodes.length!==0||data.edges.length!==0))
+      data.edges[0]?.from!==fromId||data.edges[0]?.to!==toId||data.edges[0]?.type!=='calls'||isUnconfirmedEdge(data.edges[0]) : data.nodes.length!==0||data.edges.length!==0))
     throw new Error('Path response does not match this query.');
   return data;
 }

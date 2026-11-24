@@ -50,7 +50,11 @@ The contract accepts only raw Base64 PNG, no external URLs, HTML, or SVG. It bou
 | [ast-grep](https://github.com/ast-grep/ast-grep) | Search selected source by syntactic shape and provide candidate locations. | A syntax pattern automatically binds a hotspot to an implementation. |
 | [Mozilla source-map](https://github.com/mozilla/source-map) | Resolve a generated source location to its original location when the user supplies its matching map. | A source map alone identifies the code behind a screenshot pixel. |
 
-These references do not run inside this workbench. No upstream application or code has been added. A bundle edge may carry an optional `inferred` flag for a relationship an importer asserted but a reviewer has not confirmed; the viewer renders it dashed and lower-contrast, and traversal and review output still treat it as the recorded relation without promoting it.
+These references do not run inside this workbench. No upstream application or code has been added.
+
+A bundle edge may carry an optional `inferred` flag for a relationship an importer asserted but a reviewer has not confirmed, plus an optional `confirmation` object — `{state: "confirmed" | "unresolved" | "stale", note?, sinceVersion?}` — recording its review lifecycle. An explicit `confirmed` state overrides the `inferred` origin flag; `unresolved` and `stale` keep the link unconfirmed. The viewer labels and dashes links by state, and review output and path queries keep unconfirmed links out of confirmed evidence while preserving the recorded relation.
+
+A bundle node may carry two controlled channels for importers, agents, and later adapters. `pluginData` is a bounded key/value map for adapter metadata such as adapter identity or locator regions: keys must be namespaced (`name.subkey`, ≤64 chars), values are single-line text (≤500 chars), at most 50 entries. `codeLinks` is a bounded list (≤10) of structured source anchors `{path, symbol, language?, revision?}` — the multi-anchor form of the single `source` hint. Both are read-only display data: they render in the Inspector but are never echoed into `review` output or exported findings, so adapter bookkeeping cannot masquerade as evidence.
 
 ### Distinguish identical presentation labels without changing the artifact
 
