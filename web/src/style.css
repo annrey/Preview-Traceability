@@ -183,6 +183,8 @@ code {
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
 }
 
 .hud-bottom-dock::-webkit-scrollbar {
@@ -280,6 +282,13 @@ code {
   border-radius: 999px;
   background: var(--bg-elevated-hover);
   color: var(--text-primary);
+}
+
+.hud-icon {
+  display: none;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
 }
 
 .dock-group {
@@ -951,6 +960,10 @@ code {
   font-weight: 600;
 }
 
+.mock-cta.tool-inactive {
+  opacity: 0.55;
+}
+
 .assembly-control {
   background: rgba(255, 255, 255, 0.55);
   color: #1f483b;
@@ -1449,11 +1462,12 @@ code {
     gap: 4px;
   }
 
-  #inspector-trigger-label {
-    max-width: 52px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .hud-top-right .hud-btn-label {
+    display: none;
+  }
+
+  .hud-top-right .hud-icon {
+    display: block;
   }
 
   .hud-bottom-dock {
