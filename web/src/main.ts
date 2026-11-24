@@ -66,8 +66,9 @@ app.innerHTML = `
       </div>
 
       <div id="bottom-dock" class="hud-pill hud-bottom-dock" role="toolbar" aria-label="Canvas tools"></div>
-      <section id="runtime-popover" class="runtime-observations runtime-popover" aria-label="Runtime observations" aria-live="polite" hidden></section>
     </div>
+
+    <section id="runtime-popover" class="runtime-observations runtime-popover" aria-label="Runtime observations" aria-live="polite" hidden></section>
 
     <section id="nodes-drawer" class="floating-drawer nodes-drawer" aria-label="Nodes and relationships" hidden>
       <div class="drawer-head">

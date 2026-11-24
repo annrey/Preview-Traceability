@@ -358,7 +358,7 @@ code {
   bottom: 68px;
   transform: translateX(-50%);
   width: min(440px, calc(100vw - 32px));
-  z-index: 26;
+  z-index: 28;
   background: var(--bg-surface-strong);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
