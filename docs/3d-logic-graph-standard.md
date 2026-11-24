@@ -25,7 +25,7 @@ The 3D view represents a **product prototype surface in front** with its **under
 
 ### 2.1 Rendering Scope (Neighborhood Slice)
 
-The graph views never render the full snapshot at once. Both the 2D `Logic` map and the 3D `Context` scene render only the **neighborhood slice**: a 2-hop BFS expansion from the currently selected node, capped at **15 nodes / 24 edges** (`neighborhood(version, selected, filter)` in `web/src/graph.ts`). Bundle authors must assume: (a) nodes beyond 2 hops of the selection are absent, not merely hidden; (b) a large bundle is silently truncated — the dock scope hint reads `· partial` when truncation occurred; (c) selecting a node re-slices around it, so the projection is always centered on focus, not on the whole graph.
+The graph views never render the full snapshot at once. Both the 2D `Logic` map and the 3D `Context` scene render only the **neighborhood slice**: a 2-hop BFS expansion from the currently selected node, capped at **15 nodes / 24 edges** (`neighborhood(version, selected, filter)` in `web/src/graph.ts`). Bundle authors must assume: (a) nodes beyond 2 hops of the selection are absent, not merely hidden; (b) a large bundle is silently truncated — the dock scope hint reads `· partial` when truncation occurred; (c) selecting a node re-slices around it, so the projection is always centered on focus, not on the whole graph. When every node is reachable within 2 hops and under the caps, the slice contains the entire snapshot — `· partial` only signals actual truncation. The scope hint lives in the bottom dock and is hidden on viewports ≤ 960px wide, where truncation is not surfaced visually.
 
 ---
 
