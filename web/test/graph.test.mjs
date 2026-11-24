@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { diffVersions, edgeState, edgeStateLabel, isInferredEdge, isUnconfirmedEdge, nodeCaption, neighborhood, trace } from '../src/graph.ts';
+import { candidates, diffVersions, edgeState, edgeStateLabel, hasLocator, isInferredEdge, isUnconfirmedEdge, nodeCaption, neighborhood, sourceLabel, trace } from '../src/graph.ts';
 
 const demo = JSON.parse(readFileSync(new URL('../../examples/demo.bundle.json', import.meta.url), 'utf8'));
 const version = demo.versions.find(({id}) => id === 'v2');
@@ -12,12 +12,12 @@ const service = 'service:placement';
 
 test('logical dependencies do not pull in development evidence', () => {
   const logical = trace(version.edges, cta, 'logic');
-  assert.deepEqual([...logical], [cta,'component:assembly-panel',service,'decision:placement','data:assembly-layout']);
+  assert.deepEqual([...logical.keys()], [cta,'component:assembly-panel',service,'decision:placement','data:assembly-layout']);
   assert(!trace(version.edges, cta, 'evidence').has(action));
 });
 
 test('reverse trace only follows evidence, and retains non-target logical objects', () => {
-  assert.deepEqual([...trace(version.edges, action, 'evidence', true)].sort(), [action,service,'target:flow-review'].sort());
+  assert.deepEqual([...trace(version.edges, action, 'evidence', true).keys()].sort(), [action,service,'target:flow-review'].sort());
   assert(trace(version.edges, action, 'evidence').has('session:assembly-revision'));
   assert(trace(version.edges, action, 'evidence').has('agent:implementation'));
 });
@@ -79,10 +79,30 @@ test('confirmation is the link lifecycle and overrides the inferred origin',()=>
   assert.equal(edgeStateLabel(edge({confirmation:{state:'confirmed'}})),' · confirmed');
 });
 
+test('logic trace follows only declared or confirmed links; unconfirmed edges surface as candidates',()=>{
+  const edges=[{from:'b',to:'x',type:'calls'},{from:'b',to:'y',type:'calls',inferred:true},
+    {from:'b',to:'z',type:'calls',confirmation:{state:'confirmed'}},{from:'x',to:'w',type:'dependsOn'}];
+  assert.deepEqual([...trace(edges,'b','logic').keys()],['b','x','z','w']);
+  assert.deepEqual([...candidates(edges,new Map([['b',0]]),'logic')],['y']);
+  assert.deepEqual([...candidates(edges,new Map([['b',0],['y',1]]),'logic')],[]);
+  assert.deepEqual([...candidates(edges,new Map([['b',3]]),'logic')],[]);
+});
+
+test('source locators follow the shared rule used by index and path query',()=>{
+  assert.equal(sourceLabel({source:' src/lib.rs '}),'src/lib.rs');
+  assert.equal(sourceLabel({source:'  '}),undefined);
+  assert.equal(sourceLabel({source:{file:'x'}}),undefined);
+  assert.equal(sourceLabel({source:'a\nb'}),undefined);
+  assert.equal(sourceLabel({source:'x'.repeat(257)}),undefined);
+  assert.equal(hasLocator({}),false);
+  assert.equal(hasLocator({codeLinks:[]}),false);
+  assert.equal(hasLocator({codeLinks:[{path:'x',symbol:'y'}]}),true);
+});
+
 test('evidence trace excludes inferred links while retaining direct links',()=>{
   const edges=[{from:'a',to:'b',type:'supportedBy'}, {from:'b',to:'c',type:'recordedIn',inferred:true}, {from:'d',to:'a',type:'affects',inferred:true}];
-  assert.deepEqual([...trace(edges,'a','evidence')],['a','b']);
-  assert.deepEqual([...trace(edges,'c','evidence',true)],['c']);
+  assert.deepEqual([...trace(edges,'a','evidence').keys()],['a','b']);
+  assert.deepEqual([...trace(edges,'c','evidence',true).keys()],['c']);
 });
 
 test('version diff reports added, removed and changed objects by stable id',()=>{
@@ -96,5 +116,46 @@ test('version diff reports added, removed and changed objects by stable id',()=>
   assert.deepEqual(diff.addedEdges,[{from:'a',to:'c',type:'calls'}]);
   assert.deepEqual(diff.removedEdges,[{from:'a',to:'b',type:'calls'},{from:'b',to:'c',type:'calls'}]);
   const empty=diffVersions(v2,v2);
-  assert.equal(empty.added.length+empty.removed.length+empty.changed.length+empty.addedEdges.length+empty.removedEdges.length,0);
+  assert.equal(empty.added.length+empty.removed.length+empty.changed.length+empty.addedEdges.length+empty.removedEdges.length+empty.stateChangedEdges.length,0);
+});
+
+test('edge identity is structured: ids containing the separator do not collide',()=>{
+  const node=(id)=>({id,label:id,kind:'target'});
+  const nodes=['a→b','c','a','b→c'].map(node);
+  const diff=diffVersions(
+    {id:'v1',label:'One',nodes,edges:[{from:'a→b',to:'c',type:'calls'}]},
+    {id:'v2',label:'Two',nodes,edges:[{from:'a',to:'b→c',type:'calls'}]});
+  assert.deepEqual(diff.addedEdges,[{from:'a',to:'b→c',type:'calls'}]);
+  assert.deepEqual(diff.removedEdges,[{from:'a→b',to:'c',type:'calls'}]);
+  assert.equal(diff.stateChangedEdges.length,0);
+});
+
+test('parallel links at one identity report adds and removes without a phantom state change',()=>{
+  const nodes=['a','b'].map(id=>({id,label:id,kind:'target'}));
+  const edge=(extra={})=>({from:'a',to:'b',type:'calls',...extra});
+  const two=diffVersions(
+    {id:'v1',label:'One',nodes,edges:[edge(),edge({inferred:true})]},
+    {id:'v2',label:'Two',nodes,edges:[edge()]});
+  assert.equal(two.addedEdges.length,0);
+  assert.equal(two.stateChangedEdges.length,0);
+  assert.deepEqual(two.removedEdges,[edge({inferred:true})]);
+  const grown=diffVersions(
+    {id:'v1',label:'One',nodes,edges:[edge()]},
+    {id:'v2',label:'Two',nodes,edges:[edge(),edge({inferred:true})]});
+  assert.equal(grown.removedEdges.length,0);
+  assert.equal(grown.stateChangedEdges.length,0);
+  assert.deepEqual(grown.addedEdges,[edge({inferred:true})]);
+});
+
+test('confirmation changes report as stateChangedEdges, not added+removed',()=>{
+  const nodes=['a','b'].map(id=>({id,label:id,kind:'target'}));
+  const edge=(extra={})=>({from:'a',to:'b',type:'calls',...extra});
+  const diff=diffVersions(
+    {id:'v1',label:'One',nodes,edges:[edge({inferred:true})]},
+    {id:'v2',label:'Two',nodes,edges:[edge({inferred:true,confirmation:{state:'confirmed'}})]});
+  assert.equal(diff.addedEdges.length,0);
+  assert.equal(diff.removedEdges.length,0);
+  assert.equal(diff.stateChangedEdges.length,1);
+  assert.equal(edgeState(diff.stateChangedEdges[0].before),'inferred');
+  assert.equal(edgeState(diff.stateChangedEdges[0].after),'confirmed');
 });

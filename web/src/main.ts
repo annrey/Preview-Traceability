@@ -5,10 +5,10 @@ import { explicitNodeLinks, resolveCanvasIntent, type CanvasTool } from './canva
 import { hotspotPercent, readCapture } from './capture';
 import { bundleSha256Hex, createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
-import { displayContextLabel, diffVersions, edgeColor, edgeGroup, edgeState, edgeStateLabel, group, isUnconfirmedEdge, isRecord, neighborhood, nodeCaption, nodeColor, trace, type Edge, type GraphFilter, type Node, type Version } from './graph';
+import { candidates, displayContextLabel, diffVersions, edgeColor, edgeGroup, edgeState, edgeStateLabel, group, isUnconfirmedEdge, isRecord, neighborhood, nodeCaption, nodeColor, sourceLabel, trace, type Edge, type GraphFilter, type Node, type Version } from './graph';
 import type { CameraPreset, Scene3DController } from './scene3d';
 import { createSpace, type SpaceDiff, type SpaceHandle, type SpaceOptions } from './space';
-import { loadPath, pathGraph, sameEdge, type PathResult } from './path-query';
+import { createPathQuery, loadPath, pathGraph, sameEdge, type PathResult } from './path-query';
 
 type BundleVersion = Version & { capture?: unknown };
 type Bundle = { schemaVersion: number; versions: BundleVersion[] };
@@ -21,7 +21,6 @@ let bundleSha256: string | undefined;
 let version: BundleVersion;
 let selected = '';
 let pathResult: PathResult | null = null;
-let pathRequest = 0;
 let mode = 'space';
 let spaceHandle: SpaceHandle | undefined, spaceCompare = '', tourIndex = -1, tourSteps: { id: string; title: string; detail: string }[] = [], protoObserver: ResizeObserver | undefined;
 let filter: GraphFilter = 'all';
@@ -228,6 +227,7 @@ function renderFinding() {
   findingEditor.innerHTML = `<div class="finding-card">
     <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
     <p class="muted">Drafts stay in this page until reload. Nothing is uploaded.</p>
+    ${bundleSha256 ? '' : '<p class="finding-unbound warning">The bundle digest is unavailable, so this finding cannot be bound to the exact bundle bytes. A reviewer will not be able to verify it was logged against this bundle.</p>'}
     <form>
       ${findingFields.map((key, i) => `<label>${labels[i]}
         ${key === 'title' ? `<input name="${key}" required>` : `<textarea name="${key}" rows="2" required></textarea>`}
@@ -291,7 +291,7 @@ function renderFinding() {
       download.click();
       download.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      status.textContent = 'Download requested. The draft is still in this page.';
+      status.textContent = bundleSha256 ? 'Download requested. The draft is still in this page.' : 'Download requested without a bundle digest — the finding is not bound to this bundle.';
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : 'Could not create the finding.';
     }
@@ -534,7 +534,7 @@ function reflectSelection(el: HTMLElement) {
 function choose(id: string, openDetails = false) {
   if (!version.nodes.some(node => node.id === id)) return;
   const changed = selected !== id;
-  if (changed) { pathResult = null; pathRequest++; }
+  if (changed) { pathResult = null; pathQuery.invalidate(); }
   const source = document.activeElement?.closest('[data-node]');
   const fromLinks = !!source?.closest('#links-pane');
   const focusRegion = source?.closest('#viewer') ? viewer
@@ -593,17 +593,19 @@ function renderDetail() {
     return;
   }
   const evidenceSelection = isRecord(node);
-  const trimmedSource = typeof node.source === 'string' ? node.source.trim() : '';
-  const sourceHint = trimmedSource && [...trimmedSource].length <= 256 && !/[\x00-\x1f\x7f-\x9f]/.test(trimmedSource) ? trimmedSource : '';
+  // One locator rule across the workbench — the same predicate the
+  // Rust index and path query apply.
+  const sourceHint = sourceLabel(node) ?? '';
   const evidencePath = trace(version.edges, node.id, 'evidence', evidenceSelection);
   const logicPath = trace(version.edges, node.id, 'logic');
   const records = evidenceSelection ? [node] : version.nodes.filter(n => n.id !== node.id && isRecord(n) && evidencePath.has(n.id));
   const hasContent = (n: Node) => n.status !== 'missing' && typeof n.content === 'string' && !!n.content.trim();
   const missing = node.status === 'missing' || records.length === 0 || !records.some(hasContent) || records.some(n => n.status === 'missing' || (n.kind === 'evidence' && !hasContent(n)));
   const links = version.nodes.filter(n => n.id !== node.id && evidencePath.has(n.id) && (evidenceSelection ? !isRecord(n) : n.kind === 'decision'));
-  const contextPath = evidenceSelection ? trace(version.edges, node.id, 'evidence') : new Set<string>();
+  const contextPath = evidenceSelection ? trace(version.edges, node.id, 'evidence') : new Map<string, number>();
   const recordContext = version.nodes.filter(n => n.id !== node.id && isRecord(n) && (contextPath.has(n.id) || evidencePath.has(n.id)));
   const dependencies = version.nodes.filter(n => n.id !== node.id && logicPath.has(n.id));
+  const candidateDeps = evidenceSelection ? new Set<string>() : candidates(version.edges, logicPath, 'logic');
   const { incoming, outgoing } = explicitNodeLinks(version, node.id);
   const byId = new Map(version.nodes.map(item => [item.id, item]));
   const linkButton = (id: string, type: string) => `<button type="button" data-node="${esc(id)}">
@@ -622,11 +624,12 @@ function renderDetail() {
     ${node.pluginData && Object.keys(node.pluginData).length ? `<div class="channel-block"><h3>Adapter data</h3>${Object.entries(node.pluginData).map(([key, value]) => `<div class="channel-row"><code>${esc(key)}=${esc(value)}</code></div>`).join('')}</div>` : ''}
     <div class="status ${missing ? 'warning' : ''}">${missing ? '◌ Evidence gap detected' : '✓ Supporting records available'}<small>${missing ? 'Missing records are not inferred or fabricated.' : 'Linked records are not independently verified.'}</small></div>
     <h3>${evidenceSelection ? 'Selected development record' : 'Supporting evidence'}</h3>
-    ${records.map(n => `<article class="record ${n.status === 'missing' ? 'missing' : ''}"><button type="button" class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(typeof n.source === 'string' && n.source ? n.source : 'SOURCE NOT PROVIDED')}</div><p>${esc(n.content || n.description || 'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('') || '<div class="empty-inline">No development records reachable from this node.</div>'}
+    ${records.map(n => `<article class="record ${n.status === 'missing' ? 'missing' : ''}"><button type="button" class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(sourceLabel(n) ?? 'SOURCE NOT PROVIDED')}</div><p>${esc(n.content || n.description || 'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('') || '<div class="empty-inline">No development records reachable from this node.</div>'}
     <h3>${evidenceSelection ? 'Affected targets · reverse trace' : 'Decision path'}</h3>
     <div class="path">${links.map(nodeButton).join('') || '<p class="muted">No linked records in this snapshot.</p>'}</div>
     ${evidenceSelection && recordContext.length ? `<h3>Linked development records</h3><div class="path">${recordContext.map(nodeButton).join('')}</div>` : ''}
     ${!evidenceSelection ? `<h3>Logical dependencies</h3><div class="path">${dependencies.map(nodeButton).join('') || '<p class="muted">No linked dependencies in this snapshot.</p>'}</div>` : ''}
+    ${candidateDeps.size ? `<h3>Candidate links · unconfirmed</h3><p class="muted">Only an inferred, unresolved, or stale link exists — not counted as dependencies.</p><div class="path">${version.nodes.filter(n => candidateDeps.has(n.id)).map(nodeButton).join('')}</div>` : ''}
     ${pinned(node.id) ? '<p class="local-pin-reference"><strong>Local pin.</strong> Kept in this page only. Not a graph link or development evidence.</p>' : ''}
   `;
 
@@ -682,7 +685,13 @@ function renderImpactControl() {
         <div class="path">${impact.items.map(item => `<button type="button" data-node="${esc(item.id)}">
           <i class="dot" style="background:${nodeColor(byId.get(item.id)!)}"></i><span class="node-btn-label">${esc(item.label)}</span>
           <span class="node-btn-kind">${esc(item.kind)} · ${item.hops} ${item.hops === 1 ? 'hop' : 'hops'}</span>
-        </button>`).join('')}</div>`;
+        </button>`).join('')}</div>
+        ${impact.candidates.length ? `<h3>Unconfirmed candidates (${impact.candidatesTotal})</h3>
+          <p class="muted">Linked only by an inferred, unresolved, or stale edge. Not counted as dependents and not traced further.</p>
+          <div class="path">${impact.candidates.map(item => `<button type="button" data-node="${esc(item.id)}">
+            <i class="dot" style="background:${nodeColor(byId.get(item.id)!)}"></i><span class="node-btn-label">${esc(item.label)}</span>
+            <span class="node-btn-kind">${esc(item.kind)} · ${item.hops} ${item.hops === 1 ? 'hop' : 'hops'}</span>
+          </button>`).join('')}</div>` : ''}`;
       wire();
     } catch (error) {
       if (live()) status.textContent = error instanceof Error ? error.message : 'Dependency lookup unavailable.';
@@ -761,6 +770,28 @@ function renderProjectMap() {
 
 const layers = ['Surface', 'Logic & architecture', 'Provenance & evidence'];
 const currentGraph = () => pathGraph(version, selected, filter, pathResult);
+
+// The stored result feeds one shared state; whichever view is mounted
+// consumes it — a late response re-renders the open view instead of
+// silently updating only the 3D scene.
+const pathQuery = createPathQuery(
+  (snapshot, from, to, signal) => loadPath(snapshot, from, to, signal),
+  result => {
+    if (result.snapshotId !== version.id || result.fromId !== selected) return;
+    pathResult = result;
+    if (mode === 'space') {
+      renderPathPanel();
+      renderRelationships();
+      spaceHandle?.update(spaceOptions());
+      if (result.status === 'found') spaceHandle?.flyTo(result.fromId);
+    } else if (mode === 'logic') {
+      renderLogicMap();
+    } else if (mode === 'context') {
+      renderRelationships();
+      scene3D?.rebuild(currentGraph(), selected, 'none');
+    }
+  },
+);
 
 function renderRelationships() {
   const { nodes, edges, limited } = currentGraph();
@@ -974,16 +1005,16 @@ function spaceDiff() {
   if (!other) return null;
   const d = diffVersions(other, version);
   const visible = new Set(currentGraph().nodes.map(n => n.id));
-  const addedEdges = d.addedEdges.filter(e => filter === 'all' || edgeGroup(e) === filter);
-  const addedPaths = new Set(addedEdges.map(e => `${e.from}→${e.to}→${e.type}`));
-  // A link whose only change is the inferred flag appears as added+removed on
-  // the same path; keep the new-state link and drop the overlapping old one.
-  const removedEdges = d.removedEdges.filter(e => (filter === 'all' || edgeGroup(e) === filter) && !addedPaths.has(`${e.from}→${e.to}→${e.type}`));
-  const flippedEdges = addedEdges.filter(a => d.removedEdges.some(r => r.from === a.from && r.to === a.to && r.type === a.type));
-  const contextIds = new Set([...removedEdges, ...addedEdges].flatMap(e => [e.from, e.to]));
+  const edgeVisible = (e: Edge) => filter === 'all' || edgeGroup(e) === filter;
+  const addedEdges = d.addedEdges.filter(edgeVisible);
+  const removedEdges = d.removedEdges.filter(edgeVisible);
+  // A link whose confirmation state changed is one identity change, not
+  // an added+removed pair.
+  const stateChangedEdges = d.stateChangedEdges.filter(pair => edgeVisible(pair.after));
+  const contextIds = new Set([...removedEdges, ...addedEdges, ...stateChangedEdges.map(p => p.after)].flatMap(e => [e.from, e.to]));
   const ghostIds = new Set(d.removed.filter(id => !visible.has(id)));
   const context = new Set([...contextIds].filter(id => !visible.has(id) && !ghostIds.has(id)));
-  return { other, d, addedEdges, removedEdges, flippedEdges, diff: { added: new Set(d.added), removed: new Set(d.removed), changed: new Set(d.changed), addedEdges, removedEdges, ghosts: other.nodes.filter(n => ghostIds.has(n.id)), context: version.nodes.filter(n => context.has(n.id)) } as SpaceDiff };
+  return { other, d, addedEdges, removedEdges, stateChangedEdges, diff: { added: new Set(d.added), removed: new Set(d.removed), changed: new Set(d.changed), addedEdges, removedEdges, changedEdges: stateChangedEdges.map(p => p.after), ghosts: other.nodes.filter(n => ghostIds.has(n.id)), context: version.nodes.filter(n => context.has(n.id)) } as SpaceDiff };
 }
 
 function artifactCardMarkup() {
@@ -1025,14 +1056,13 @@ function renderPathPanel() {
   panel.querySelector<HTMLFormElement>('#path-form')!.onsubmit=event=>{
     event.preventDefault();
     const destination=panel.querySelector<HTMLSelectElement>('#path-to')!.value;
-    const snapshot=version.id, start=selected, request=++pathRequest;
     pathResult=null; spaceHandle?.update(spaceOptions());
     panel.querySelector<HTMLElement>('#path-status')!.textContent='Querying path…';
-    void loadPath(snapshot,start,destination,new AbortController().signal).then(result=>{
-      if(request!==pathRequest||snapshot!==version.id||start!==selected)return;
-      pathResult=result; renderPathPanel(); spaceHandle?.update(spaceOptions());
-      if(result.status==='found')spaceHandle?.flyTo(start);
-    }).catch(error=>{if(request===pathRequest&&panel.isConnected)panel.querySelector<HTMLElement>('#path-status')!.textContent=error instanceof Error?error.message:'Path lookup failed.';});
+    void pathQuery.submit(version.id,selected,destination).catch(error=>{
+      // A newer submission aborts the previous request — not a failure.
+      if((error as {name?:string})?.name==='AbortError')return;
+      if(panel.isConnected)panel.querySelector<HTMLElement>('#path-status')!.textContent=error instanceof Error?error.message:'Path lookup failed.';
+    });
   };
 }
 
@@ -1040,7 +1070,7 @@ function updateTourButton() {
   const btn = viewer.querySelector<HTMLButtonElement>('#space-tour');
   if (!btn) return;
   const s = spaceDiff();
-  const count = s ? s.d.added.length + s.d.removed.length + s.d.changed.length + s.addedEdges.length + s.removedEdges.length : 0;
+  const count = s ? s.d.added.length + s.d.removed.length + s.d.changed.length + s.addedEdges.length + s.removedEdges.length + s.stateChangedEdges.length : 0;
   btn.hidden = !count;
   btn.textContent = `Walk through ${count} change${count === 1 ? '' : 's'}`;
   syncProtoTop();
@@ -1083,9 +1113,9 @@ function startTour() {
     ...d.added.map(id => ({ id, title: 'Added', detail: `${cap(id)} is new in ${version.label}.` })),
     ...d.changed.map(id => ({ id, title: 'Changed', detail: `${cap(id)} differs from ${other.label}.` })),
     ...d.removed.map(id => ({ id, title: 'Removed', detail: `${cap(id)} existed in ${other.label} only.` })),
-    ...s.addedEdges.filter(e => !s.flippedEdges.includes(e)).map(e => ({ id: e.from, title: 'New link', detail: `${link(e)} is new in ${version.label}.` })),
+    ...s.addedEdges.map(e => ({ id: e.from, title: 'New link', detail: `${link(e)} is new in ${version.label}.` })),
     ...s.removedEdges.map(e => ({ id: e.from, title: 'Removed link', detail: `${link(e)} existed in ${other.label} only.` })),
-    ...s.flippedEdges.map(e => { const before = s.d.removedEdges.find(r => r.from === e.from && r.to === e.to && r.type === e.type); return { id: e.from, title: 'Link state changed', detail: `${link(e)} — was “${edgeState(before ?? e)}” in ${other.label}.` }; }),
+    ...s.stateChangedEdges.map(pair => ({ id: pair.after.from, title: 'Link state changed', detail: `${link(pair.after)} — was “${edgeState(pair.before)}” in ${other.label}.` })),
   ];
   tourIndex = -1;
   renderTourStep(1);
@@ -1161,7 +1191,7 @@ const disposeSpace = () => { spaceHandle?.dispose(); spaceHandle = undefined; pr
 
 document.querySelector<HTMLSelectElement>('#version')!.onchange = e => {
   if (!bundle) return;
-  pathResult = null; pathRequest++;
+  pathResult = null; pathQuery.invalidate();
   version = bundle.versions.find(v => v.id === (e.target as HTMLSelectElement).value)!;
   if (!version.nodes.some(n => n.id === selected)) selected = version.nodes.find(n => n.kind === 'target')?.id || '';
   void renderView();
@@ -1171,11 +1201,16 @@ async function init() {
   try {
     const response = await fetch('/api/bundle', { headers: { Accept: 'application/json' } });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    // Hash the raw bytes before parsing so the exported finding binds to the
-    // exact bundle file a receiver will validate against.
+    // The Rust server hashes the raw bundle bytes once and ships the
+    // digest, so the exported finding binds to the exact file a
+    // receiver validates against. Standalone Vite dev serves no
+    // header; fall back to hashing in the browser there.
+    const headerDigest = response.headers.get('X-Bundle-Sha256');
     const text = await response.text();
     const loaded: Bundle = JSON.parse(text);
-    bundleSha256 = await bundleSha256Hex(new TextEncoder().encode(text)).catch(() => undefined);
+    bundleSha256 = headerDigest && /^[0-9a-f]{64}$/.test(headerDigest)
+      ? headerDigest
+      : await bundleSha256Hex(new TextEncoder().encode(text)).catch(() => undefined);
     if (loaded?.schemaVersion !== 1 || !Array.isArray(loaded.versions) || !loaded.versions.length) {
       throw new Error('Expected schemaVersion 1 with nonempty versions');
     }

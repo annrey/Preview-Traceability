@@ -33,6 +33,17 @@ export const edgeState = (edge:Edge):'confirmed'|'unresolved'|'stale'|'inferred'
 export const isUnconfirmedEdge = (edge:Edge) => edgeState(edge) !== 'confirmed' && edgeState(edge) !== 'declared';
 export const edgeStateLabel = (edge:Edge) => { const state = edgeState(edge); return state === 'declared' ? '' : ` · ${state}`; };
 
+// A usable source locator — the same rule the Rust index and path query
+// apply: a bounded single-line `source` label or at least one codeLinks
+// entry. An empty string or non-string source does not count.
+export function sourceLabel(node:Pick<Node,'source'>):string|undefined{
+  const value=node.source;
+  if(typeof value!=='string'||/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value))return;
+  const trimmed=value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,'');
+  if(trimmed&&[...trimmed].length<=256)return trimmed;
+}
+export const hasLocator=(node:Pick<Node,'source'|'codeLinks'>)=>sourceLabel(node)!==undefined||!!node.codeLinks?.length;
+
 // Key order in an adapter's pluginData/codeLinks is not meaningful — compare
 // canonically so a reorder alone is not a change.
 const stableJson=(v:unknown):string=>{
@@ -41,7 +52,7 @@ const stableJson=(v:unknown):string=>{
   return JSON.stringify(v);
 };
 
-export type VersionDiff = {added:string[];removed:string[];changed:string[];addedEdges:Edge[];removedEdges:Edge[]};
+export type VersionDiff = {added:string[];removed:string[];changed:string[];addedEdges:Edge[];removedEdges:Edge[];stateChangedEdges:{before:Edge;after:Edge}[]};
 export function diffVersions(from:Version,to:Version):VersionDiff{
   const before=new Map(from.nodes.map(n=>[n.id,n])),after=new Map(to.nodes.map(n=>[n.id,n]));
   const added=[...after.keys()].filter(id=>!before.has(id));
@@ -55,29 +66,74 @@ export function diffVersions(from:Version,to:Version):VersionDiff{
       ||stableJson(a.codeLinks??null)!==stableJson(b.codeLinks??null)
       ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
   });
-  const edgeKey=(e:Edge)=>`${e.from}→${e.to}→${e.type}→${edgeState(e)}`;
-  const beforeEdges=new Map(from.edges.map(e=>[edgeKey(e),e])),afterEdges=new Map(to.edges.map(e=>[edgeKey(e),e]));
-  const addedEdges=[...afterEdges.values()].filter(e=>!beforeEdges.has(edgeKey(e))&&after.has(e.from)&&after.has(e.to));
-  const removedEdges=[...beforeEdges.values()].filter(e=>!afterEdges.has(edgeKey(e))&&before.has(e.from)&&before.has(e.to));
-  return {added,removed,changed,addedEdges,removedEdges};
+  // Edge identity is the structured (from,to,type) triple — a joined
+  // string collides when an ID contains the separator. Confirmation
+  // state changes are reported separately, not as added+removed.
+  const edgeId=(e:Edge)=>JSON.stringify([e.from,e.to,e.type]);
+  const groupBy=(edges:Edge[])=>{
+    const m=new Map<string,Edge[]>();
+    for(const e of edges){const k=edgeId(e);const g=m.get(k);g?g.push(e):m.set(k,[e]);}
+    return m;
+  };
+  const beforeEdges=groupBy(from.edges),afterEdges=groupBy(to.edges);
+  const linksAdded:Edge[]=[],linksRemoved:Edge[]=[],stateChangedEdges:{before:Edge;after:Edge}[]=[];
+  // Within one identity, pair same-state links first; the leftovers pair
+  // up as state changes, and any remainder is a genuine add or remove.
+  for(const [key,group] of afterEdges){
+    const pending=[...(beforeEdges.get(key)??[])];
+    const unmatched:Edge[]=[];
+    for(const edge of group){
+      const i=pending.findIndex(b=>edgeState(b)===edgeState(edge));
+      if(i>=0)pending.splice(i,1);else unmatched.push(edge);
+    }
+    const pairs=Math.min(unmatched.length,pending.length);
+    for(let i=0;i<pairs;i++)stateChangedEdges.push({before:pending[i]!,after:unmatched[i]!});
+    linksAdded.push(...unmatched.slice(pairs));
+    linksRemoved.push(...pending.slice(pairs));
+  }
+  for(const [key,group] of beforeEdges){
+    if(!afterEdges.has(key))linksRemoved.push(...group);
+  }
+  const addedEdges=linksAdded.filter(e=>after.has(e.from)&&after.has(e.to));
+  const removedEdges=linksRemoved.filter(e=>before.has(e.from)&&before.has(e.to));
+  const stateChanged=stateChangedEdges.filter(p=>after.has(p.after.from)&&after.has(p.after.to));
+  return {added,removed,changed,addedEdges,removedEdges,stateChangedEdges:stateChanged};
 }
 
+// Returns each reached node with its hop distance — the candidates
+// helper needs the depth to apply the same hop bound as impact.
 export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', reverse=false, maxDepth=3) {
-  const seen = new Set([id]);
+  const seen = new Map([[id,0]]);
   let frontier = [id];
   for(let depth=0;depth<maxDepth && frontier.length;depth++){
     const next:string[] = [];
     const layer=new Set(frontier);
     for(const e of edges){
-      if(edgeGroup(e)!==filter || (filter==='evidence' && isUnconfirmedEdge(e)))continue;
+      if(edgeGroup(e)!==filter || isUnconfirmedEdge(e))continue;
       // The affects relation is stored evidence → target, unlike the other provenance relations.
       const invert=reverse !== (e.type==='affects');
       const [from,to]=invert?[e.to,e.from]:[e.from,e.to];
-      if(layer.has(from) && !seen.has(to)){seen.add(to);next.push(to);}
+      if(layer.has(from) && !seen.has(to)){seen.set(to,depth+1);next.push(to);}
     }
     frontier=next;
   }
   return seen;
+}
+
+// Nodes one unconfirmed link away from a traced set — candidates, kept
+// separate from the traversal result and never traversed past. The
+// unconfirmed hop counts toward the same bound the Rust impact
+// analysis applies, so a candidate beyond `maxHops` is not listed.
+export function candidates(edges:Edge[], seen:Map<string,number>, filter:'logic'|'evidence', reverse=false, maxHops=3){
+  const out=new Set<string>();
+  for(const e of edges){
+    if(edgeGroup(e)!==filter||!isUnconfirmedEdge(e))continue;
+    const invert=reverse!==(e.type==='affects');
+    const [from,to]=invert?[e.to,e.from]:[e.from,e.to];
+    const hops=seen.get(from);
+    if(hops!==undefined&&!seen.has(to)&&hops+1<=maxHops)out.add(to);
+  }
+  return out;
 }
 
 export function neighborhood(version:Version, id:string, filter:GraphFilter, maxDepth=2, maxNodes=15, maxEdges=24) {

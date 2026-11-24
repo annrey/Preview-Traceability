@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {loadPath,pathGraph,sameEdge} from '../src/path-query.ts';
+import {createPathQuery,loadPath,pathGraph,sameEdge} from '../src/path-query.ts';
 
 const version=JSON.parse(readFileSync(new URL('../../examples/captured-orders.bundle.json',import.meta.url))).versions[0];
 const from='target:review-draft', to='service:review-draft';
@@ -28,6 +28,34 @@ test('rejects inferred or mismatched server paths',async()=>{
     await assert.rejects(loadPath(version.id,from,to,new AbortController().signal));
     await assert.rejects(loadPath('other',from,to,new AbortController().signal));
   } finally {globalThis.fetch=previous;}
+});
+
+test('a slow response still reaches the consumer; stale submissions are dropped',async()=>{
+  const applied=[];
+  let resolveFirst;
+  const first=new Promise(r=>{resolveFirst=r;});
+  let calls=0;
+  const query=createPathQuery((snapshot,f,to)=>{
+    calls++;
+    return calls===1?first:Promise.resolve({...result,toId:to});
+  },r=>applied.push(r));
+  const pending=query.submit(version.id,from,'target:later');
+  const winner=query.submit(version.id,from,to);
+  resolveFirst(result);
+  await pending; await winner;
+  assert.deepEqual(applied.map(r=>r.toId),[to]);
+});
+
+test('invalidate drops an in-flight result before it reaches the consumer',async()=>{
+  const applied=[];
+  let resolve;
+  const deferred=new Promise(r=>{resolve=r;});
+  const query=createPathQuery(()=>deferred,r=>applied.push(r));
+  const done=query.submit(version.id,from,to);
+  query.invalidate();
+  resolve(result);
+  await done;
+  assert.equal(applied.length,0);
 });
 
 test('a deserialized path matches only the directed declared calls edge',()=>{
