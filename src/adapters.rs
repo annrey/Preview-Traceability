@@ -341,13 +341,14 @@ fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
         true
     } else {
         // A byte matching the enclosing quote could close this value or
-        // open an inner quoted secret. It closes when the text after it
-        // reads as prose — whitespace, end of text, or a fresh `key=`/
-        // `key:` assignment (`msg="ok"`) — and opens an inner quote
-        // otherwise (`"leak"`/`"leak`), so secrets can't slip through.
+        // open an inner quoted secret. It closes when what follows is
+        // prose: whitespace, punctuation, end of text, or a fresh
+        // `key="`-shaped pair (`msg="ok"`). It opens an inner quote
+        // otherwise — `password="leak` or `password="key=v"` — so a
+        // nested credential can't slip out.
         match s[j + 1..].chars().next() {
             None => false,
-            Some(c) if c.is_whitespace() => false,
+            Some(c) if c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}') => false,
             Some(_) => {
                 let mut k = j + 1;
                 while k < bytes.len()
@@ -355,7 +356,20 @@ fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
                 {
                     k += 1;
                 }
-                !(k < bytes.len() && matches!(bytes[k], b'=' | b':'))
+                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+                    k += 1;
+                }
+                if !(k < bytes.len() && matches!(bytes[k], b'=' | b':')) {
+                    true // no assignment shape: `"leak"` — inner quote
+                } else {
+                    k += 1;
+                    while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+                        k += 1;
+                    }
+                    // `key=`+quote is a prose pair; `key=`+other may be
+                    // a secret prefix (`key=leak"`) — keep hiding.
+                    !(k < bytes.len() && matches!(bytes[k], b'"' | b'\''))
+                }
             }
         }
     };
@@ -1688,6 +1702,17 @@ mod tests {
         // A nested same-quoted credential cut off by end of text is
         // still hidden — `leak` cannot slip out after the quote.
         assert_eq!(redact("token=\"x password=\"leak"), "token=\"[redacted]");
+        // A nested secret whose value begins with an assignment stays
+        // hidden too.
+        assert_eq!(
+            redact("token=\"x password=\"key=leak\""),
+            "token=\"[redacted]\""
+        );
+        // Punctuation after the closing quote is prose, not a secret.
+        assert_eq!(
+            redact("token=\"abc=\", tail"),
+            "token=\"[redacted]\", tail"
+        );
         // A long unbroken run inside quotes is still redacted whole,
         // and in linear time: the byte-wise key-boundary gate keeps
         // assignment probing off the quadratic path.
