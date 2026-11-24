@@ -49,11 +49,15 @@ test('separates bidirectional cycles and parallel multi-edges into distinct lane
   assert.equal(layout.edges[1].laneCount, 2);
   assert.notEqual(layout.edges[0].laneIndex, layout.edges[1].laneIndex);
 
-  const distBetweenControlPoints = Math.hypot(
-    layout.edges[0].c1.x - layout.edges[1].c1.x,
-    layout.edges[0].c1.y - layout.edges[1].c1.y,
-  );
-  assert.ok(distBetweenControlPoints > 0.3, 'bidirectional edges should not overlap');
+  const midpoint = e => ({
+    x: (e.start.x + 3 * e.c1.x + 3 * e.c2.x + e.end.x) / 8,
+    y: (e.start.y + 3 * e.c1.y + 3 * e.c2.y + e.end.y) / 8,
+    z: (e.start.z + 3 * e.c1.z + 3 * e.c2.z + e.end.z) / 8,
+  });
+  const m0 = midpoint(layout.edges[0]);
+  const m1 = midpoint(layout.edges[1]);
+  const distBetweenMidpoints = Math.hypot(m0.x - m1.x, m0.y - m1.y, m0.z - m1.z);
+  assert.ok(distBetweenMidpoints > 0.3, 'bidirectional edge midpoints should not overlap');
 });
 
 test('routes self-loops cleanly off the card and classifies edge line styles by semantics', () => {
