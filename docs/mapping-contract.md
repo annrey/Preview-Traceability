@@ -50,7 +50,7 @@ The contract accepts only raw Base64 PNG, no external URLs, HTML, or SVG. It bou
 | [ast-grep](https://github.com/ast-grep/ast-grep) | Search selected source by syntactic shape and provide candidate locations. | A syntax pattern automatically binds a hotspot to an implementation. |
 | [Mozilla source-map](https://github.com/mozilla/source-map) | Resolve a generated source location to its original location when the user supplies its matching map. | A source map alone identifies the code behind a screenshot pixel. |
 
-These references do not run inside this workbench. No upstream application or code has been added.
+These references do not run inside this workbench. No upstream application or code has been added. A bundle edge may carry an optional `inferred` flag for a relationship an importer asserted but a reviewer has not confirmed; the viewer renders it dashed and lower-contrast, and traversal and review output still treat it as the recorded relation without promoting it.
 
 ### Distinguish identical presentation labels without changing the artifact
 
