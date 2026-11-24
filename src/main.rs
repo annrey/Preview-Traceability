@@ -15,6 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
 
+mod adapters;
 mod capture;
 mod impact;
 mod path_query;
@@ -27,6 +28,10 @@ const USAGE: &str = "Usage:
   preview-provenance impact <bundle.json> <snapshot-id> <object-id>
   preview-provenance path <bundle.json> <snapshot-id> <from-id> <to-id>
   preview-provenance review <bundle.json> <finding.json>
+  preview-provenance import codex <run.jsonl>
+  preview-provenance import opencode export <session.json>
+  preview-provenance import opencode run <run.jsonl>
+      [--map sidecar.json]
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
   preview-provenance --help
@@ -360,64 +365,9 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
         if !version_ids.insert(version.id.as_str()) {
             return Err(format!("duplicate version id: {}", version.id));
         }
-        let mut nodes = HashMap::new();
+        let nodes = node_kinds(version)?;
         for node in &version.nodes {
-            if node.id.trim().is_empty() || node.label.trim().is_empty() {
-                return Err(format!(
-                    "version {} has a blank node id or label",
-                    version.id
-                ));
-            }
-            if node.id.chars().count() > 128 {
-                return Err(format!(
-                    "version {} node id must be at most 128 characters",
-                    version.id
-                ));
-            }
-            if nodes.insert(node.id.as_str(), &node.kind).is_some() {
-                return Err(format!(
-                    "version {} has duplicate node id: {}",
-                    version.id, node.id
-                ));
-            }
-        }
-        for node in &version.nodes {
-            if let Some(data) = &node.plugin_data {
-                if data.len() > 50 {
-                    return Err(format!("version {} node {} pluginData exceeds 50 entries", version.id, node.id));
-                }
-                for (key, value) in data {
-                    if !valid_plugin_key(key) {
-                        return Err(format!("version {} node {} pluginData key must be namespaced (e.g. adapter.id): {key}", version.id, node.id));
-                    }
-                    if !single_line_text(value, 500) {
-                        return Err(format!("version {} node {} pluginData[{key}] must be 1 to 500 characters on one line", version.id, node.id));
-                    }
-                }
-            }
-            if let Some(links) = &node.code_links {
-                if links.len() > 10 {
-                    return Err(format!("version {} node {} codeLinks exceeds 10 entries", version.id, node.id));
-                }
-                for (index, link) in links.iter().enumerate() {
-                    if !valid_link_path(&link.path) {
-                        return Err(format!("version {} node {} codeLinks[{index}].path must be 1 to 300 characters without quotes or control characters", version.id, node.id));
-                    }
-                    if !valid_symbol(&link.symbol) {
-                        return Err(format!("version {} node {} codeLinks[{index}].symbol must be 1 to 100 characters without whitespace, quotes or control characters", version.id, node.id));
-                    }
-                    for (field, value, max) in [
-                        ("language", link.language.as_deref(), 30),
-                        ("revision", link.revision.as_deref(), 128),
-                    ] {
-                        if let Some(text) = value {
-                            if !single_line_text(text, max) {
-                                return Err(format!("version {} node {} codeLinks[{index}].{field} must be 1 to {max} characters on one line", version.id, node.id));
-                            }
-                        }
-                    }
-                }
-            }
+            validate_node_channels(&version.id, node)?;
         }
         if let Some(capture) = &version.capture {
             capture
@@ -425,41 +375,120 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
                 .map_err(|error| format!("version {} capture: {error}", version.id))?;
         }
         for (index, edge) in version.edges.iter().enumerate() {
-            let kind = |id: &str| {
-                nodes.get(id).copied().ok_or_else(|| {
-                    format!(
-                        "version {} edge {index} references unknown node: {id}",
-                        version.id
-                    )
-                })
-            };
-            if !edge.relation.accepts(kind(&edge.from)?, kind(&edge.to)?) {
-                return Err(format!(
-                    "version {} edge {index} has invalid endpoint kinds for {:?}: {} -> {}",
-                    version.id, edge.relation, edge.from, edge.to
-                ));
+            validate_edge(&version.id, index, edge, &nodes, &version_ids_all)?;
+        }
+    }
+    Ok(())
+}
+
+/// Map of node id to kind for one version, rejecting blank or
+/// over-long ids and duplicates.
+fn node_kinds<'a>(version: &'a Version) -> Result<HashMap<&'a str, &'a NodeKind>, String> {
+    let mut nodes = HashMap::new();
+    for node in &version.nodes {
+        if node.id.trim().is_empty() || node.label.trim().is_empty() {
+            return Err(format!(
+                "version {} has a blank node id or label",
+                version.id
+            ));
+        }
+        if node.id.chars().count() > 128 {
+            return Err(format!(
+                "version {} node id must be at most 128 characters",
+                version.id
+            ));
+        }
+        if nodes.insert(node.id.as_str(), &node.kind).is_some() {
+            return Err(format!(
+                "version {} has duplicate node id: {}",
+                version.id, node.id
+            ));
+        }
+    }
+    Ok(nodes)
+}
+
+/// The controlled adapter channels on one node: namespaced pluginData
+/// and structured codeLinks.
+fn validate_node_channels(version_id: &str, node: &Node) -> Result<(), String> {
+    if let Some(data) = &node.plugin_data {
+        if data.len() > 50 {
+            return Err(format!("version {version_id} node {} pluginData exceeds 50 entries", node.id));
+        }
+        for (key, value) in data {
+            if !valid_plugin_key(key) {
+                return Err(format!("version {version_id} node {} pluginData key must be namespaced (e.g. adapter.id): {key}", node.id));
             }
-            if let Some(note) = &edge.note {
-                if !single_line_text(note, 500) {
-                    return Err(format!("version {} edge {index} note must be 1 to 500 characters on one line", version.id));
-                }
+            if !single_line_text(value, 500) {
+                return Err(format!("version {version_id} node {} pluginData[{key}] must be 1 to 500 characters on one line", node.id));
             }
-            if let Some(confirmation) = &edge.confirmation {
-                for (field, value, max) in [
-                    ("note", confirmation.note.as_deref(), 500),
-                    ("sinceVersion", confirmation.since_version.as_deref(), 128),
-                ] {
-                    if let Some(text) = value {
-                        if !single_line_text(text, max) {
-                            return Err(format!("version {} edge {index} confirmation.{field} must be 1 to {max} characters on one line", version.id));
-                        }
+        }
+    }
+    if let Some(links) = &node.code_links {
+        if links.len() > 10 {
+            return Err(format!("version {version_id} node {} codeLinks exceeds 10 entries", node.id));
+        }
+        for (index, link) in links.iter().enumerate() {
+            if !valid_link_path(&link.path) {
+                return Err(format!("version {version_id} node {} codeLinks[{index}].path must be 1 to 300 characters without quotes or control characters", node.id));
+            }
+            if !valid_symbol(&link.symbol) {
+                return Err(format!("version {version_id} node {} codeLinks[{index}].symbol must be 1 to 100 characters without whitespace, quotes or control characters", node.id));
+            }
+            for (field, value, max) in [
+                ("language", link.language.as_deref(), 30),
+                ("revision", link.revision.as_deref(), 128),
+            ] {
+                if let Some(text) = value {
+                    if !single_line_text(text, max) {
+                        return Err(format!("version {version_id} node {} codeLinks[{index}].{field} must be 1 to {max} characters on one line", node.id));
                     }
                 }
-                if let Some(since) = &confirmation.since_version {
-                    if !version_ids_all.contains(since.as_str()) {
-                        return Err(format!("version {} edge {index} confirmation.sinceVersion is not a snapshot in this bundle: {since}", version.id));
-                    }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One edge: endpoints must exist in this version and fit the relation,
+/// and the optional note/confirmation fields stay bounded.
+fn validate_edge(
+    version_id: &str,
+    index: usize,
+    edge: &Edge,
+    nodes: &HashMap<&str, &NodeKind>,
+    version_ids: &HashSet<&str>,
+) -> Result<(), String> {
+    let kind = |id: &str| {
+        nodes.get(id).copied().ok_or_else(|| {
+            format!("version {version_id} edge {index} references unknown node: {id}")
+        })
+    };
+    if !edge.relation.accepts(kind(&edge.from)?, kind(&edge.to)?) {
+        return Err(format!(
+            "version {version_id} edge {index} has invalid endpoint kinds for {:?}: {} -> {}",
+            edge.relation, edge.from, edge.to
+        ));
+    }
+    if let Some(note) = &edge.note {
+        if !single_line_text(note, 500) {
+            return Err(format!("version {version_id} edge {index} note must be 1 to 500 characters on one line"));
+        }
+    }
+    if let Some(confirmation) = &edge.confirmation {
+        for (field, value, max) in [
+            ("note", confirmation.note.as_deref(), 500),
+            ("sinceVersion", confirmation.since_version.as_deref(), 128),
+        ] {
+            if let Some(text) = value {
+                if !single_line_text(text, max) {
+                    return Err(format!("version {version_id} edge {index} confirmation.{field} must be 1 to {max} characters on one line"));
                 }
+            }
+        }
+        if let Some(since) = &confirmation.since_version {
+            if !version_ids.contains(since.as_str()) {
+                return Err(format!("version {version_id} edge {index} confirmation.sinceVersion is not a snapshot in this bundle: {since}"));
             }
         }
     }
@@ -798,6 +827,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             })?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
+        (Some("import"), _) => {
+            adapters::run(&args[1..])?;
             return Ok(());
         }
         (Some("serve"), [_]) | (_, []) => (root.join("examples/demo.bundle.json"), "assembly-demo"),

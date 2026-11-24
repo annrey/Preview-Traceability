@@ -53,22 +53,36 @@ const stableJson=(v:unknown):string=>{
 };
 
 export type VersionDiff = {added:string[];removed:string[];changed:string[];addedEdges:Edge[];removedEdges:Edge[];stateChangedEdges:{before:Edge;after:Edge}[]};
-export function diffVersions(from:Version,to:Version):VersionDiff{
+
+type NodeDiff = {added:string[];removed:string[];changed:string[]};
+type EdgeDiff = {addedEdges:Edge[];removedEdges:Edge[];stateChangedEdges:{before:Edge;after:Edge}[]};
+
+// A node counts as changed when any recorded field differs; channel
+// fields compare canonically so key order alone is not a change.
+const nodeChanged=(a:Node,b:Node):boolean=>
+  a.label!==b.label||a.kind!==b.kind||a.status!==b.status
+  ||(a.description??'')!==(b.description??'')
+  ||(a.content??'')!==(b.content??'')||(a.source??'')!==(b.source??'')
+  ||stableJson(a.pluginData??null)!==stableJson(b.pluginData??null)
+  ||stableJson(a.codeLinks??null)!==stableJson(b.codeLinks??null)
+  ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
+
+function diffNodes(from:Version,to:Version):NodeDiff{
   const before=new Map(from.nodes.map(n=>[n.id,n])),after=new Map(to.nodes.map(n=>[n.id,n]));
-  const added=[...after.keys()].filter(id=>!before.has(id));
-  const removed=[...before.keys()].filter(id=>!after.has(id));
-  const changed=[...after.keys()].filter(id=>{
-    const a=before.get(id);if(!a)return false;const b=after.get(id)!;
-    return a.label!==b.label||a.kind!==b.kind||a.status!==b.status
-      ||(a.description??'')!==(b.description??'')
-      ||(a.content??'')!==(b.content??'')||(a.source??'')!==(b.source??'')
-      ||stableJson(a.pluginData??null)!==stableJson(b.pluginData??null)
-      ||stableJson(a.codeLinks??null)!==stableJson(b.codeLinks??null)
-      ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
-  });
-  // Edge identity is the structured (from,to,type) triple — a joined
-  // string collides when an ID contains the separator. Confirmation
-  // state changes are reported separately, not as added+removed.
+  return {
+    added:[...after.keys()].filter(id=>!before.has(id)),
+    removed:[...before.keys()].filter(id=>!after.has(id)),
+    changed:[...after.keys()].filter(id=>{
+      const a=before.get(id);return !!a&&nodeChanged(a,after.get(id)!);
+    }),
+  };
+}
+
+// Edge identity is the structured (from,to,type) triple — a joined
+// string collides when an ID contains the separator. Within one
+// identity, pair same-state links first; the leftovers pair up as
+// state changes, and any remainder is a genuine add or remove.
+function diffEdges(from:Version,to:Version,after:Set<string>,before:Set<string>):EdgeDiff{
   const edgeId=(e:Edge)=>JSON.stringify([e.from,e.to,e.type]);
   const groupBy=(edges:Edge[])=>{
     const m=new Map<string,Edge[]>();
@@ -77,8 +91,6 @@ export function diffVersions(from:Version,to:Version):VersionDiff{
   };
   const beforeEdges=groupBy(from.edges),afterEdges=groupBy(to.edges);
   const linksAdded:Edge[]=[],linksRemoved:Edge[]=[],stateChangedEdges:{before:Edge;after:Edge}[]=[];
-  // Within one identity, pair same-state links first; the leftovers pair
-  // up as state changes, and any remainder is a genuine add or remove.
   for(const [key,group] of afterEdges){
     const pending=[...(beforeEdges.get(key)??[])];
     const unmatched:Edge[]=[];
@@ -94,10 +106,17 @@ export function diffVersions(from:Version,to:Version):VersionDiff{
   for(const [key,group] of beforeEdges){
     if(!afterEdges.has(key))linksRemoved.push(...group);
   }
-  const addedEdges=linksAdded.filter(e=>after.has(e.from)&&after.has(e.to));
-  const removedEdges=linksRemoved.filter(e=>before.has(e.from)&&before.has(e.to));
-  const stateChanged=stateChangedEdges.filter(p=>after.has(p.after.from)&&after.has(p.after.to));
-  return {added,removed,changed,addedEdges,removedEdges,stateChangedEdges:stateChanged};
+  return {
+    addedEdges:linksAdded.filter(e=>after.has(e.from)&&after.has(e.to)),
+    removedEdges:linksRemoved.filter(e=>before.has(e.from)&&before.has(e.to)),
+    stateChangedEdges:stateChangedEdges.filter(p=>after.has(p.after.from)&&after.has(p.after.to)),
+  };
+}
+
+export function diffVersions(from:Version,to:Version):VersionDiff{
+  const nodes=diffNodes(from,to);
+  const edges=diffEdges(from,to,new Set(to.nodes.map(n=>n.id)),new Set(from.nodes.map(n=>n.id)));
+  return {...nodes,...edges};
 }
 
 // Returns each reached node with its hop distance — the candidates

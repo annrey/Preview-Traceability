@@ -1,10 +1,21 @@
-# Codex and OpenCode Integration Proposal
+# Codex and OpenCode Integration
 
-Status: design only. The current viewer accepts its versioned JSON bundle and ships only synthetic evidence. No recorder, live connector, or agent launcher is included.
+Status: the first milestone is implemented. `preview-provenance import` converts a user-selected agent transcript into a deterministic import report of evidence records. No recorder, live connector, or agent launcher is included — the importer only reads files you point it at.
 
-## First milestone: local, one-shot import
+## Usage
 
-Both adapters should produce the same small set of evidence records from files a user explicitly selects. Keep the vendor format at the import boundary; the preview does not need to know which agent generated a record.
+```bash
+preview-provenance import codex <run.jsonl>              # codex exec --json output
+preview-provenance import opencode export <session.json> # session export --sanitize
+preview-provenance import opencode run <run.jsonl>       # opencode run --format json
+preview-provenance import <...> --map sidecar.json       # optional object mapping
+```
+
+The report (`schemaVersion: 1`) contains `provider`, the input `format`, `run.id`/`run.partial`, `records[]` (deterministic `rec:` ids, `kind`, `label`, bounded redacted `excerpt`, retained `native` ids, `source` line number, optional `artifact`, optional `objectId`), `unmapped` record ids, and `stats` (lines, unknown events skipped, malformed lines with numbers). Records become `proposal`, `recordedAction`, or `observedArtifactChange`; tool arguments and command output never enter the excerpt, and secrets/machine paths are redacted. A `--map` sidecar (`{"schemaVersion":1,"map":{"<rec-id|line:N|native-id>":"<object-id>"}}`) is the only way a record links to a design object — everything else stays in `unmapped`. Reimporting the same file produces identical ids, so nothing duplicates. Curated fixtures live in `examples/adapters/` and are covered by cargo tests.
+
+## Design notes (kept from the original proposal)
+
+Both adapters produce the same small set of evidence records from files a user explicitly selects. The vendor format stays at the import boundary; the preview does not need to know which agent generated a record.
 
 | Source | First input | Later, only if needed |
 | --- | --- | --- |

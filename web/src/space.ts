@@ -45,6 +45,13 @@ const seed = (s: string) => {
 
 const LAYER_Y = [2.4, 0, -2.4] as const;
 
+// Deterministic scatter position from an object id — identical
+// placement for live nodes, diff ghosts, and pulled-in context.
+const seedPosition = (node: Node, radius: number, layerScale: number, layerJitter = 0.4): Vec3 => {
+  const a = seed(node.id) * Math.PI * 2, b = Math.acos(2 * seed(node.id + ':e') - 1), r = radius + seed(node.id + ':r') * 5;
+  return { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(node)] * (layerScale + seed(node.id + ':y') * layerJitter), z: r * Math.sin(b) * Math.sin(a) };
+};
+
 export async function createSpace(mount: HTMLElement, options: SpaceOptions): Promise<SpaceHandle> {
   const THREE = await import('three');
   const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
@@ -132,15 +139,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     });
   };
 
-  function rebuild(opts: SpaceOptions) {
-    scene.clear();
-    scene.background = new THREE.Color('#e9edf4');
-    disposeEdgeGeometries();
-    resources.forEach(r => r.dispose()); resources = [];
-    visuals.clear(); edgeVisuals.length = 0;
-    particles = undefined;
-
-    // Atmosphere: soft studio lighting plus a slow-drifting particle field.
+  // Atmosphere: soft studio lighting plus a slow-drifting particle field.
+  function buildAtmosphere() {
     scene.add(new THREE.AmbientLight('#ffffff', 1.15));
     const key = new THREE.DirectionalLight('#ffffff', 1.4); key.position.set(8, 14, 6); scene.add(key);
     const fill = new THREE.DirectionalLight('#cdd9ff', 0.55); fill.position.set(-10, -4, -8); scene.add(fill);
@@ -165,25 +165,23 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     particles = new THREE.Points(pgeo, pmat);
     scene.add(particles);
     resources.push(pgeo, pmat, dotTexture);
-    selectedId = opts.selected; diff = opts.diff; onSelect = opts.onSelect;
+  }
 
+  // Sim nodes for the visible graph plus diff ghosts/context, keeping
+  // positions and velocities across rebuilds so the layout does not jump.
+  function buildSim(opts: SpaceOptions) {
     const kept = new Map(state.sim.map(n => [n.id, n]));
     state.sim = [];
     for (const node of opts.nodes) {
       const prev = kept.get(node.id);
-      const pos = prev?.pos ?? (() => {
-        const a = seed(node.id) * Math.PI * 2, b = Math.acos(2 * seed(node.id + ':e') - 1), r = 7 + seed(node.id + ':r') * 5;
-        return { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(node)] * (0.4 + seed(node.id + ':y') * 0.4), z: r * Math.sin(b) * Math.sin(a) };
-      })();
+      const pos = prev?.pos ?? seedPosition(node, 7, 0.4);
       state.sim.push({ id: node.id, node, pos: { ...pos }, vel: prev?.vel ?? { x: 0, y: 0, z: 0 }, ghost: false, context: false });
     }
     for (const ghost of diff?.ghosts ?? []) {
-      const a = seed(ghost.id) * Math.PI * 2, b = Math.acos(2 * seed(ghost.id + ':e') - 1), r = 8 + seed(ghost.id + ':r') * 4;
-      state.sim.push({ id: ghost.id, node: ghost, pos: { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(ghost)] * 0.5, z: r * Math.sin(b) * Math.sin(a) }, vel: { x: 0, y: 0, z: 0 }, ghost: true, context: false });
+      state.sim.push({ id: ghost.id, node: ghost, pos: seedPosition(ghost, 7, 0.5, 0), vel: { x: 0, y: 0, z: 0 }, ghost: true, context: false });
     }
     for (const ctx of diff?.context ?? []) {
-      const a = seed(ctx.id) * Math.PI * 2, b = Math.acos(2 * seed(ctx.id + ':e') - 1), r = 8 + seed(ctx.id + ':r') * 4;
-      state.sim.push({ id: ctx.id, node: ctx, pos: { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(ctx)] * 0.5, z: r * Math.sin(b) * Math.sin(a) }, vel: { x: 0, y: 0, z: 0 }, ghost: false, context: true });
+      state.sim.push({ id: ctx.id, node: ctx, pos: seedPosition(ctx, 7, 0.5, 0), vel: { x: 0, y: 0, z: 0 }, ghost: false, context: true });
     }
     const byId = new Map(state.sim.map(n => [n.id, n]));
     state.edges = [
@@ -197,7 +195,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       ...(diff?.changedEdges ?? []).filter(e => !opts.edges.includes(e)).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)! })).filter(l => l.a && l.b),
       ...(diff?.removedEdges ?? []).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, removed: true })).filter(l => l.a && l.b),
     ];
+  }
 
+  function buildNodeVisuals(opts: SpaceOptions) {
     for (const sn of state.sim) {
       const n = sn.node;
       const geo = new THREE.SphereGeometry(0.42, 32, 24);
@@ -223,6 +223,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       }
       visuals.set(sn.id, { mesh, ring, label });
     }
+  }
+
+  function buildEdgeVisuals(opts: SpaceOptions) {
     for (const link of state.edges) {
       const unconfirmed = isUnconfirmedEdge(link.e);
       const curve = edgeCurve(link);
@@ -256,6 +259,21 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       }
       edgeVisuals.push(visual);
     }
+  }
+
+  function rebuild(opts: SpaceOptions) {
+    scene.clear();
+    scene.background = new THREE.Color('#e9edf4');
+    disposeEdgeGeometries();
+    resources.forEach(r => r.dispose()); resources = [];
+    visuals.clear(); edgeVisuals.length = 0;
+    particles = undefined;
+
+    buildAtmosphere();
+    selectedId = opts.selected; diff = opts.diff; onSelect = opts.onSelect;
+    buildSim(opts);
+    buildNodeVisuals(opts);
+    buildEdgeVisuals(opts);
     alpha = 1;
   }
 

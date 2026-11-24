@@ -1,0 +1,8 @@
+{"type":"step_start","timestamp":1,"sessionID":"ses_run_1","part":{"id":"prt_s1","type":"step-start"}}
+{"type":"text","timestamp":2,"sessionID":"ses_run_1","part":{"id":"prt_r1","type":"text","text":"Editing the label now"}}
+{"type":"tool_use","timestamp":3,"sessionID":"ses_run_1","part":{"id":"prt_r2","type":"tool","tool":"edit","callID":"call_r1","state":{"status":"completed","input":{"filePath":"src/Submit.tsx"}}}}
+{"type":"patch","timestamp":4,"sessionID":"ses_run_1","part":{"id":"prt_r3","type":"patch","path":"src/Submit.tsx"}}
+{"type":"step_finish","timestamp":5,"sessionID":"ses_run_1","part":{"id":"prt_r4","type":"step-finish","reason":"stop"}}
+{"type":"mystery","timestamp":6,"sessionID":"ses_run_1"}
+not valid json at all
+{"type":"error","timestamp":8,"sessionID":"ses_run_1","error":{"message":"provider timeout"}}

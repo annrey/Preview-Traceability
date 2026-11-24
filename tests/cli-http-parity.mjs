@@ -1,0 +1,120 @@
+// Run after `cargo build --locked`: node tests/cli-http-parity.mjs
+// One synthetic bundle exercises the CLI, the HTTP API, and the
+// TypeScript query layer against the same fixture so the duplicated
+// Rust/TS relation rules cannot drift unnoticed.
+import { spawn, execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { pathGraph, sameEdge } from '../web/src/path-query.ts';
+import { candidates, sourceLabel, trace } from '../web/src/graph.ts';
+
+const binary = 'target/debug/preview-provenance';
+const ordersBundle = 'examples/captured-orders.bundle.json';
+const parityBundle = 'examples/parity.bundle.json';
+
+async function serve(bundle) {
+  const server = spawn(binary, ['serve', bundle], { env: { ...process.env, PORT: '0' } });
+  const url = await new Promise((resolve, reject) => {
+    let text = '';
+    const timer = setTimeout(() => reject(new Error('Server did not start')), 10000);
+    server.once('error', reject); server.once('exit', code => reject(new Error('Server exited: ' + code)));
+    server.stdout.on('data', chunk => { text += chunk; const match = text.match(/Preview available at (http:\/\/\S+)/); if (match) { clearTimeout(timer); resolve(match[1]); } });
+  });
+  return { url, kill: () => server.kill() };
+}
+
+// --- path: CLI output and HTTP JSON are identical -------------------------
+{
+  const { url, kill } = await serve(ordersBundle);
+  try {
+    for (const [from, to] of [['target:review-draft', 'service:review-draft'], ['target:review-ready', 'service:review-ready'], ['target:review-draft', 'service:review-ready']]) {
+      const cli = JSON.parse(execFileSync(binary, ['path', ordersBundle, 'captured-orders-v1', from, to], { encoding: 'utf8' }));
+      const response = await fetch(url + '/api/path?' + new URLSearchParams({ snapshot: 'captured-orders-v1', from, to }));
+      assert.equal(response.status, 200);
+      const actual = await response.json();
+      assert.deepEqual(actual, cli);
+      assert.equal(cli.status, from.endsWith('draft') && to.endsWith('ready') ? 'no_path' : 'found');
+      if (cli.status === 'found') {
+        const version = JSON.parse(readFileSync(ordersBundle, 'utf8')).versions[0];
+        const edges = [{ from, to, type: 'calls' }, { from, to, type: 'calls', inferred: true }, { from, to, type: 'dependsOn' }, { from: to, to: from, type: 'calls' }];
+        const graph = pathGraph({ ...version, edges }, from, 'all', actual);
+        assert.deepEqual([...graph.pathNodes], [from, to]);
+        assert.deepEqual(edges.filter(e => graph.pathEdges.some(path => sameEdge(e, path))), [edges[0]]);
+        assert.notEqual(graph.pathEdges[0], actual.edges[0]);
+      }
+    }
+    const bad = await fetch(url + '/api/path?' + new URLSearchParams({ snapshot: 'wrong', from: 'target:review-draft', to: 'service:review-draft' }));
+    assert.equal(bad.status, 404); assert.equal((await bad.json()).error.code, 'snapshot_not_found');
+    console.log('path: CLI and HTTP JSON match; unknown snapshot rejected.');
+  } finally { kill(); }
+}
+
+// --- impact: CLI, HTTP, and the TS traversal agree on the same fixture ----
+{
+  const { url, kill } = await serve(parityBundle);
+  try {
+    const version = JSON.parse(readFileSync(parityBundle, 'utf8')).versions[0];
+    const object = 'service:pricing';
+    const cli = JSON.parse(execFileSync(binary, ['impact', parityBundle, 'parity-v1', object], { encoding: 'utf8' }));
+    const response = await fetch(url + '/api/impact?' + new URLSearchParams({ snapshot: 'parity-v1', object }));
+    assert.equal(response.status, 200);
+    const http = await response.json();
+    assert.deepEqual(http, cli);
+    // The TS traversal mirrors the Rust BFS over confirmed logic edges.
+    const seen = trace(version.edges, object, 'logic', true, 3);
+    assert.deepEqual(http.items.map(i => i.id).sort(), [...seen.keys()].filter(id => id !== object).sort());
+    for (const item of http.items) assert.equal(item.hops, seen.get(item.id));
+    // Unconfirmed links surface as candidates, never as dependents.
+    const candidateIds = candidates(version.edges, seen, 'logic', true, 3);
+    assert.deepEqual(http.candidates.map(c => c.id).sort(), [...candidateIds].sort());
+    assert.deepEqual([...candidateIds].sort(), ['service:legacy', 'target:checkout']);
+    assert.equal(http.items.some(i => i.id === 'service:legacy'), false);
+    // Error parity: unknown snapshot and unknown object.
+    for (const [params, code] of [[{ snapshot: 'wrong', object }, 'snapshot_not_found'], [{ snapshot: 'parity-v1', object: 'missing' }, 'object_not_found']]) {
+      const bad = await fetch(url + '/api/impact?' + new URLSearchParams(params));
+      assert.equal(bad.status, 404); assert.equal((await bad.json()).error.code, code);
+      assert.throws(() => execFileSync(binary, ['impact', parityBundle, params.snapshot, params.object], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+    }
+    // Path on the parity fixture covers statuses the orders bundle
+    // cannot: a confirmed call, an inferred-only link, and no edge.
+    for (const [from, to, status] of [
+      ['target:orders', 'service:pricing', 'found'],
+      ['service:legacy', 'service:pricing', 'inferred_only'],
+      ['target:checkout', 'target:orders', 'inferred_only'],
+      ['component:gateway', 'service:pricing', 'no_path'],
+    ]) {
+      const cli = JSON.parse(execFileSync(binary, ['path', parityBundle, 'parity-v1', from, to], { encoding: 'utf8' }));
+      const response = await fetch(url + '/api/path?' + new URLSearchParams({ snapshot: 'parity-v1', from, to }));
+      assert.equal(response.status, 200);
+      const http = await response.json();
+      assert.deepEqual(http, cli);
+      assert.equal(cli.status, status, `${from} -> ${to}`);
+    }
+    console.log('impact: CLI, HTTP, and TS traversal agree; candidates and errors match.');
+    console.log('path (parity fixture): found, inferred_only, and no_path match.');
+  } finally { kill(); }
+}
+
+// --- index: CLI, HTTP, and the TS locator rule agree ----------------------
+{
+  const { url, kill } = await serve(parityBundle);
+  try {
+    const version = JSON.parse(readFileSync(parityBundle, 'utf8')).versions[0];
+    const byId = new Map(version.nodes.map(n => [n.id, n]));
+    for (const q of ['', 'pricing', 'gateway']) {
+      const cliArgs = ['index', parityBundle, 'parity-v1', ...(q ? [q] : [])];
+      const cli = JSON.parse(execFileSync(binary, cliArgs, { encoding: 'utf8' }));
+      const response = await fetch(url + '/api/project-index?' + new URLSearchParams({ snapshot: 'parity-v1', q }));
+      assert.equal(response.status, 200);
+      const http = await response.json();
+      assert.deepEqual(http, cli);
+      // The displayed source locator follows the same rule on both ends.
+      for (const item of http.items) {
+        assert.equal(item.source ?? undefined, sourceLabel(byId.get(item.id)), `locator mismatch for ${item.id}`);
+      }
+    }
+    const bad = await fetch(url + '/api/project-index?' + new URLSearchParams({ snapshot: 'wrong' }));
+    assert.equal(bad.status, 404); assert.equal((await bad.json()).error.code, 'snapshot_not_found');
+    console.log('index: CLI and HTTP JSON match; source locator rule agrees per item.');
+  } finally { kill(); }
+}
