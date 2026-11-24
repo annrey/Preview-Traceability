@@ -308,42 +308,224 @@ fn assignment_at(s: &str, pos: usize) -> bool {
     m < bytes.len() && matches!(bytes[m], b'=' | b':')
 }
 
+/// What the ambiguous quote byte inside an enclosing-quoted value is.
+enum QuoteRole {
+    /// It closes the value — what follows reads as prose.
+    Closer,
+    /// It opens an inner quoted span; the index given sits past its
+    /// closer (or end of text when unterminated).
+    Pair(usize),
+    /// It precedes a nested credential `key="..."`; rescan from the
+    /// key index so the whole pair is hidden.
+    Nested(usize),
+}
+
+/// Decide the role of the `enclosing` quote byte at `j` inside a
+/// quoted credential value: a `key="`-shaped pair or a spaced
+/// `word "quoted"` phrase after it is prose unless the word is a
+/// credential; sentence punctuation followed by a boundary is prose;
+/// a matching quote later means the byte could pair; and without one,
+/// whitespace/end of text is prose while anything else may be secret.
+fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
+    const END_PUNCT: &[u8] = b".!?";
+    const MID_PUNCT: &[u8] = b",;)}]";
+    let bytes = s.as_bytes();
+    // A quote after a credential's `=`/`:` opens that credential's
+    // value — it is never the enclosing closer, so the prose shapes
+    // below do not apply: `password="leak " tail` must not read
+    // `leak "x"` as prose quoting and `password=", x "y` must not
+    // read the comma as clause prose. A non-credential's `= "`, by
+    // contrast, may well be the closer (`v = " and "retry"`).
+    let mut p = j;
+    while p > 0 && matches!(bytes[p - 1], b' ' | b'\t') {
+        p -= 1;
+    }
+    let preceded_by_cred_sep = if p > 0 && matches!(bytes[p - 1], b'=' | b':') {
+        p -= 1;
+        while p > 0 && matches!(bytes[p - 1], b' ' | b'\t') {
+            p -= 1;
+        }
+        let key_end = p;
+        while p > 0
+            && (bytes[p - 1].is_ascii_alphanumeric() || matches!(bytes[p - 1], b'_' | b'-'))
+        {
+            p -= 1;
+        }
+        key_end > p
+            && CREDENTIAL_KEYS.contains(&s[p..key_end].to_ascii_lowercase().as_str())
+    } else {
+        false
+    };
+    let mut k = j + 1;
+    while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+        k += 1;
+    }
+    let key_start = k;
+    while k < bytes.len()
+        && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'-'))
+    {
+        k += 1;
+    }
+    let key_end = k;
+    while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+        k += 1;
+    }
+    if key_end > key_start && k < bytes.len() && !preceded_by_cred_sep {
+        let cred = CREDENTIAL_KEYS.contains(&s[key_start..key_end].to_ascii_lowercase().as_str());
+        if matches!(bytes[k], b'=' | b':') {
+            // `key=`/`key:` followed by a quote: a prose pair unless
+            // the key is itself a credential, whose pair is hidden
+            // whole.
+            k += 1;
+            while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+                k += 1;
+            }
+            if k < bytes.len() && matches!(bytes[k], b'"' | b'\'') {
+                return if cred { QuoteRole::Nested(key_start) } else { QuoteRole::Closer };
+            }
+        } else if k > key_end && matches!(bytes[k], b'"' | b'\'') {
+            // `word "quoted"` (with a space) is prose quoting for
+            // ordinary words; a bare credential name still starts a
+            // pair that must be hidden.
+            return if cred { QuoteRole::Nested(key_start) } else { QuoteRole::Closer };
+        }
+    }
+    // `.!?` end a sentence: prose when whitespace, more punctuation,
+    // or the end of text follows. Stuck to other content they may be
+    // secret (`.env`), so they still pair.
+    if !preceded_by_cred_sep {
+        if let Some(c) = s[j + 1..].chars().next() {
+            if c.is_ascii() && END_PUNCT.contains(&(c as u8)) {
+                match s[j + 1 + c.len_utf8()..].chars().next() {
+                    None => return QuoteRole::Closer,
+                    Some(n)
+                        if n.is_whitespace()
+                            || (n.is_ascii()
+                                && (END_PUNCT.contains(&(n as u8))
+                                    || MID_PUNCT.contains(&(n as u8)))) =>
+                    {
+                        return QuoteRole::Closer;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    if j < last {
+        // A matching quote exists later — this byte could pair.
+        return QuoteRole::Pair(pair_end(s, j).unwrap_or(s.len()));
+    }
+    match s[j + 1..].chars().next() {
+        None => QuoteRole::Closer,
+        // A credential's opener at the last quote can only be the
+        // value's start — whatever follows it stays hidden.
+        Some(_) if preceded_by_cred_sep => QuoteRole::Pair(s.len()),
+        Some(c) if c.is_whitespace() => QuoteRole::Closer,
+        // Mid-sentence punctuation at the very end is prose too, but
+        // only at a boundary — `,leak` may still be secret.
+        Some(c) if c.is_ascii() && MID_PUNCT.contains(&(c as u8)) => {
+            match s[j + 1 + c.len_utf8()..].chars().next() {
+                None => QuoteRole::Closer,
+                Some(n) if n.is_whitespace() => QuoteRole::Closer,
+                Some(n)
+                    if n.is_ascii()
+                        && (END_PUNCT.contains(&(n as u8))
+                            || MID_PUNCT.contains(&(n as u8))) =>
+                {
+                    QuoteRole::Closer
+                }
+                Some(_) => QuoteRole::Pair(s.len()),
+            }
+        }
+        Some(_) => QuoteRole::Pair(s.len()),
+    }
+}
+
+/// Index of the closing byte of the quoted span opened at `j` —
+/// landing on it lets an enclosing scan reuse it as its own closer —
+/// or None when the span never closes.
+fn pair_end(s: &str, j: usize) -> Option<usize> {
+    let q = s.as_bytes()[j] as char;
+    s[j + 1..].find(q).map(|o| j + 1 + o)
+}
+
 /// Advance past an assignment that starts at `pos` (key, separator,
 /// value); the caller has already confirmed `assignment_at(pos)`.
-fn skip_assignment(s: &str, pos: usize) -> usize {
+/// `enclosing` is the quote of the value this scan runs inside: a
+/// matching byte is its closer only when what follows reads as prose
+/// (`foo=" tail`, `foo="msg="ok"`); when it may open an inner quoted
+/// secret (`password="leak"`, `password=",x"`, `password="key=v"`) the
+/// pair is consumed so nothing escapes. Nested credential pairs are
+/// iterated, not recursed — consecutive pairs can't grow the stack.
+fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
     let bytes = s.as_bytes();
     let mut j = pos;
-    while j < bytes.len()
-        && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-'))
-    {
-        j += 1;
-    }
-    if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
-        j += 1;
-    }
-    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-        j += 1;
-    }
-    if j < bytes.len() && matches!(bytes[j], b'=' | b':') {
-        j += 1;
-    }
-    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
-        j += 1;
-    }
-    if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
-        let q = bytes[j];
-        j += 1;
-        while j < bytes.len() && bytes[j] != q {
-            j += s[j..].chars().next().unwrap().len_utf8();
+    let last = bytes.iter().rposition(|&b| b == enclosing).unwrap_or(0);
+    'outer: loop {
+        while j < bytes.len()
+            && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-'))
+        {
+            j += 1;
         }
-    } else {
+        if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+            j += 1;
+        }
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+            j += 1;
+        }
+        if j < bytes.len() && matches!(bytes[j], b'=' | b':') {
+            j += 1;
+        }
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+            j += 1;
+        }
         while j < bytes.len() {
-            let c = s[j..].chars().next().unwrap();
-            if matches!(c, '"' | '\'' | ',' | ';' | ')' | '}') || c.is_whitespace() {
-                break;
+            let b = bytes[j];
+            if !matches!(b, b'"' | b'\'') {
+                // Fast-forward to the next quote byte instead of
+                // stepping every char — plain content can only hide.
+                match s[j..].find(&['"', '\''][..]) {
+                    Some(o) => j += o,
+                    None => {
+                        j = s.len();
+                        break;
+                    }
+                }
+                continue;
             }
-            j += c.len_utf8();
+            if b != enclosing {
+                // An other-type quote can't close the value; consume
+                // the pair when it closes. When it never closes, an
+                // apostrophe inside a word (it's, don't) is prose and
+                // skipped — but one at a boundary may open a truncated
+                // secret, like a lone double-quote, so it hides to the
+                // end rather than let a later quote end redaction.
+                let contraction = b == b'\''
+                    && s[..j]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric())
+                    && s[j + 1..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphabetic());
+                j = match pair_end(s, j) {
+                    Some(end) => end,
+                    None if contraction => j + 1,
+                    None => s.len(),
+                };
+                continue;
+            }
+            match quote_role(s, j, last) {
+                QuoteRole::Closer => break 'outer,
+                QuoteRole::Pair(end) => j = end,
+                QuoteRole::Nested(key) => {
+                    j = key;
+                    continue 'outer;
+                }
+            }
         }
+        break 'outer;
     }
     j
 }
@@ -399,9 +581,13 @@ fn redact_kv(input: &str) -> String {
                 // quote would prematurely close ours. Either way the
                 // safe move is to consume the whole assignment and keep
                 // looking for our closing quote: nothing escapes the
-                // redacted span.
-                if quote.is_some() && assignment_at(&out, j) {
-                    j = skip_assignment(&out, j);
+                // redacted span. Only test at a key boundary — a key
+                // can't start mid-run, and probing every byte turns a
+                // long alphanumeric run quadratic.
+                let boundary = j == start
+                    || !matches!(out.as_bytes()[j - 1], b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-');
+                if quote.is_some() && boundary && assignment_at(&out, j) {
+                    j = skip_assignment(&out, j, quote.unwrap() as u8);
                     continue;
                 }
                 j += c.len_utf8();
@@ -1639,6 +1825,131 @@ mod tests {
         assert_eq!(
             redact("token=\"abc password=xyz def\""),
             "token=\"[redacted]\""
+        );
+        // A value ending in '=' closes at its own quote, not at end of
+        // text — the rest of the excerpt survives.
+        assert_eq!(
+            redact("token=\"abc=\" tail"),
+            "token=\"[redacted]\" tail"
+        );
+        // A token's closing quote followed by a `key=` pair is prose,
+        // not an inner secret: `msg="ok"` survives.
+        assert_eq!(
+            redact("token=\"abc=\"msg=\"ok\""),
+            "token=\"[redacted]\"msg=\"ok\""
+        );
+        // A nested same-quoted credential cut off by end of text is
+        // still hidden — `leak` cannot slip out after the quote.
+        assert_eq!(redact("token=\"x password=\"leak"), "token=\"[redacted]");
+        // A nested secret whose value begins with an assignment stays
+        // hidden too.
+        assert_eq!(
+            redact("token=\"x password=\"key=leak\""),
+            "token=\"[redacted]\""
+        );
+        // … and one beginning with punctuation.
+        assert_eq!(
+            redact("token=\"x password=\",leak\""),
+            "token=\"[redacted]\""
+        );
+        // A credential pair after the closer is consumed whole — the
+        // password pass never sees a bare value.
+        assert_eq!(
+            redact("token=\"abc=\" password=\"leak\""),
+            "token=\"[redacted]\""
+        );
+        // Punctuation after the closing quote is prose, not a secret.
+        assert_eq!(
+            redact("token=\"abc=\", tail"),
+            "token=\"[redacted]\", tail"
+        );
+        // A nested credential whose value opens with a spaced
+        // assignment still hides through to the outer closer.
+        assert_eq!(
+            redact("token=\"x password= y= \"leak\"\""),
+            "token=\"[redacted]\""
+        );
+        // A closer followed by sentence-final punctuation or a spaced
+        // prose quote does not swallow what comes after it.
+        assert_eq!(
+            redact("token=\"scope=read\". Next sentence."),
+            "token=\"[redacted]\". Next sentence."
+        );
+        assert_eq!(
+            redact("token=\"scope=read\" and \"later\""),
+            "token=\"[redacted]\" and \"later\""
+        );
+        assert_eq!(
+            redact("token=\"scope=read\". Server says \"retry\" now"),
+            "token=\"[redacted]\". Server says \"retry\" now"
+        );
+        // A quote right after '=' opens a value, so a spaced word
+        // plus quote after it is still secret, not prose quoting.
+        assert_eq!(
+            redact("token=\"x password=\"leak \" tail\""),
+            "token=\"[redacted]\""
+        );
+        // A lone apostrophe inside a double-quoted assignment value is
+        // prose; the closer and everything after it survive. The
+        // `x=` makes the scanner reach the apostrophe at all.
+        assert_eq!(
+            redact("token=\"x=it's fine\" more"),
+            "token=\"[redacted]\" more"
+        );
+        // … an accented contraction is prose too.
+        assert_eq!(
+            redact("token=\"x=l'été\" more"),
+            "token=\"[redacted]\" more"
+        );
+        // … and a numeric one (90's).
+        assert_eq!(
+            redact("token=\"x=90's\" more"),
+            "token=\"[redacted]\" more"
+        );
+        // … but an unmatched single quote opening an inner credential
+        // is no contraction — the whole rest stays hidden.
+        assert_eq!(
+            redact("token=\"x password='it\" more"),
+            "token=\"[redacted]"
+        );
+        // A credential opener at the last quote keeps the rest hidden
+        // even after whitespace — ` s3cret` was the password.
+        assert_eq!(redact("token=\"x password=\" s3cret"), "token=\"[redacted]");
+        // A credential opener followed by punctuated prose still
+        // hides — `, x "leak"` is secret, not clause prose.
+        assert_eq!(
+            redact("token=\"x password=\", x \"leak\""),
+            "token=\"[redacted]\""
+        );
+        // A non-credential's `= "` can be the closer — prose quoting
+        // after it survives.
+        assert_eq!(
+            redact("token=\"v = \" and \"retry\""),
+            "token=\"[redacted]\" and \"retry\""
+        );
+        // … but sentence-final punctuation stuck to content may be a
+        // secret, so it still pairs and hides.
+        assert_eq!(redact("token=\"x password=\".env"), "token=\"[redacted]");
+        // An unterminated inner quote of the OTHER type hides to the
+        // end instead of letting a later quote end redaction early.
+        assert_eq!(
+            redact("token='x password=\"it' s more'"),
+            "token='[redacted]"
+        );
+        // Deeply chained nested credentials are iterated, not
+        // recursed — no stack growth.
+        let deep = format!("token=\"x {}\"", "password=\"v\" ".repeat(2000));
+        assert_eq!(redact(&deep), "token=\"[redacted]\"");
+        // A long unbroken run inside quotes is still redacted whole,
+        // and in linear time: the byte-wise key-boundary gate keeps
+        // assignment probing off the quadratic path.
+        let big = format!("token=\"{}\" tail", "a".repeat(256 * 1024));
+        let start = std::time::Instant::now();
+        assert_eq!(redact(&big), "token=\"[redacted]\" tail");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "redact() took {:?} — assignment_at is rescanning the run",
+            start.elapsed()
         );
     }
 
