@@ -33,6 +33,14 @@ export const edgeState = (edge:Edge):'confirmed'|'unresolved'|'stale'|'inferred'
 export const isUnconfirmedEdge = (edge:Edge) => edgeState(edge) !== 'confirmed' && edgeState(edge) !== 'declared';
 export const edgeStateLabel = (edge:Edge) => { const state = edgeState(edge); return state === 'declared' ? '' : ` · ${state}`; };
 
+// Key order in an adapter's pluginData/codeLinks is not meaningful — compare
+// canonically so a reorder alone is not a change.
+const stableJson=(v:unknown):string=>{
+  if(Array.isArray(v))return `[${v.map(stableJson).sort().join(',')}]`;
+  if(v&&typeof v==='object')return `{${Object.entries(v as Record<string,unknown>).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>JSON.stringify(k)+':'+stableJson(x)).join(',')}}`;
+  return JSON.stringify(v);
+};
+
 export type VersionDiff = {added:string[];removed:string[];changed:string[];addedEdges:Edge[];removedEdges:Edge[]};
 export function diffVersions(from:Version,to:Version):VersionDiff{
   const before=new Map(from.nodes.map(n=>[n.id,n])),after=new Map(to.nodes.map(n=>[n.id,n]));
@@ -43,8 +51,8 @@ export function diffVersions(from:Version,to:Version):VersionDiff{
     return a.label!==b.label||a.kind!==b.kind||a.status!==b.status
       ||(a.description??'')!==(b.description??'')
       ||(a.content??'')!==(b.content??'')||(a.source??'')!==(b.source??'')
-      ||JSON.stringify(a.pluginData??null)!==JSON.stringify(b.pluginData??null)
-      ||JSON.stringify(a.codeLinks??null)!==JSON.stringify(b.codeLinks??null)
+      ||stableJson(a.pluginData??null)!==stableJson(b.pluginData??null)
+      ||stableJson(a.codeLinks??null)!==stableJson(b.codeLinks??null)
       ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
   });
   const edgeKey=(e:Edge)=>`${e.from}→${e.to}→${e.type}→${edgeState(e)}`;
