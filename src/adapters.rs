@@ -504,7 +504,7 @@ fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
                     && s[..j]
                         .chars()
                         .next_back()
-                        .is_some_and(|c| c.is_alphabetic())
+                        .is_some_and(|c| c.is_alphanumeric())
                     && s[j + 1..]
                         .chars()
                         .next()
@@ -1899,6 +1899,11 @@ mod tests {
         // … an accented contraction is prose too.
         assert_eq!(
             redact("token=\"x=l'été\" more"),
+            "token=\"[redacted]\" more"
+        );
+        // … and a numeric one (90's).
+        assert_eq!(
+            redact("token=\"x=90's\" more"),
             "token=\"[redacted]\" more"
         );
         // … but an unmatched single quote opening an inner credential
