@@ -10,43 +10,67 @@ use axum::{
     body::Bytes, extract::State, http::header::CONTENT_TYPE, response::IntoResponse, routing::get,
     Router,
 };
-use serde::{de::Error as DeError, Deserialize, Deserializer, Serialize};
+use serde::{
+    de::{Error as DeError, MapAccess, Visitor},
+    Deserialize, Deserializer, Serialize,
+};
 use serde_json::Value;
 
 // Reject positional JSON arrays for object-typed fields: serde's derive
 // accepts them, but raw-JSON consumers (the path query, the Inspector)
-// read named keys and would disagree with the typed view.
+// read named keys and would disagree with the typed view. Capturing
+// through Value would also collapse duplicate keys, so entries are
+// checked explicitly.
+struct StrictObject<T>(T);
+
+impl<'de, T> Deserialize<'de> for StrictObject<T>
+where
+    T: Deserialize<'de>,
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T> Visitor<'de> for ObjectVisitor<T>
+        where
+            T: Deserialize<'de>,
+        {
+            type Value = StrictObject<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a JSON object with unique keys")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                    if object.insert(key.clone(), value).is_some() {
+                        return Err(A::Error::custom(format!("duplicate field `{key}`")));
+                    }
+                }
+                T::deserialize(Value::Object(object))
+                    .map(StrictObject)
+                    .map_err(DeError::custom)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
 fn object_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: for<'any> Deserialize<'any>,
 {
-    match Option::<Value>::deserialize(deserializer)? {
-        None | Some(Value::Null) => Ok(None),
-        Some(v @ Value::Object(_)) => {
-            serde_json::from_value(v).map(Some).map_err(DeError::custom)
-        }
-        Some(_) => Err(DeError::custom("value must be a JSON object")),
-    }
+    Option::<StrictObject<T>>::deserialize(deserializer).map(|o| o.map(|s| s.0))
 }
 
 fn object_list<'de, D>(deserializer: D) -> Result<Option<Vec<CodeLink>>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let Some(values) = Option::<Vec<Value>>::deserialize(deserializer)? else {
-        return Ok(None);
-    };
-    values
-        .into_iter()
-        .map(|value| match value {
-            obj @ Value::Object(_) => {
-                serde_json::from_value(obj).map_err(DeError::custom)
-            }
-            _ => Err(DeError::custom("each codeLinks entry must be a JSON object")),
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+    Option::<Vec<StrictObject<CodeLink>>>::deserialize(deserializer)
+        .map(|o| o.map(|v| v.into_iter().map(|s| s.0).collect()))
 }
 use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
@@ -1185,6 +1209,19 @@ mod tests {
             *bad.pointer_mut(field).unwrap() = value;
             assert!(validate(&serde_json::to_vec(&bad).unwrap()).is_err(), "{field}");
         }
+
+        // A repeated key inside a channel object must not silently
+        // collapse to its last value.
+        let duplicate = r#"{"schemaVersion":1,"versions":[{
+            "id":"v1","label":"Review","nodes":[
+                {"id":"c","label":"Component","kind":"component"},
+                {"id":"e","label":"Evidence","kind":"evidence"}
+            ],"edges":[
+                {"from":"c","to":"e","type":"supportedBy",
+                 "confirmation":{"state":"confirmed","state":"stale"}}
+            ]
+        }]}"#;
+        assert!(validate(duplicate.as_bytes()).is_err());
     }
 
     #[test]
