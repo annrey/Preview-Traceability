@@ -1,0 +1,87 @@
+import { nodeColor } from '../graph';
+import { detailMarkup, detailView, esc, linksMarkup } from '../inspector';
+import { state } from '../state';
+import { activateCanvas } from './assembly';
+import { renderFinding } from './finding';
+import { renderLogicMap, renderRelationships } from './graph-view';
+import { renderImpactControl } from './impact-panel';
+import { pathQuery, renderPathPanel } from './paths';
+import { bottomDock, currentGraph, detail, directLinksMount, inspectorHeader, inspectorTriggerLabel, linksPane, nodeButton, nodesDrawer, pinned, setInspectorOpen, toggleInspectorBtn, ui, viewer } from '../shell';
+import { spaceOptions } from './space';
+
+export function reflectSelection(el: HTMLElement) {
+  const actionOnly = el.dataset.canvasAction !== undefined && state.canvasTool === 'use';
+  const active = !actionOnly && el.dataset.node === state.selected;
+  el.classList.toggle('selected', active);
+  if (actionOnly) el.removeAttribute('aria-pressed');
+  else el.setAttribute('aria-pressed', String(active));
+}
+
+export function choose(id: string, openDetails = false) {
+  if (!state.version.nodes.some(node => node.id === id)) return;
+  const changed = state.selected !== id;
+  if (changed) { state.pathResult = null; pathQuery.invalidate(); }
+  const source = document.activeElement?.closest('[data-node]');
+  const fromLinks = !!source?.closest('#links-pane');
+  const focusRegion = source?.closest('#viewer') ? viewer
+    : source?.closest('#detail') ? detail
+    : source?.closest('#nodes-drawer') ? nodesDrawer
+    : undefined;
+  state.selected = id;
+  renderDetail();
+  renderImpactControl();
+  renderFinding();
+  if (openDetails) setInspectorOpen(true);
+  if (changed && state.mode === 'logic') renderLogicMap();
+  if (changed && state.mode === 'context') {
+    renderRelationships();
+    state.activeCamPreset = 'focus';
+    bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.camPreset === 'focus')));
+    ui.scene3D?.rebuild(currentGraph(), state.selected, 'focus');
+  }
+  if (changed && state.mode === 'space') {
+    renderPathPanel();
+    renderRelationships();
+    ui.spaceHandle?.update(spaceOptions());
+    ui.spaceHandle?.flyTo(state.selected);
+  }
+  document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
+  if (source && !source.isConnected && focusRegion) {
+    Array.from(focusRegion.querySelectorAll<HTMLElement | SVGElement>('[data-node]')).find(el => el.dataset.node === id)?.focus();
+  } else if (source && !source.isConnected && fromLinks) {
+    if (state.inspectorTab === 'links' && !linksPane.hidden) linksPane.focus();
+    else if (!detail.hidden) detail.focus();
+  }
+}
+
+export function wire() {
+  document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action])').forEach(el => {
+    el.onclick = () => ((state.mode === 'html' || state.mode === 'space') && viewer.contains(el) ? activateCanvas(el.dataset.node) : choose(el.dataset.node!, true));
+  });
+}
+
+export function inspectLogic() {
+  document.querySelector<HTMLButtonElement>('[data-mode="logic"]')!.click();
+  document.querySelector<HTMLSelectElement>('#graph-filter')?.focus();
+}
+
+export function renderDetail() {
+  const view = detailView(state.version, state.selected);
+  if (!view) {
+    inspectorTriggerLabel.textContent = 'Details';
+    toggleInspectorBtn.setAttribute('aria-label', 'Details');
+    inspectorHeader.innerHTML = '<span class="eyebrow">No selection</span><h2>Select an object</h2>';
+    detail.innerHTML = '<p class="muted">Select an element on the canvas to inspect its lineage.</p>';
+    directLinksMount.innerHTML = '';
+    return;
+  }
+
+  document.querySelector('#count')!.textContent = String(view.records.length).padStart(2, '0');
+  inspectorTriggerLabel.textContent = view.caption.length > 20 ? view.caption.slice(0, 19) + '…' : view.caption;
+  toggleInspectorBtn.setAttribute('aria-label', `Details · ${inspectorTriggerLabel.textContent}`);
+  inspectorHeader.innerHTML = `<span class="eyebrow"><i class="dot" style="background:${nodeColor(view.node)}"></i>${esc(view.node.kind)} · ${esc(state.version.label)}</span><h2>${esc(view.caption)}</h2><code>${esc(view.node.id)}</code>`;
+  detail.innerHTML = detailMarkup(view, nodeButton, pinned);
+  directLinksMount.innerHTML = linksMarkup(view);
+  wire();
+}

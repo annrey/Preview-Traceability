@@ -1,0 +1,133 @@
+import { nodeCaption } from '../graph';
+import { esc } from '../inspector';
+import { state } from '../state';
+import { wireAssembly } from './assembly';
+import { renderCapture } from './capture-panel';
+import { choose, wire } from './detail';
+import { renderBottomDock } from './dock';
+import { renderFinding } from './finding';
+import { renderLogicMap, renderRelationships } from './graph-view';
+import { clearImpact } from './impact-panel';
+import { renderProjectMap } from './project';
+import { canRunAssembly, currentGraph, detail, nodeButton, ui, viewer } from '../shell';
+import { artifactCardMarkup, disposeSpace, renderSpaceView } from './space';
+
+export async function renderView() {
+  if (!state.bundle) return;
+  ui.projectRequest?.abort();
+  clearImpact();
+  ui.generation++;
+  const gen = ui.generation;
+  ui.scene3D?.dispose();
+  ui.scene3D = undefined;
+  disposeSpace();
+  viewer.className = `canvas-stage mode-${state.mode}`;
+  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', (b as HTMLElement).dataset.mode === state.mode));
+
+  const targets = state.version.nodes.filter(n => n.kind === 'target');
+  document.querySelector('#targets')!.innerHTML = state.version.nodes.map(nodeButton).join('');
+  document.querySelector('#graph-relationships')!.innerHTML = '';
+
+  const initial = state.version.nodes.some(n => n.id === state.selected) ? state.selected : targets[0]?.id || state.version.nodes[0]?.id || '';
+  state.selected = initial;
+
+  const isDemo = state.previewMode === 'assembly-demo' && state.version.capture == null;
+  document.querySelector('#mode-badge')!.textContent = isDemo ? 'DEMO' : 'READ-ONLY';
+  document.querySelector('#mode-dot')!.classList.toggle('is-demo', isDemo);
+
+  if (state.mode === 'context') state.activeCamPreset = 'hero';
+  renderFinding();
+  renderBottomDock();
+
+  if (state.mode === 'html') {
+    if (state.version.capture != null) {
+      renderCapture();
+    } else {
+      viewer.innerHTML = `<div class="artboard-stage">${artifactCardMarkup()}</div>`;
+      if (canRunAssembly()) wireAssembly();
+    }
+    renderBottomDock();
+  }
+
+  if (state.mode === 'project') renderProjectMap();
+
+  if (state.mode === 'flow') {
+    viewer.innerHTML = '<div class="artboard-stage"><div id="diagram" class="diagram"></div></div>';
+    const diagram = document.querySelector<HTMLDivElement>('#diagram')!;
+    try {
+      const { default: mermaid } = await import('mermaid');
+      if (gen !== ui.generation) return;
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        theme: 'dark',
+        themeVariables: {
+          primaryColor: '#162433',
+          primaryTextColor: '#e5edf3',
+          primaryBorderColor: '#67ddc8',
+          lineColor: '#697e91',
+          fontFamily: 'Inter, system-ui, sans-serif',
+        },
+      });
+      const safeLabel = (s: string) => s.replace(/["<>\[\]{}]/g, '');
+      const schematic = canRunAssembly() ? '\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm' : '';
+      const chart = 'flowchart TD\n' + targets.map((n, i) => `n${i}["${safeLabel(nodeCaption(n))}"]`).join('\n') + schematic;
+      const result = await mermaid.render(`flow${gen}`, chart);
+      if (gen !== ui.generation) return;
+      diagram.innerHTML = result.svg;
+      diagram.querySelectorAll<SVGGElement>('g.node').forEach(el => {
+        const m = el.id.match(/flowchart-n(\d+)-/);
+        if (m && targets[+m[1]]) {
+          el.dataset.node = targets[+m[1]].id;
+          el.setAttribute('tabindex', '0');
+          el.setAttribute('role', 'button');
+          el.setAttribute('aria-label', nodeCaption(targets[+m[1]]));
+          el.onkeydown = e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              choose(el.dataset.node!, true);
+            }
+          };
+        }
+      });
+    } catch {
+      diagram.innerHTML = '<p class="muted">Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>' + targets.map(n => `<button type="button" data-node="${esc(n.id)}">${esc(nodeCaption(n))}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');
+    }
+  }
+
+  if (state.mode === 'logic') {
+    viewer.innerHTML = '<div class="artboard-stage"><div id="logic-map"></div></div>';
+    renderLogicMap();
+  }
+
+  if (state.mode === 'space') {
+    await renderSpaceView(gen);
+  }
+
+  if (state.mode === 'context') {
+    viewer.innerHTML = '<div id="scene" class="scene-full"></div>';
+    renderRelationships();
+    wire();
+    if (initial) choose(initial, false);
+    try {
+      const { mountScene3D } = await import('../scene3d');
+      if (gen !== ui.generation) return;
+      const mount = document.querySelector<HTMLDivElement>('#scene')!;
+      ui.scene3D = mountScene3D(mount, id => choose(id, true));
+      ui.scene3D?.rebuild(currentGraph(), state.selected, 'none');
+    } catch {
+      if (gen === ui.generation) {
+        document.querySelector('#scene')!.innerHTML = '<div class="artboard-stage"><div class="artboard-card empty-card">3D rendering is unavailable in this browser. Open Nodes to inspect relationships.</div></div>';
+      }
+    }
+  }
+
+  if (gen !== ui.generation) return;
+  wire();
+  if (state.selected) choose(state.selected, false);
+  else {
+    renderFinding();
+    detail.innerHTML = '<p class="muted">No nodes in this snapshot.</p>';
+    document.querySelector('#count')!.textContent = '00';
+  }
+}
