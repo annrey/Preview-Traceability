@@ -518,8 +518,10 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
         artifact,
         line,
         // The raw event text always feeds the id hash — salt only
-        // disambiguates records carved from the same line.
-        raw: raw.to_owned(),
+        // disambiguates records carved from the same line. The text is
+        // capped so a single giant event (a multi-thousand-file patch)
+        // cannot multiply memory per record.
+        raw: compact_raw(raw),
         salt: salt.to_owned(),
     };
     match item_type {
@@ -707,8 +709,10 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
         artifact,
         line,
         // The raw event text always feeds the id hash — salt only
-        // disambiguates records carved from the same line.
-        raw: raw.to_owned(),
+        // disambiguates records carved from the same line. The text is
+        // capped so a single giant event (a multi-thousand-file patch)
+        // cannot multiply memory per record.
+        raw: compact_raw(raw),
         salt: salt.to_owned(),
     };
     match part_type {
@@ -889,8 +893,10 @@ fn claudecode_entry_record(
         artifact,
         line,
         // The raw event text always feeds the id hash — salt only
-        // disambiguates records carved from the same line.
-        raw: raw.to_owned(),
+        // disambiguates records carved from the same line. The text is
+        // capped so a single giant event (a multi-thousand-file patch)
+        // cannot multiply memory per record.
+        raw: compact_raw(raw),
         salt: salt.to_owned(),
     };
     let message = match entry.get("message") {
@@ -1271,6 +1277,21 @@ fn mapped_object<'a>(map: &'a HashMap<String, String>, record_id: &str, line: u6
         .map(String::as_str)
 }
 
+/// The raw text retained for hashing is capped so records carved from
+/// one huge event (a patch touching thousands of files) stay bounded in
+/// memory. A truncated raw keeps its remaining length in the hash input,
+/// so two different events cannot share a prefix-truncated identity.
+const MAX_RAW_CHARS: usize = 4 * 1024;
+fn compact_raw(raw: &str) -> String {
+    let total = raw.chars().count();
+    if total <= MAX_RAW_CHARS {
+        return raw.to_owned();
+    }
+    let mut out: String = raw.chars().take(MAX_RAW_CHARS).collect();
+    out.push_str(&format!("\u{2026}+{}", total - MAX_RAW_CHARS));
+    out
+}
+
 fn record_id(format: &str, line: u64, raw: &str, salt: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format.as_bytes());
@@ -1329,7 +1350,14 @@ pub(super) fn import(
         .into_iter()
         .map(|draft| {
             let id = record_id(format.name(), draft.line, &draft.raw, &draft.salt);
-            let object_id = mapped_object(&map, &id, draft.line, &draft.native).map(str::to_owned);
+            let mut object_id = mapped_object(&map, &id, draft.line, &draft.native).map(str::to_owned);
+            if object_id.is_none() && !draft.salt.is_empty() {
+                // The first release hashed the salt in place of the raw
+                // text for salted records; honor sidecars written against
+                // those original rec ids.
+                let legacy = record_id(format.name(), draft.line, &draft.salt, &draft.salt);
+                object_id = map.get(&legacy).map(String::as_str).map(str::to_owned);
+            }
             if object_id.is_none() {
                 unmapped.push(id.clone());
             }
@@ -1658,6 +1686,20 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
+        // The event text itself feeds the id: same position, new text,
+        // new id.
+        let mut sink = Sink::new();
+        parse_devin(
+            "{\"events\":[{\"type\":\"user_message\",\"text\":\"bye\"},{\"type\":\"user_message\",\"text\":\"hi\"}]}",
+            &mut sink,
+        );
+        let other: Vec<_> = sink
+            .drafts
+            .iter()
+            .map(|d| record_id("session-events", d.line, &d.raw, &d.salt))
+            .collect();
+        assert_ne!(ids[0], other[0]);
+        assert_eq!(ids[1], other[1]);
     }
 
     #[test]
@@ -1677,6 +1719,21 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
+        // Different block text at the same position mints a new id.
+        let changed = serde_json::json!({
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "other"}, {"type": "text", "text": "same"}]}
+        });
+        let changed_raw = changed.to_string();
+        let mut sink = Sink::new();
+        claudecode_entry_record(&changed, 1, &changed_raw, &std::collections::HashSet::new(), &mut sink);
+        let other: Vec<_> = sink
+            .drafts
+            .iter()
+            .map(|d| record_id("transcript-jsonl", d.line, &d.raw, &d.salt))
+            .collect();
+        assert_ne!(ids[0], other[0]);
     }
 
     #[test]
