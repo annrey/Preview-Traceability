@@ -417,6 +417,9 @@ fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
     }
     match s[j + 1..].chars().next() {
         None => QuoteRole::Closer,
+        // A credential's opener at the last quote can only be the
+        // value's start — whatever follows it stays hidden.
+        Some(_) if preceded_by_cred_sep => QuoteRole::Pair(s.len()),
         Some(c) if c.is_whitespace() => QuoteRole::Closer,
         // Mid-sentence punctuation at the very end is prose too, but
         // only at a boundary — `,leak` may still be secret.
@@ -498,11 +501,14 @@ fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
                 // secret, like a lone double-quote, so it hides to the
                 // end rather than let a later quote end redaction.
                 let contraction = b == b'\''
-                    && j > 0
-                    && bytes[j - 1].is_ascii_alphanumeric()
-                    && bytes
-                        .get(j + 1)
-                        .is_some_and(|&n| n.is_ascii_alphanumeric());
+                    && s[..j]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphabetic())
+                    && s[j + 1..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphabetic());
                 j = match pair_end(s, j) {
                     Some(end) => end,
                     None if contraction => j + 1,
@@ -1890,12 +1896,20 @@ mod tests {
             redact("token=\"x=it's fine\" more"),
             "token=\"[redacted]\" more"
         );
+        // … an accented contraction is prose too.
+        assert_eq!(
+            redact("token=\"x=l'été\" more"),
+            "token=\"[redacted]\" more"
+        );
         // … but an unmatched single quote opening an inner credential
         // is no contraction — the whole rest stays hidden.
         assert_eq!(
             redact("token=\"x password='it\" more"),
             "token=\"[redacted]"
         );
+        // A credential opener at the last quote keeps the rest hidden
+        // even after whitespace — ` s3cret` was the password.
+        assert_eq!(redact("token=\"x password=\" s3cret"), "token=\"[redacted]");
         // A credential opener followed by punctuated prose still
         // hides — `, x "leak"` is secret, not clause prose.
         assert_eq!(
