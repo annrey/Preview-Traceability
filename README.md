@@ -49,7 +49,7 @@ Open the address printed in the terminal. The Rust server listens on loopback an
 - [Non-invasive mapping plan](docs/mapping-contract.md)
 - [Agent integration proposal](docs/agent-integration.md)
 
-The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs persist across revisions; edge endpoints must exist within the same snapshot. The server validates structure, not the truth of the evidence. Live agent ingestion is not implemented.
+The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs persist across revisions; snapshot and node IDs must be nonblank and at most 128 Unicode characters, and edge endpoints must exist within the same snapshot. Optional node `description` and `content` fields must be strings or null. The server validates structure, not the truth of the evidence. Live agent ingestion is not implemented.
 
 ## Sample bundles
 
@@ -119,7 +119,7 @@ flowchart LR
 
 ```sh
 npm --prefix web test   # 34 frontend tests
-cargo test --locked     # 12 Rust tests
+cargo test --locked     # 13 Rust tests
 ```
 
 `web/test/*.test.mjs` covers assembly legality and read-only imports, canvas tool intents and link direction, capture/hotspot validation, finding export fields, graph traversal and the neighborhood slice, the impact and index API contracts, and 3D scene layout (Z-plane order, dense packing, multi-edge lanes, self-loop routing). The Rust suite covers bundle validation and the index/impact paths.

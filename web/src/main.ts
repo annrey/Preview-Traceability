@@ -12,7 +12,7 @@ type BundleVersion = Version & { capture?: unknown };
 type Bundle = { schemaVersion: number; versions: BundleVersion[] };
 type InspectorTab = 'overview' | 'links' | 'finding';
 
-const esc = (s = '') => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+const esc = (s: unknown = '') => (typeof s === 'string' ? s : '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 let bundle: Bundle;
 let version: BundleVersion;
@@ -583,7 +583,7 @@ function renderDetail() {
   const evidencePath = trace(version.edges, node.id, 'evidence', evidenceSelection);
   const logicPath = trace(version.edges, node.id, 'logic');
   const records = evidenceSelection ? [node] : version.nodes.filter(n => n.id !== node.id && isRecord(n) && evidencePath.has(n.id));
-  const hasContent = (n: Node) => n.status !== 'missing' && !!n.content?.trim();
+  const hasContent = (n: Node) => n.status !== 'missing' && typeof n.content === 'string' && !!n.content.trim();
   const missing = node.status === 'missing' || records.length === 0 || !records.some(hasContent) || records.some(n => n.status === 'missing' || (n.kind === 'evidence' && !hasContent(n)));
   const links = version.nodes.filter(n => n.id !== node.id && evidencePath.has(n.id) && (evidenceSelection ? !isRecord(n) : n.kind === 'decision'));
   const contextPath = evidenceSelection ? trace(version.edges, node.id, 'evidence') : new Set<string>();

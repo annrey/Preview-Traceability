@@ -12,6 +12,8 @@ The app requests `/api/bundle`. Vite dev and preview serve the bundled synthetic
 
 Schema v1: `versions: [{id,label,nodes:[{id,label,kind,description?,status?,source?,content?}],edges:[{from,to,type}]}]`. Node kinds: target, component, decision, service, data, evidence, session, agent, and action. `supportedBy` / `derivedFrom` point toward provenance; `affects` is evidence → target and is normalized for tracing. Stable target IDs persist between snapshots. Evidence selection reverses graph traversal to show affected targets.
 
+Snapshot and node IDs must be nonblank and at most 128 Unicode characters, matching finding anchors. Optional `description` and `content` fields must be strings or null; the Rust server rejects other types before serving a bundle.
+
 HTML and Mermaid nodes use stable `data-node` identifiers. All graph nodes are also keyboard-accessible buttons. Mermaid and Three.js load dynamically from local build chunks, never a CDN. If either renderer fails, selection and evidence remain usable. A WebGL-less environment displays a clear fallback. The 3D view is the same graph arranged in three role layers, not a spatial reconstruction of source data.
 
 ## Classified graph views

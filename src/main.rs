@@ -142,6 +142,10 @@ struct Node {
         skip_serializing_if = "Option::is_none"
     )]
     status: Option<Option<NodeStatus>>,
+    #[serde(default, rename = "description", skip_serializing)]
+    _description: Option<String>,
+    #[serde(default, rename = "content", skip_serializing)]
+    _content: Option<String>,
     #[serde(default, skip_serializing)]
     source: Option<Value>,
 }
@@ -243,6 +247,9 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
         if version.id.trim().is_empty() || version.label.trim().is_empty() {
             return Err("version id and label must be nonempty".into());
         }
+        if version.id.chars().count() > 128 {
+            return Err("version id must be at most 128 characters".into());
+        }
         if !version_ids.insert(version.id.as_str()) {
             return Err(format!("duplicate version id: {}", version.id));
         }
@@ -251,6 +258,12 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
             if node.id.trim().is_empty() || node.label.trim().is_empty() {
                 return Err(format!(
                     "version {} has a blank node id or label",
+                    version.id
+                ));
+            }
+            if node.id.chars().count() > 128 {
+                return Err(format!(
+                    "version {} node id must be at most 128 characters",
                     version.id
                 ));
             }
@@ -551,6 +564,31 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::{inspect, review, validate, ReviewError};
+
+    #[test]
+    fn validates_display_text_and_finding_anchor_ids() {
+        let mut bundle = serde_json::json!({
+            "schemaVersion": 1,
+            "versions": [{"id": "v", "label": "Version", "nodes": [
+                {"id": "n", "label": "Node", "kind": "evidence", "description": "Text", "content": null}
+            ], "edges": []}]
+        });
+        let valid =
+            |value: &serde_json::Value| validate(&serde_json::to_vec(value).unwrap()).is_ok();
+        assert!(valid(&bundle));
+        for field in ["description", "content"] {
+            let mut bad = bundle.clone();
+            bad["versions"][0]["nodes"][0][field] = serde_json::json!(42);
+            assert!(!valid(&bad), "{field}");
+        }
+        for path in ["/versions/0/id", "/versions/0/nodes/0/id"] {
+            *bundle.pointer_mut(path).unwrap() = "界".repeat(128).into();
+            assert!(valid(&bundle), "128-character {path}");
+            *bundle.pointer_mut(path).unwrap() = "界".repeat(129).into();
+            assert!(!valid(&bundle), "129-character {path}");
+            *bundle.pointer_mut(path).unwrap() = "id".into();
+        }
+    }
 
     #[test]
     fn review_includes_only_a_valid_context_label_and_keeps_original_object_label() {
