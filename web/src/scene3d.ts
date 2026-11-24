@@ -208,7 +208,6 @@ export function mountScene3D(
   type NodeVisual = {
     mesh: THREE.Mesh;
     faceMat: THREE.MeshBasicMaterial;
-    backMat: THREE.MeshBasicMaterial;
     sideMat: THREE.MeshBasicMaterial;
     frameMat: THREE.LineBasicMaterial;
     baseZ: number;
@@ -301,8 +300,8 @@ export function mountScene3D(
     const pos = new THREE.Vector3();
 
     if (preset === 'top') {
-      // Overhead plan view showing Z-axis depth separation between Surface, Logic, and Evidence
-      pos.set(center.x, center.y + dist * 1.14, center.z + dist * 0.2);
+      // Overhead plan view angled slightly forward so card faces and Z-depth planes remain legible
+      pos.set(center.x, center.y + dist * 1.08, center.z + dist * 0.44);
     } else if (preset === 'focus' && currentSelected && nodePositions.has(currentSelected)) {
       const nodePos = nodePositions.get(currentSelected)!;
       target.copy(nodePos);
@@ -372,7 +371,6 @@ export function mountScene3D(
       const isEmphasized = !activeId || isSelected || isHovered || isAdjacent;
 
       visual.faceMat.opacity = isSelected || isHovered ? 1 : isAdjacent ? 0.94 : !activeId ? 0.95 : 0.3;
-      visual.backMat.opacity = visual.faceMat.opacity * 0.92;
       visual.sideMat.opacity = visual.faceMat.opacity;
       visual.frameMat.opacity = isSelected ? 1 : isHovered ? 0.92 : isAdjacent ? 0.65 : !activeId ? 0.45 : 0.16;
 
@@ -457,24 +455,19 @@ export function mountScene3D(
         transparent: true,
         opacity: 1,
       });
-      const backMat = new THREE.MeshBasicMaterial({
-        color: isSelected ? '#132234' : '#0c1420',
-        transparent: true,
-        opacity: 0.92,
-      });
       const sideMat = new THREE.MeshBasicMaterial({
         color: accent,
         transparent: true,
         opacity: 0.55,
       });
 
-      // BoxGeometry material order: +X, -X, +Y, -Y, +Z (front), -Z (back)
-      const materials = [sideMat, sideMat, sideMat, sideMat, faceMat, backMat];
+      // BoxGeometry material order: +X, -X, +Y, -Y, +Z (front), -Z (back — BoxGeometry orients UVs upright)
+      const materials = [sideMat, sideMat, sideMat, sideMat, faceMat, faceMat];
       const mesh = new THREE.Mesh(cardGeo, materials);
       mesh.position.copy(pos);
       mesh.userData.id = node.id;
 
-      // Crisp hairline focus frame mounted directly to the card
+      // Crisp hairline focus frame mounted on both front and back faces
       const frame = createPlaneBorder(
         CARD_SIZE.width + 0.08,
         CARD_SIZE.height + 0.08,
@@ -484,13 +477,16 @@ export function mountScene3D(
       frame.position.z = CARD_SIZE.thickness / 2 + 0.008;
       mesh.add(frame);
 
-      resources.push(tex, faceMat, backMat, sideMat, frame.geometry, frame.material as THREE.Material);
+      const backFrame = new THREE.LineLoop(frame.geometry, frame.material);
+      backFrame.position.z = -(CARD_SIZE.thickness / 2 + 0.008);
+      mesh.add(backFrame);
+
+      resources.push(tex, faceMat, sideMat, frame.geometry, frame.material as THREE.Material);
       graphGroup.add(mesh);
       pickables.push(mesh);
       nodeVisuals.set(node.id, {
         mesh,
         faceMat,
-        backMat,
         sideMat,
         frameMat: frame.material as THREE.LineBasicMaterial,
         baseZ: pos.z,
