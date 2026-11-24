@@ -247,7 +247,12 @@ struct Node {
     source: Option<Value>,
     /// Controlled adapter/agent key-value channel (namespaced keys,
     /// bounded values). Never echoed into review output.
-    #[serde(default, rename = "pluginData", skip_serializing)]
+    #[serde(
+        default,
+        rename = "pluginData",
+        deserialize_with = "object_option",
+        skip_serializing
+    )]
     plugin_data: Option<BTreeMap<String, String>>,
     /// Structured code anchors: a component/service's link to its
     /// implementation, one entry per location/language. Never echoed
@@ -1222,6 +1227,22 @@ mod tests {
             ]
         }]}"#;
         assert!(validate(duplicate.as_bytes()).is_err());
+        let duplicate_link = r#"{"schemaVersion":1,"versions":[{
+            "id":"v1","label":"Review","nodes":[
+                {"id":"c","label":"Component","kind":"component",
+                 "codeLinks":[{"path":"src/a.ts","path":"src/b.ts","symbol":"render"}]},
+                {"id":"e","label":"Evidence","kind":"evidence"}
+            ],"edges":[]}
+        ]}"#;
+        assert!(validate(duplicate_link.as_bytes()).is_err());
+        let duplicate_data = r#"{"schemaVersion":1,"versions":[{
+            "id":"v1","label":"Review","nodes":[
+                {"id":"c","label":"Component","kind":"component",
+                 "pluginData":{"adapter.id":"one","adapter.id":"two"}},
+                {"id":"e","label":"Evidence","kind":"evidence"}
+            ],"edges":[]}
+        ]}"#;
+        assert!(validate(duplicate_data.as_bytes()).is_err());
     }
 
     #[test]
