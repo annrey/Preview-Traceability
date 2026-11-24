@@ -269,13 +269,35 @@ fn find_ascii_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
     })
 }
 
+const CREDENTIAL_KEYS: [&str; 10] = [
+    "token", "api_key", "apikey", "password", "passwd", "secret", "access_key",
+    "private_key", "client_secret", "authorization",
+];
+
+/// Whether `pos` starts another `key=`/`key:` assignment — a sign the
+/// quoted value being scanned was never closed.
+fn assignment_at(s: &str, pos: usize) -> bool {
+    let bytes = s.as_bytes();
+    CREDENTIAL_KEYS.iter().any(|key| {
+        bytes
+            .get(pos..pos + key.len())
+            .is_some_and(|window| window.eq_ignore_ascii_case(key.as_bytes()))
+            && {
+                let mut m = pos + key.len();
+                if m < bytes.len() && matches!(bytes[m], b'"' | b'\'') {
+                    m += 1;
+                }
+                while m < bytes.len() && matches!(bytes[m], b' ' | b'\t') {
+                    m += 1;
+                }
+                m < bytes.len() && matches!(bytes[m], b'=' | b':')
+            }
+    })
+}
+
 fn redact_kv(input: &str) -> String {
-    const KEYS: [&str; 10] = [
-        "token", "api_key", "apikey", "password", "passwd", "secret", "access_key",
-        "private_key", "client_secret", "authorization",
-    ];
     let mut out = input.to_string();
-    for key in KEYS {
+    for key in CREDENTIAL_KEYS {
         let mut from = 0usize;
         loop {
             let Some(pos) = find_ascii_ci(&out, key, from) else { break };
@@ -311,8 +333,10 @@ fn redact_kv(input: &str) -> String {
             // inside the quotes is part of the secret, not a boundary.
             while j < out.len() {
                 let c = out[j..].chars().next().unwrap();
+                // An unterminated quote must not swallow the next
+                // credential's key: stop before a new assignment too.
                 let end = if let Some(q) = quote {
-                    c == q as char
+                    c == q as char || assignment_at(&out, j)
                 } else {
                     matches!(c, '"' | '\'' | ',' | ';' | ')' | '}') || c.is_whitespace()
                 };
@@ -1092,6 +1116,11 @@ mod tests {
         );
         // Whitespace inside a quoted value is part of the secret.
         assert_eq!(redact("token=\"ab\u{a0}cd\""), "token=\"[redacted]\"");
+        // An unterminated quote cannot swallow the next credential's key.
+        assert_eq!(
+            redact("token=\"open password=\"leak\""),
+            "token=\"[redacted]password=\"[redacted]\""
+        );
     }
 
     #[test]
