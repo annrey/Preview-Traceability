@@ -799,6 +799,7 @@ export function mountScene3D(
       grid.geometry.dispose();
       gridMats.forEach(m => m.dispose());
       renderer.dispose();
+      renderer.forceContextLoss();
     },
   };
 }

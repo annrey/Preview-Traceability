@@ -163,7 +163,7 @@ export function computeSceneLayout(nodes: Node[], edges: Edge[]): SceneLayout {
     if (selfLoop) {
       const hw = CARD_SIZE.width / 2;
       const hh = CARD_SIZE.height / 2;
-      const zOut = fromLayout.planeIndex === 0 ? 0.42 : -0.42;
+      const zOut = 0.42;
       const spread = 0.25 * centeredSlot;
       const start: Vec3 = { x: a.x + hw * 0.48, y: a.y + hh, z: a.z };
       const end: Vec3 = { x: a.x + hw, y: a.y + 0.04, z: a.z };
