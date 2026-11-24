@@ -371,6 +371,7 @@ function activateCanvas(id?: string, action?: () => void) {
 
 function renderBottomDock() {
   if (mode === 'html') {
+    setRuntimePopoverOpen(false);
     const runnable = canRunAssembly();
     if (!runnable && canvasTool === 'use') canvasTool = 'select';
     const count = canvasPins.get(version.id)?.size ?? 0;
