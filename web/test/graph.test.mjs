@@ -129,6 +129,23 @@ test('edge identity is structured: ids containing the separator do not collide',
   assert.equal(diff.stateChangedEdges.length,0);
 });
 
+test('parallel links at one identity report adds and removes without a phantom state change',()=>{
+  const nodes=['a','b'].map(id=>({id,label:id,kind:'target'}));
+  const edge=(extra={})=>({from:'a',to:'b',type:'calls',...extra});
+  const two=diffVersions(
+    {id:'v1',label:'One',nodes,edges:[edge(),edge({inferred:true})]},
+    {id:'v2',label:'Two',nodes,edges:[edge()]});
+  assert.equal(two.addedEdges.length,0);
+  assert.equal(two.stateChangedEdges.length,0);
+  assert.deepEqual(two.removedEdges,[edge({inferred:true})]);
+  const grown=diffVersions(
+    {id:'v1',label:'One',nodes,edges:[edge()]},
+    {id:'v2',label:'Two',nodes,edges:[edge(),edge({inferred:true})]});
+  assert.equal(grown.removedEdges.length,0);
+  assert.equal(grown.stateChangedEdges.length,0);
+  assert.deepEqual(grown.addedEdges,[edge({inferred:true})]);
+});
+
 test('confirmation changes report as stateChangedEdges, not added+removed',()=>{
   const nodes=['a','b'].map(id=>({id,label:id,kind:'target'}));
   const edge=(extra={})=>({from:'a',to:'b',type:'calls',...extra});

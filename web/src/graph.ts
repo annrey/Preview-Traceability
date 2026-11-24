@@ -76,19 +76,28 @@ export function diffVersions(from:Version,to:Version):VersionDiff{
     return m;
   };
   const beforeEdges=groupBy(from.edges),afterEdges=groupBy(to.edges);
-  const addedEdges=[...afterEdges.entries()].flatMap(([key,group])=>beforeEdges.has(key)||!group[0]?[]:(after.has(group[0].from)&&after.has(group[0].to)?[group[0]]:[]));
-  const removedEdges=[...beforeEdges.entries()].flatMap(([key,group])=>afterEdges.has(key)||!group[0]?[]:(before.has(group[0].from)&&before.has(group[0].to)?[group[0]]:[]));
-  const stateChangedEdges=[...afterEdges.entries()].flatMap(([key,group])=>{
-    const before=beforeEdges.get(key);
-    if(!before)return[];
-    const beforeStates=new Set(before.map(edgeState));
-    const after=group.find(e=>!beforeStates.has(edgeState(e)));
-    if(!after)return[];
-    const afterStates=new Set(group.map(edgeState));
-    const b=before.find(e=>!afterStates.has(edgeState(e)))??before[0]!;
-    return[{before:b,after}];
-  });
-  return {added,removed,changed,addedEdges,removedEdges,stateChangedEdges};
+  const linksAdded:Edge[]=[],linksRemoved:Edge[]=[],stateChangedEdges:{before:Edge;after:Edge}[]=[];
+  // Within one identity, pair same-state links first; the leftovers pair
+  // up as state changes, and any remainder is a genuine add or remove.
+  for(const [key,group] of afterEdges){
+    const pending=[...(beforeEdges.get(key)??[])];
+    const unmatched:Edge[]=[];
+    for(const edge of group){
+      const i=pending.findIndex(b=>edgeState(b)===edgeState(edge));
+      if(i>=0)pending.splice(i,1);else unmatched.push(edge);
+    }
+    const pairs=Math.min(unmatched.length,pending.length);
+    for(let i=0;i<pairs;i++)stateChangedEdges.push({before:pending[i]!,after:unmatched[i]!});
+    linksAdded.push(...unmatched.slice(pairs));
+    linksRemoved.push(...pending.slice(pairs));
+  }
+  for(const [key,group] of beforeEdges){
+    if(!afterEdges.has(key))linksRemoved.push(...group);
+  }
+  const addedEdges=linksAdded.filter(e=>after.has(e.from)&&after.has(e.to));
+  const removedEdges=linksRemoved.filter(e=>before.has(e.from)&&before.has(e.to));
+  const stateChanged=stateChangedEdges.filter(p=>after.has(p.after.from)&&after.has(p.after.to));
+  return {added,removed,changed,addedEdges,removedEdges,stateChangedEdges:stateChanged};
 }
 
 export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', reverse=false, maxDepth=3) {
