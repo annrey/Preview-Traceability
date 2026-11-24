@@ -159,14 +159,31 @@
           "kind": "component",
           "label": "Assembly Panel",
           "description": "Owns the screen state and sends the placement request.",
-          "source": "web/src/main.ts :: renderAssembly"
+          "source": "web/src/main.ts :: renderAssembly",
+          "pluginData": {
+            "adapter.id": "figma:frame-42",
+            "locator.region": "panel-actions"
+          }
         },
         {
           "id": "service:placement",
           "kind": "service",
           "label": "Placement Service",
           "description": "Runs the join check and confirms the placement according to this snapshot.",
-          "source": "web/src/assembly.ts :: assemble"
+          "source": "web/src/assembly.ts :: assemble",
+          "codeLinks": [
+            {
+              "path": "web/src/assembly.ts",
+              "symbol": "assemble",
+              "language": "typescript"
+            },
+            {
+              "path": "web/src/assembly.ts",
+              "symbol": "fixtureCore",
+              "language": "typescript",
+              "revision": "v2"
+            }
+          ]
         },
         {
           "id": "data:assembly-layout",
@@ -213,7 +230,12 @@
           "from": "target:flow-review",
           "to": "decision:placement",
           "type": "derivedFrom",
-          "inferred": true
+          "inferred": true,
+          "confirmation": {
+            "state": "unresolved",
+            "note": "Importer-derived link; the placement decision has not been reviewed yet.",
+            "sinceVersion": "v2"
+          }
         },
         {
           "from": "target:flow-review",
@@ -238,7 +260,11 @@
         {
           "from": "component:assembly-panel",
           "to": "service:placement",
-          "type": "calls"
+          "type": "calls",
+          "confirmation": {
+            "state": "confirmed",
+            "sinceVersion": "v2"
+          }
         },
         {
           "from": "service:placement",

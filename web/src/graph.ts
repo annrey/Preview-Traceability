@@ -1,5 +1,7 @@
-export type Node = {id:string;label:string;kind:string;contextLabel?:string;description?:string;status?:string;content?:string;source?:string};
-export type Edge = {from:string;to:string;type:string;inferred?:boolean};
+export type CodeLink = {path:string;symbol:string;language?:string;revision?:string};
+export type Confirmation = {state:'confirmed'|'unresolved'|'stale';note?:string;sinceVersion?:string};
+export type Node = {id:string;label:string;kind:string;contextLabel?:string;description?:string;status?:string;content?:string;source?:string;pluginData?:Record<string,string>;codeLinks?:CodeLink[]};
+export type Edge = {from:string;to:string;type:string;inferred?:boolean;confirmation?:Confirmation};
 export type Version = {id:string;label:string;nodes:Node[];edges:Edge[]};
 export type GraphFilter = 'all'|'logic'|'evidence';
 
@@ -24,6 +26,20 @@ export const nodeColor = (node:Node) => node.status === 'missing' ? '#ea786f' : 
 } as Record<string,string>)[node.kind] ?? '#9cafbf';
 export const edgeColor = (edge:Edge) => edgeGroup(edge) === 'logic' ? '#76c7ee' : edgeGroup(edge) === 'evidence' ? '#eed093' : '#9cafbf';
 export const isInferredEdge = (edge:Edge) => edge.inferred === true;
+// Lifecycle of a link. `inferred` marks the link's origin (importer-asserted);
+// `confirmation` is the review state set later and overrides it.
+export const edgeState = (edge:Edge):'confirmed'|'unresolved'|'stale'|'inferred'|'declared' =>
+  edge.confirmation ? edge.confirmation.state : isInferredEdge(edge) ? 'inferred' : 'declared';
+export const isUnconfirmedEdge = (edge:Edge) => edgeState(edge) !== 'confirmed' && edgeState(edge) !== 'declared';
+export const edgeStateLabel = (edge:Edge) => { const state = edgeState(edge); return state === 'declared' ? '' : ` · ${state}`; };
+
+// Key order in an adapter's pluginData/codeLinks is not meaningful — compare
+// canonically so a reorder alone is not a change.
+const stableJson=(v:unknown):string=>{
+  if(Array.isArray(v))return `[${[...new Set(v.map(stableJson))].sort().join(',')}]`;
+  if(v&&typeof v==='object')return `{${Object.entries(v as Record<string,unknown>).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>JSON.stringify(k)+':'+stableJson(x)).join(',')}}`;
+  return JSON.stringify(v);
+};
 
 export type VersionDiff = {added:string[];removed:string[];changed:string[];addedEdges:Edge[];removedEdges:Edge[]};
 export function diffVersions(from:Version,to:Version):VersionDiff{
@@ -35,9 +51,11 @@ export function diffVersions(from:Version,to:Version):VersionDiff{
     return a.label!==b.label||a.kind!==b.kind||a.status!==b.status
       ||(a.description??'')!==(b.description??'')
       ||(a.content??'')!==(b.content??'')||(a.source??'')!==(b.source??'')
+      ||stableJson(a.pluginData??null)!==stableJson(b.pluginData??null)
+      ||stableJson(a.codeLinks??null)!==stableJson(b.codeLinks??null)
       ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
   });
-  const edgeKey=(e:Edge)=>`${e.from}→${e.to}→${e.type}→${e.inferred?1:0}`;
+  const edgeKey=(e:Edge)=>`${e.from}→${e.to}→${e.type}→${edgeState(e)}`;
   const beforeEdges=new Map(from.edges.map(e=>[edgeKey(e),e])),afterEdges=new Map(to.edges.map(e=>[edgeKey(e),e]));
   const addedEdges=[...afterEdges.values()].filter(e=>!beforeEdges.has(edgeKey(e))&&after.has(e.from)&&after.has(e.to));
   const removedEdges=[...beforeEdges.values()].filter(e=>!afterEdges.has(edgeKey(e))&&before.has(e.from)&&before.has(e.to));
@@ -51,7 +69,7 @@ export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', revers
     const next:string[] = [];
     const layer=new Set(frontier);
     for(const e of edges){
-      if(edgeGroup(e)!==filter || (filter==='evidence' && isInferredEdge(e)))continue;
+      if(edgeGroup(e)!==filter || (filter==='evidence' && isUnconfirmedEdge(e)))continue;
       // The affects relation is stored evidence → target, unlike the other provenance relations.
       const invert=reverse !== (e.type==='affects');
       const [from,to]=invert?[e.to,e.from]:[e.from,e.to];

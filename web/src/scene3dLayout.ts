@@ -1,4 +1,4 @@
-import { edgeColor, edgeGroup, group, type Edge, type Node } from './graph.ts';
+import { edgeColor, edgeGroup, group, isUnconfirmedEdge, type Edge, type Node } from './graph.ts';
 
 export type Vec3 = { x: number; y: number; z: number };
 
@@ -25,6 +25,7 @@ export const CARD_SIZE = {
 export type EdgeLineStyle = 'solid' | 'dashed' | 'dotted';
 
 export function edgeLineStyle(edge: Edge): EdgeLineStyle {
+  if (isUnconfirmedEdge(edge)) return 'dashed';
   const grp = edgeGroup(edge);
   if (grp === 'logic') return 'solid';
   if (grp === 'evidence') return 'dashed';

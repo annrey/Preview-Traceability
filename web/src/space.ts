@@ -1,4 +1,4 @@
-import { edgeColor, group, isInferredEdge, nodeCaption, nodeColor, type Edge, type Node } from './graph';
+import { edgeColor, group, isUnconfirmedEdge, nodeCaption, nodeColor, type Edge, type Node } from './graph';
 import { sameEdge } from './path-query';
 
 export type SpaceDiff = {
@@ -218,14 +218,14 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       visuals.set(sn.id, { mesh, ring, label });
     }
     for (const link of state.edges) {
-      const inferred = isInferredEdge(link.e);
+      const unconfirmed = isUnconfirmedEdge(link.e);
       const curve = edgeCurve(link);
       const onPath = !link.removed && opts.pathEdges.some(edge => sameEdge(edge, link.e));
       const color = onPath ? '#ff5900' : link.added ? '#4cc58a' : edgeColor(link.e);
       const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh>; radius?: number } = { radius: onPath ? 0.12 : 0.05 };
-      if (link.removed || inferred) {
-        // Dashed cue: removed links and importer-asserted (inferred) links are
-        // not solid conduits — they stay thin dashes.
+      if (link.removed || unconfirmed) {
+        // Dashed cue: removed links and unconfirmed links (importer-asserted,
+        // unresolved or stale) are not solid conduits — they stay thin dashes.
         const geo = new THREE.BufferGeometry().setFromPoints([curve.getPointAt(0), curve.getPointAt(1)]);
         const mat = new THREE.LineDashedMaterial({ color: link.removed ? '#93a4b0' : color, dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: link.removed ? 0.5 : link.added ? 0.7 : 0.45 });
         const line = new THREE.Line(geo, mat);

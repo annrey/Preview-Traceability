@@ -5,7 +5,7 @@ import { explicitNodeLinks, resolveCanvasIntent, type CanvasTool } from './canva
 import { hotspotPercent, readCapture } from './capture';
 import { bundleSha256Hex, createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
-import { displayContextLabel, diffVersions, edgeColor, edgeGroup, group, isInferredEdge, isRecord, neighborhood, nodeCaption, nodeColor, trace, type Edge, type GraphFilter, type Node, type Version } from './graph';
+import { displayContextLabel, diffVersions, edgeColor, edgeGroup, edgeState, edgeStateLabel, group, isUnconfirmedEdge, isRecord, neighborhood, nodeCaption, nodeColor, trace, type Edge, type GraphFilter, type Node, type Version } from './graph';
 import type { CameraPreset, Scene3DController } from './scene3d';
 import { createSpace, type SpaceDiff, type SpaceHandle, type SpaceOptions } from './space';
 import { loadPath, pathGraph, sameEdge, type PathResult } from './path-query';
@@ -618,6 +618,8 @@ function renderDetail() {
   detail.innerHTML = `
     <p class="description">${esc(node.description || 'No description provided for this node.')}</p>
     ${!evidenceSelection && sourceHint ? `<p class="source">Source: ${esc(sourceHint)}</p>` : ''}
+    ${node.codeLinks?.length ? `<div class="channel-block"><h3>Code links</h3>${node.codeLinks.map(l => `<div class="channel-row"><code>${esc(l.path)} :: ${esc(l.symbol)}</code>${l.language || l.revision ? ` <small>${esc([l.language, l.revision ? `rev ${l.revision}` : ''].filter(Boolean).join(' · '))}</small>` : ''}</div>`).join('')}</div>` : ''}
+    ${node.pluginData && Object.keys(node.pluginData).length ? `<div class="channel-block"><h3>Adapter data</h3>${Object.entries(node.pluginData).map(([key, value]) => `<div class="channel-row"><code>${esc(key)}=${esc(value)}</code></div>`).join('')}</div>` : ''}
     <div class="status ${missing ? 'warning' : ''}">${missing ? '◌ Evidence gap detected' : '✓ Supporting records available'}<small>${missing ? 'Missing records are not inferred or fabricated.' : 'Linked records are not independently verified.'}</small></div>
     <h3>${evidenceSelection ? 'Selected development record' : 'Supporting evidence'}</h3>
     ${records.map(n => `<article class="record ${n.status === 'missing' ? 'missing' : ''}"><button type="button" class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(typeof n.source === 'string' && n.source ? n.source : 'SOURCE NOT PROVIDED')}</div><p>${esc(n.content || n.description || 'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('') || '<div class="empty-inline">No development records reachable from this node.</div>'}
@@ -630,9 +632,9 @@ function renderDetail() {
 
   directLinksMount.innerHTML = `
     <h3>Incoming links (${incoming.length})</h3>
-    <div class="path">${incoming.map(edge => linkButton(edge.from, `${edge.type}${isInferredEdge(edge) ? ' · inferred' : ''}`)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
+    <div class="path">${incoming.map(edge => linkButton(edge.from, `${edge.type}${edgeStateLabel(edge)}`)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
     <h3>Outgoing links (${outgoing.length})</h3>
-    <div class="path">${outgoing.map(edge => linkButton(edge.to, `${edge.type}${isInferredEdge(edge) ? ' · inferred' : ''}`)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
+    <div class="path">${outgoing.map(edge => linkButton(edge.to, `${edge.type}${edgeStateLabel(edge)}`)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
   `;
   wire();
 }
@@ -767,7 +769,7 @@ function renderRelationships() {
   if (scope) scope.textContent = `${nodes.length} nodes · ${edges.length} edges${limited ? ' · partial' : ''}`;
   const relMount = document.querySelector('#graph-relationships');
   if (relMount) {
-    relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${isInferredEdge(e) ? ' · inferred' : ''} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
+    relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${edgeStateLabel(e)} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
   }
   wire();
 }
@@ -818,7 +820,7 @@ function renderLogicMap() {
       }
     }
   }
-  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#ff5900' : s.color}" stroke-opacity="${s.active ? '0.92' : isInferredEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isInferredEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${isInferredEdge(s.e) ? ' · inferred' : ''}</text></g>`).join('');
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#ff5900' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}</text></g>`).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
   const cards = nodes.map(n => {
@@ -1019,7 +1021,7 @@ function renderPathPanel() {
   const panel=viewer.querySelector<HTMLElement>('#path-panel');
   if(!panel)return;
   const result=pathResult;
-  panel.innerHTML=`<form id="path-form"><label>One-hop calls from <code>${esc(selected)}</code> to <select id="path-to" aria-label="Path destination">${version.nodes.filter(n=>n.id!==selected).map(n=>`<option value="${esc(n.id)}" ${n.id===result?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${result ? result.status==='found' ? `<strong>Declared calls path</strong><p><code>${esc(result.fromId)}</code> → calls → <code>${esc(result.toId)}</code></p>${result.nodes.filter(n=>n.source!=null).map(n=>`<p>${esc(n.id)} source: ${esc(typeof n.source==='string'?n.source:JSON.stringify(n.source))}</p>`).join('')}<p>${result.gaps.map(g=>esc((g.nodeId ? g.nodeId+': ' : '')+g.kind)).join(' · ')}</p><p>Declared links do not verify source authenticity or causality.</p>` : result.status==='inferred_only' ? 'Only an inferred calls edge exists; it is not confirmed.' : 'No declared one-hop calls path.' : 'Select a destination to query the local bundle.'}</div>`;
+  panel.innerHTML=`<form id="path-form"><label>One-hop calls from <code>${esc(selected)}</code> to <select id="path-to" aria-label="Path destination">${version.nodes.filter(n=>n.id!==selected).map(n=>`<option value="${esc(n.id)}" ${n.id===result?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${result ? result.status==='found' ? `<strong>Declared calls path</strong><p><code>${esc(result.fromId)}</code> → calls → <code>${esc(result.toId)}</code></p>${result.nodes.map(n=>(n.source!=null?`<p>${esc(n.id)} source: ${esc(typeof n.source==='string'?n.source:JSON.stringify(n.source))}</p>`:'')+(n.codeLinks??[]).map(l=>`<p>${esc(n.id)} code link: ${esc(l.path)} :: ${esc(l.symbol)}${l.language||l.revision?` (${esc([l.language,l.revision?`rev ${l.revision}`:''].filter(Boolean).join(', '))})`:''}</p>`).join('')).join('')}<p>${result.gaps.map(g=>esc((g.nodeId ? g.nodeId+': ' : '')+g.kind)).join(' · ')}</p><p>Declared links do not verify source authenticity or causality.</p>` : result.status==='inferred_only' ? 'Only unconfirmed calls edges exist; none is confirmed.' : 'No declared one-hop calls path.' : 'Select a destination to query the local bundle.'}</div>`;
   panel.querySelector<HTMLFormElement>('#path-form')!.onsubmit=event=>{
     event.preventDefault();
     const destination=panel.querySelector<HTMLSelectElement>('#path-to')!.value;
@@ -1076,14 +1078,14 @@ function startTour() {
   if (!s) return;
   const { other, d } = s;
   const cap = (id: string) => nodeCaption(version.nodes.find(n => n.id === id) ?? other.nodes.find(n => n.id === id) ?? { label: id });
-  const link = (e: Edge) => `${cap(e.from)} → ${cap(e.to)} · ${e.type}${isInferredEdge(e) ? ' · inferred' : ''}`;
+  const link = (e: Edge) => `${cap(e.from)} → ${cap(e.to)} · ${e.type}${edgeStateLabel(e)}`;
   tourSteps = [
     ...d.added.map(id => ({ id, title: 'Added', detail: `${cap(id)} is new in ${version.label}.` })),
     ...d.changed.map(id => ({ id, title: 'Changed', detail: `${cap(id)} differs from ${other.label}.` })),
     ...d.removed.map(id => ({ id, title: 'Removed', detail: `${cap(id)} existed in ${other.label} only.` })),
     ...s.addedEdges.filter(e => !s.flippedEdges.includes(e)).map(e => ({ id: e.from, title: 'New link', detail: `${link(e)} is new in ${version.label}.` })),
     ...s.removedEdges.map(e => ({ id: e.from, title: 'Removed link', detail: `${link(e)} existed in ${other.label} only.` })),
-    ...s.flippedEdges.map(e => ({ id: e.from, title: 'Inference changed', detail: `${link(e)} — ${isInferredEdge(e) ? `confirmed in ${other.label}` : `inferred in ${other.label}`}.` })),
+    ...s.flippedEdges.map(e => { const before = s.d.removedEdges.find(r => r.from === e.from && r.to === e.to && r.type === e.type); return { id: e.from, title: 'Link state changed', detail: `${link(e)} — was “${edgeState(before ?? e)}” in ${other.label}.` }; }),
   ];
   tourIndex = -1;
   renderTourStep(1);

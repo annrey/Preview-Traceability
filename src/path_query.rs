@@ -27,14 +27,14 @@ pub(super) fn query(
     let edges = version["edges"].as_array().ok_or("invalid_bundle")?;
     let matching =
         |edge: &&Value| edge["from"] == from && edge["to"] == to && edge["type"] == "calls";
-    let explicit = edges
-        .iter()
-        .filter(matching)
-        .find(|edge| edge["inferred"] != true);
-    let inferred = edges
-        .iter()
-        .filter(matching)
-        .any(|edge| edge["inferred"] == true);
+    // Unconfirmed = importer-asserted (inferred) without an explicit
+    // confirmation, or confirmation.state unresolved/stale.
+    let unconfirmed = |edge: &Value| match edge["confirmation"]["state"].as_str() {
+        Some(state) => state != "confirmed",
+        None => edge["inferred"] == true,
+    };
+    let explicit = edges.iter().filter(matching).find(|edge| !unconfirmed(edge));
+    let inferred = edges.iter().filter(matching).any(unconfirmed);
     let status = if explicit.is_some() {
         "found"
     } else if inferred {
@@ -47,9 +47,20 @@ pub(super) fn query(
     if explicit.is_some() {
         for node in [start, end] {
             let mut projected = json!({"id":node["id"],"label":node["label"],"kind":node["kind"]});
+            let mut has_anchor = false;
             if let Some(source) = node.get("source").filter(|s| !s.is_null()) {
                 projected["source"] = source.clone();
-            } else {
+                has_anchor = true;
+            }
+            if let Some(links) = node
+                .get("codeLinks")
+                .and_then(|links| links.as_array())
+                .filter(|links| !links.is_empty())
+            {
+                projected["codeLinks"] = json!(links);
+                has_anchor = true;
+            }
+            if !has_anchor {
                 gaps.push(json!({"nodeId":node["id"],"kind":"source_not_provided"}));
             }
             nodes.push(projected);

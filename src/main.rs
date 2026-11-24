@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env, fmt, fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -179,6 +179,24 @@ struct Node {
     _content: Option<String>,
     #[serde(default, skip_serializing)]
     source: Option<Value>,
+    /// Controlled adapter/agent key-value channel (namespaced keys,
+    /// bounded values). Never echoed into review output.
+    #[serde(default, rename = "pluginData", skip_serializing)]
+    plugin_data: Option<BTreeMap<String, String>>,
+    /// Structured code anchors: a component/service's link to its
+    /// implementation, one entry per location/language. Never echoed
+    /// into review output (same exposure class as `source`).
+    #[serde(default, rename = "codeLinks", skip_serializing)]
+    code_links: Option<Vec<CodeLink>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CodeLink {
+    path: String,
+    symbol: String,
+    language: Option<String>,
+    revision: Option<String>,
 }
 
 fn single_line_label(value: &Value, max_chars: usize) -> Option<&str> {
@@ -231,6 +249,40 @@ struct Edge {
     /// mapping. Serialized only when set so existing bundles stay unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     inferred: bool,
+    /// Review lifecycle of the link, distinct from `inferred` (which marks
+    /// its origin). Absent means the declared link stands as authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmation: Option<Confirmation>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Confirmation {
+    state: ConfirmationState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since_version: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum ConfirmationState {
+    Confirmed,
+    Unresolved,
+    Stale,
+}
+
+impl Edge {
+    /// A link a receiver must not treat as confirmed: importer-asserted
+    /// with no confirmation, or explicitly unresolved/stale. An explicit
+    /// `confirmed` state overrides the `inferred` origin flag.
+    fn is_unconfirmed(&self) -> bool {
+        match &self.confirmation {
+            Some(c) => c.state != ConfirmationState::Confirmed,
+            None => self.inferred,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -309,6 +361,44 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
                 ));
             }
         }
+        for node in &version.nodes {
+            if let Some(data) = &node.plugin_data {
+                if data.len() > 50 {
+                    return Err(format!("version {} node {} pluginData exceeds 50 entries", version.id, node.id));
+                }
+                for (key, value) in data {
+                    if !valid_plugin_key(key) {
+                        return Err(format!("version {} node {} pluginData key must be namespaced (e.g. adapter.id): {key}", version.id, node.id));
+                    }
+                    if !single_line_text(value, 500) {
+                        return Err(format!("version {} node {} pluginData[{key}] must be 1 to 500 characters on one line", version.id, node.id));
+                    }
+                }
+            }
+            if let Some(links) = &node.code_links {
+                if links.len() > 10 {
+                    return Err(format!("version {} node {} codeLinks exceeds 10 entries", version.id, node.id));
+                }
+                for (index, link) in links.iter().enumerate() {
+                    if !valid_link_path(&link.path) {
+                        return Err(format!("version {} node {} codeLinks[{index}].path must be 1 to 300 characters without quotes or control characters", version.id, node.id));
+                    }
+                    if !valid_symbol(&link.symbol) {
+                        return Err(format!("version {} node {} codeLinks[{index}].symbol must be 1 to 100 characters without whitespace, quotes or control characters", version.id, node.id));
+                    }
+                    for (field, value, max) in [
+                        ("language", link.language.as_deref(), 30),
+                        ("revision", link.revision.as_deref(), 128),
+                    ] {
+                        if let Some(text) = value {
+                            if !single_line_text(text, max) {
+                                return Err(format!("version {} node {} codeLinks[{index}].{field} must be 1 to {max} characters on one line", version.id, node.id));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let Some(capture) = &version.capture {
             capture
                 .validate(&nodes)
@@ -329,9 +419,58 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
                     version.id, edge.relation, edge.from, edge.to
                 ));
             }
+            if let Some(confirmation) = &edge.confirmation {
+                for (field, value, max) in [
+                    ("note", confirmation.note.as_deref(), 500),
+                    ("sinceVersion", confirmation.since_version.as_deref(), 128),
+                ] {
+                    if let Some(text) = value {
+                        if !single_line_text(text, max) {
+                            return Err(format!("version {} edge {index} confirmation.{field} must be 1 to {max} characters on one line", version.id));
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
+}
+
+fn single_line_text(text: &str, max: usize) -> bool {
+    !text.trim().is_empty()
+        && text.chars().take(max + 1).count() <= max
+        && !text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+/// pluginData keys are namespaced: lowercase start, contain a dot with
+/// non-empty segments (e.g. `adapter.id`, `locator.region`), 64 chars max.
+fn valid_plugin_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.chars().count() <= 64
+        && key.split('.').count() >= 2
+        && key.split('.').all(|segment| !segment.is_empty())
+        && key.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn valid_link_path(path: &str) -> bool {
+    !path.trim().is_empty()
+        && path.chars().count() <= 300
+        && !path
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '\''))
+}
+
+fn valid_symbol(symbol: &str) -> bool {
+    !symbol.trim().is_empty()
+        && symbol.chars().count() <= 100
+        && !symbol
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\''))
 }
 
 #[derive(Clone)]
@@ -492,7 +631,7 @@ fn review<'a>(
     let linked_record_ids: BTreeSet<_> = outgoing_edges
         .iter()
         .filter(|edge| {
-            !edge.inferred
+            !edge.is_unconfirmed()
                 && matches!(
                     edge.relation,
                     Relation::DocumentedBy | Relation::SupportedBy
@@ -502,7 +641,7 @@ fn review<'a>(
         .chain(
             incoming_edges
                 .iter()
-                .filter(|edge| !edge.inferred && matches!(edge.relation, Relation::Affects))
+                .filter(|edge| !edge.is_unconfirmed() && matches!(edge.relation, Relation::Affects))
                 .map(|edge| edge.from.as_str()),
         )
         .filter(|id| is_record(id))
@@ -510,7 +649,7 @@ fn review<'a>(
     let unconfirmed_record_ids: BTreeSet<_> = outgoing_edges
         .iter()
         .filter(|edge| {
-            edge.inferred
+            edge.is_unconfirmed()
                 && matches!(
                     edge.relation,
                     Relation::DocumentedBy | Relation::SupportedBy
@@ -520,7 +659,7 @@ fn review<'a>(
         .chain(
             incoming_edges
                 .iter()
-                .filter(|edge| edge.inferred && matches!(edge.relation, Relation::Affects))
+                .filter(|edge| edge.is_unconfirmed() && matches!(edge.relation, Relation::Affects))
                 .map(|edge| edge.from.as_str()),
         )
         .filter(|id| is_record(id) && !linked_record_ids.contains(id))
@@ -829,6 +968,92 @@ mod tests {
                 .unwrap()
                 .to_string()
                 .contains("private-metadata"));
+        }
+    }
+
+    #[test]
+    fn review_treats_confirmation_as_the_lifecycle_of_a_link() {
+        let bundle = serde_json::json!({"schemaVersion":1, "versions":[{
+            "id":"v1","label":"Review","nodes":[
+                {"id":"c","label":"Component","kind":"component",
+                 "pluginData":{"adapter.id":"figma:frame-42"},
+                 "codeLinks":[{"path":"src/c.ts","symbol":"render","language":"typescript"}]},
+                {"id":"e","label":"Confirmed","kind":"evidence"},
+                {"id":"u","label":"Unresolved","kind":"evidence"},
+                {"id":"t","label":"Stale","kind":"evidence"}
+            ],"edges":[
+                {"from":"c","to":"e","type":"supportedBy","inferred":true,
+                 "confirmation":{"state":"confirmed","sinceVersion":"v1"}},
+                {"from":"c","to":"u","type":"supportedBy",
+                 "confirmation":{"state":"unresolved","note":"not reviewed"}},
+                {"from":"c","to":"t","type":"supportedBy",
+                 "confirmation":{"state":"stale"}}
+            ]
+        }]});
+        let bundle_bytes = serde_json::to_vec(&bundle).unwrap();
+        validate(&bundle_bytes).unwrap();
+        let bundle: super::Bundle = serde_json::from_slice(&bundle_bytes).unwrap();
+        let finding = serde_json::json!({
+            "schemaVersion":1,
+            "anchor":{"snapshotId":"v1","objectId":"c","runId":"run:1","candidateId":null},
+            "title":"A finding","reproduction":"Click once","expected":"Accept","actual":"Reject"
+        });
+        let result = serde_json::to_value(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&finding).unwrap()).unwrap(),
+        )
+        .unwrap();
+        // An explicit confirmed state overrides the inferred origin flag.
+        assert_eq!(result["linkedRecordIds"], serde_json::json!(["e"]));
+        assert_eq!(result["unconfirmedRecordIds"], serde_json::json!(["t", "u"]));
+        assert_eq!(result["linkStatus"], "directLinksFound");
+        assert_eq!(result["outgoingEdges"][0]["confirmation"]["state"], "confirmed");
+        // Controlled channels are never echoed into review output.
+        assert!(result["object"].get("pluginData").is_none());
+        assert!(result["object"].get("codeLinks").is_none());
+        let serialized = result.to_string();
+        assert!(!serialized.contains("figma:frame-42"));
+        assert!(!serialized.contains("src/c.ts"));
+    }
+
+    #[test]
+    fn validate_rejects_malformed_channel_fields() {
+        let base = serde_json::json!({"schemaVersion":1, "versions":[{
+            "id":"v1","label":"Review","nodes":[
+                {"id":"c","label":"Component","kind":"component",
+                 "pluginData":{"adapter.id":"ok"},
+                 "codeLinks":[{"path":"src/c.ts","symbol":"render"}]},
+                {"id":"e","label":"Evidence","kind":"evidence"}
+            ],"edges":[
+                {"from":"c","to":"e","type":"supportedBy",
+                 "confirmation":{"state":"confirmed"}}
+            ]
+        }]});
+        validate(&serde_json::to_vec(&base).unwrap()).unwrap();
+
+        let cases: Vec<(&str, serde_json::Value)> = vec![
+            // Keys must be namespaced ("name.subkey") and bounded.
+            ("/versions/0/nodes/0/pluginData", serde_json::json!({"unscoped":"x"})),
+            ("/versions/0/nodes/0/pluginData", serde_json::json!({"adapter.":"x"})),
+            ("/versions/0/nodes/0/pluginData", serde_json::json!({"a..b":"x"})),
+            (
+                "/versions/0/nodes/0/pluginData",
+                serde_json::json!({"a.".repeat(70): "x"}),
+            ),
+            ("/versions/0/nodes/0/pluginData", serde_json::json!({"a.b":"x\ny"})),
+            ("/versions/0/nodes/0/codeLinks", serde_json::json!([{"path":" ","symbol":"s"}])),
+            (
+                "/versions/0/nodes/0/codeLinks",
+                serde_json::json!([{"path":"p","symbol":"white space"}]),
+            ),
+            (
+                "/versions/0/edges/0/confirmation/state",
+                serde_json::json!("bogus"),
+            ),
+        ];
+        for (field, value) in cases {
+            let mut bad = base.clone();
+            *bad.pointer_mut(field).unwrap() = value;
+            assert!(validate(&serde_json::to_vec(&bad).unwrap()).is_err(), "{field}");
         }
     }
 
