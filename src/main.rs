@@ -10,8 +10,44 @@ use axum::{
     body::Bytes, extract::State, http::header::CONTENT_TYPE, response::IntoResponse, routing::get,
     Router,
 };
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::Error as DeError, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+
+// Reject positional JSON arrays for object-typed fields: serde's derive
+// accepts them, but raw-JSON consumers (the path query, the Inspector)
+// read named keys and would disagree with the typed view.
+fn object_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: for<'any> Deserialize<'any>,
+{
+    match Option::<Value>::deserialize(deserializer)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(v @ Value::Object(_)) => {
+            serde_json::from_value(v).map(Some).map_err(DeError::custom)
+        }
+        Some(_) => Err(DeError::custom("value must be a JSON object")),
+    }
+}
+
+fn object_list<'de, D>(deserializer: D) -> Result<Option<Vec<CodeLink>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(values) = Option::<Vec<Value>>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    values
+        .into_iter()
+        .map(|value| match value {
+            obj @ Value::Object(_) => {
+                serde_json::from_value(obj).map_err(DeError::custom)
+            }
+            _ => Err(DeError::custom("each codeLinks entry must be a JSON object")),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
 use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
 
@@ -192,7 +228,12 @@ struct Node {
     /// Structured code anchors: a component/service's link to its
     /// implementation, one entry per location/language. Never echoed
     /// into review output (same exposure class as `source`).
-    #[serde(default, rename = "codeLinks", skip_serializing)]
+    #[serde(
+        default,
+        rename = "codeLinks",
+        deserialize_with = "object_list",
+        skip_serializing
+    )]
     code_links: Option<Vec<CodeLink>>,
 }
 
@@ -270,7 +311,11 @@ struct Edge {
     inferred: bool,
     /// Review lifecycle of the link, distinct from `inferred` (which marks
     /// its origin). Absent means the declared link stands as authored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "object_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     confirmation: Option<Confirmation>,
     /// Optional importer/reviewer annotation on the link itself.
     /// Accepted and validated, never echoed into review output.
@@ -1123,6 +1168,16 @@ mod tests {
             (
                 "/versions/0/edges/0/confirmation/state",
                 serde_json::json!("bogus"),
+            ),
+            // Positional arrays parse as structs but disagree with the
+            // raw-JSON consumers that read named keys.
+            (
+                "/versions/0/nodes/0/codeLinks",
+                serde_json::json!([["src/c.ts", "render"]]),
+            ),
+            (
+                "/versions/0/edges/0/confirmation",
+                serde_json::json!(["stale"]),
             ),
         ];
         for (field, value) in cases {
