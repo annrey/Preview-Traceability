@@ -1473,7 +1473,7 @@ code {
 .space-hud select{background:#fff;color:#2c3843;border:1px solid #d9dee4;padding:5px 22px 5px 9px;border-radius:6px;font-size:11px}
 .space-hud #graph-scope{color:#7d8a96}
 .space-hud button{background:rgba(14,157,126,.13);color:#0b8a6f;border:1px solid rgba(14,157,126,.38);border-radius:8px;padding:5px 12px;font-size:11px}
-.space-proto{position:absolute;top:56px;left:14px;z-index:4;width:min(430px,calc(100% - 28px));background:rgba(255,255,255,.8);border:1px solid rgba(20,30,40,.09);border-radius:12px;box-shadow:0 12px 32px rgba(31,44,58,.16);backdrop-filter:blur(14px);overflow:hidden;display:flex;flex-direction:column;max-height:calc(100% - 140px)}
+.space-proto{position:absolute;top:56px;left:14px;z-index:4;width:min(430px,45%);background:rgba(255,255,255,.8);border:1px solid rgba(20,30,40,.09);border-radius:12px;box-shadow:0 12px 32px rgba(31,44,58,.16);backdrop-filter:blur(14px);overflow:hidden;display:flex;flex-direction:column;max-height:calc(100% - 140px)}
 .space-proto .canvas-frame-head{border-bottom:1px solid #eceff2;color:#8a97a3}
 .space-proto .canvas-frame-head button{margin-left:auto;background:transparent;border:0;color:#5f6d79;font-size:14px;padding:0 4px;cursor:pointer}
 .space-proto.collapsed .space-proto-body{display:none}
@@ -1489,3 +1489,4 @@ code {
 #space-tour-bar[hidden]{display:none}
 .space-shell::after{content:'';position:absolute;inset:0;pointer-events:none;z-index:1;background:radial-gradient(85% 65% at 50% 42%,transparent 45%,rgba(210,218,229,.5) 100%)}
 @media (max-width:900px){.space-hud{top:96px}}
+@media (max-width:600px){.space-proto{width:calc(100% - 28px)}}
