@@ -444,12 +444,13 @@ fn single_line_text(text: &str, max: usize) -> bool {
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
-/// pluginData keys are namespaced: lowercase start, contain a dot
-/// (e.g. `adapter.id`, `locator.region`), 64 chars max.
+/// pluginData keys are namespaced: lowercase start, contain a dot with
+/// non-empty segments (e.g. `adapter.id`, `locator.region`), 64 chars max.
 fn valid_plugin_key(key: &str) -> bool {
     !key.is_empty()
         && key.chars().count() <= 64
-        && key.contains('.')
+        && key.split('.').count() >= 2
+        && key.split('.').all(|segment| !segment.is_empty())
         && key.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && key
             .chars()
@@ -1032,6 +1033,8 @@ mod tests {
         let cases: Vec<(&str, serde_json::Value)> = vec![
             // Keys must be namespaced ("name.subkey") and bounded.
             ("/versions/0/nodes/0/pluginData", serde_json::json!({"unscoped":"x"})),
+            ("/versions/0/nodes/0/pluginData", serde_json::json!({"adapter.":"x"})),
+            ("/versions/0/nodes/0/pluginData", serde_json::json!({"a..b":"x"})),
             (
                 "/versions/0/nodes/0/pluginData",
                 serde_json::json!({"a.".repeat(70): "x"}),
