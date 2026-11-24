@@ -244,4 +244,5 @@ footer{border-top-color:#e5e8ec;color:#9aa7b2}
 .map-column{fill:rgba(20,30,40,.03);stroke:#dfe4e9}
 .map-node rect{fill:#fff;stroke-width:1px}
 .map-node.selected rect,.map-node:focus-visible rect{fill:#e9f7f1}
+.map-title{fill:#2c3843}
 .space-shell::after{content:'';position:absolute;inset:0;pointer-events:none;z-index:1;border-radius:14px;background:radial-gradient(85% 65% at 50% 42%,transparent 45%,rgba(210,218,229,.5) 100%)}

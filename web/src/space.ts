@@ -63,7 +63,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   const visuals = new Map<string, { mesh: InstanceType<typeof THREE.Mesh>; ring?: InstanceType<typeof THREE.Mesh>; label: InstanceType<typeof THREE.Sprite> }>();
   const edgeVisuals: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> }[] = [];
   let particles: InstanceType<typeof THREE.Points> | undefined;
-  let selectedId = '', diff: SpaceDiff = null;
+  let selectedId = '', diff: SpaceDiff = null, frameCount = 0, wasSettled = false;
   let fly: { target: Vec3; goal: Vec3; t: number } | null = null;
   let onSelect = options.onSelect;
 
@@ -94,9 +94,42 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     return item;
   };
 
+  // Geometries swapped in during tick are not in `resources`; dispose the
+  // live edge geometry explicitly so rebuilds do not leak them.
+  const disposeEdgeGeometries = () => {
+    for (const v of edgeVisuals) { v.line?.geometry.dispose(); v.tube?.geometry.dispose(); }
+  };
+
+  const syncEdges = () => {
+    state.edges.forEach((l, i) => {
+      const v = edgeVisuals[i]; if (!v) return;
+      const curve = edgeCurve(l);
+      if (v.line) {
+        const pos = v.line.geometry.getAttribute('position') as InstanceType<typeof THREE.BufferAttribute>;
+        pos.setXYZ(0, l.a.pos.x, l.a.pos.y, l.a.pos.z);
+        pos.setXYZ(1, l.b.pos.x, l.b.pos.y, l.b.pos.z);
+        pos.needsUpdate = true;
+        v.line.computeLineDistances();
+      }
+      if (v.tube) {
+        v.tube.geometry.dispose();
+        v.tube.geometry = new THREE.TubeGeometry(curve, 20, 0.05, 8, false);
+      }
+      if (v.cone) {
+        const len = curve.getLength();
+        v.cone.visible = len > 1.5;
+        if (v.cone.visible) {
+          v.cone.position.copy(curve.getPointAt(0.8));
+          v.cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curve.getTangentAt(0.8).normalize());
+        }
+      }
+    });
+  };
+
   function rebuild(opts: SpaceOptions) {
     scene.clear();
     scene.background = new THREE.Color('#e9edf4');
+    disposeEdgeGeometries();
     resources.forEach(r => r.dispose()); resources = [];
     visuals.clear(); edgeVisuals.length = 0;
     particles = undefined;
@@ -185,22 +218,24 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       const curve = edgeCurve(link);
       const color = link.added ? '#4cc58a' : edgeColor(link.e);
       const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> } = {};
-      if (link.removed) {
+      if (link.removed || inferred) {
+        // Dashed cue: removed links and importer-asserted (inferred) links are
+        // not solid conduits — they stay thin dashes.
         const geo = new THREE.BufferGeometry().setFromPoints([curve.getPointAt(0), curve.getPointAt(1)]);
-        const mat = new THREE.LineDashedMaterial({ color: '#93a4b0', dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.5 });
+        const mat = new THREE.LineDashedMaterial({ color: link.removed ? '#93a4b0' : color, dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: link.removed ? 0.5 : link.added ? 0.7 : 0.45 });
         const line = new THREE.Line(geo, mat);
         line.computeLineDistances();
         resources.push(geo, mat); scene.add(line);
         visual.line = line;
       } else {
-        const tgeo = new THREE.TubeGeometry(curve, 20, inferred ? 0.035 : 0.05, 8, false);
-        const tmat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5, roughness: 0.4, metalness: 0, transparent: true, opacity: inferred ? 0.4 : link.added ? 0.85 : 0.62 });
+        const tgeo = new THREE.TubeGeometry(curve, 20, 0.05, 8, false);
+        const tmat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5, roughness: 0.4, metalness: 0, transparent: true, opacity: link.added ? 0.85 : 0.62 });
         const tube = new THREE.Mesh(tgeo, tmat);
         resources.push(tgeo, tmat); scene.add(tube);
         visual.tube = tube;
         if (curve.getLength() > 1.5) {
           const cgeo = new THREE.ConeGeometry(0.12, 0.32, 8);
-          const cmat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: inferred ? 0.45 : 0.8 });
+          const cmat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8 });
           const cone = new THREE.Mesh(cgeo, cmat);
           cone.position.copy(curve.getPointAt(0.8));
           cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curve.getTangentAt(0.8).normalize());
@@ -257,30 +292,12 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       if (v.ring) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
     }
     if (particles) particles.rotation.y += 0.0006;
-    if (!settled) state.edges.forEach((l, i) => {
-      const v = edgeVisuals[i]; if (!v) return;
-      const curve = edgeCurve(l);
-      if (v.line) {
-        const pos = v.line.geometry.getAttribute('position') as InstanceType<typeof THREE.BufferAttribute>;
-        pos.setXYZ(0, l.a.pos.x, l.a.pos.y, l.a.pos.z);
-        pos.setXYZ(1, l.b.pos.x, l.b.pos.y, l.b.pos.z);
-        pos.needsUpdate = true;
-        v.line.computeLineDistances();
-      }
-      if (v.tube) {
-        const inferred = isInferredEdge(l.e);
-        v.tube.geometry.dispose();
-        v.tube.geometry = new THREE.TubeGeometry(curve, 20, inferred ? 0.035 : 0.05, 8, false);
-      }
-      if (v.cone) {
-        const len = curve.getLength();
-        v.cone.visible = len > 1.5;
-        if (v.cone.visible) {
-          v.cone.position.copy(curve.getPointAt(0.8));
-          v.cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curve.getTangentAt(0.8).normalize());
-        }
-      }
-    });
+    // Tube geometry is re-uploaded every other frame while the layout
+    // settles, then once more on the final frame, instead of per frame.
+    if (!settled && (frameCount & 1) === 0) syncEdges();
+    if (settled && !wasSettled) syncEdges();
+    wasSettled = settled;
+    frameCount++;
     // Camera fly
     if (fly) {
       fly.t = Math.min(1, fly.t + 0.02);
@@ -357,6 +374,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     positionOf(id) { const sn = state.sim.find(n => n.id === id); return sn ? { ...sn.pos } : null; },
     dispose() {
       alive = false; cancelAnimationFrame(raf); ro.disconnect(); controls.dispose();
+      disposeEdgeGeometries();
       resources.forEach(r => r.dispose()); renderer.dispose(); renderer.domElement.remove();
     },
   };
