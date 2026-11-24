@@ -180,6 +180,17 @@ code {
   padding: 5px 10px;
   gap: 8px;
   max-width: calc(100vw - 32px);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.hud-bottom-dock::-webkit-scrollbar {
+  display: none;
+}
+
+.hud-bottom-dock > * {
+  flex-shrink: 0;
 }
 
 .hud-sep {
@@ -1443,5 +1454,11 @@ code {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .hud-bottom-dock {
+    max-width: calc(100vw - 20px);
+    padding: 4px 8px;
+    gap: 6px;
   }
 }
