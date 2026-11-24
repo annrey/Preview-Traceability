@@ -310,7 +310,11 @@ fn assignment_at(s: &str, pos: usize) -> bool {
 
 /// Advance past an assignment that starts at `pos` (key, separator,
 /// value); the caller has already confirmed `assignment_at(pos)`.
-fn skip_assignment(s: &str, pos: usize) -> usize {
+/// `enclosing` is the quote of the value this scan runs inside: a
+/// matching byte is its closer unless a later copy exists — then it
+/// may open an inner quoted secret, and the pair is consumed so
+/// nothing escapes (`foo=" tail` vs `foo="leak"`).
+fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
     let bytes = s.as_bytes();
     let mut j = pos;
     while j < bytes.len()
@@ -330,7 +334,14 @@ fn skip_assignment(s: &str, pos: usize) -> usize {
     while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
         j += 1;
     }
-    if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+    let is_opener = if j >= bytes.len() || !matches!(bytes[j], b'"' | b'\'') {
+        false
+    } else if bytes[j] != enclosing {
+        true
+    } else {
+        s[j + 1..].bytes().any(|b| b == enclosing)
+    };
+    if is_opener {
         let q = bytes[j];
         j += 1;
         while j < bytes.len() && bytes[j] != q {
@@ -399,9 +410,13 @@ fn redact_kv(input: &str) -> String {
                 // quote would prematurely close ours. Either way the
                 // safe move is to consume the whole assignment and keep
                 // looking for our closing quote: nothing escapes the
-                // redacted span.
-                if quote.is_some() && assignment_at(&out, j) {
-                    j = skip_assignment(&out, j);
+                // redacted span. Only test at a key boundary — a key
+                // can't start mid-run, and probing every byte turns a
+                // long alphanumeric run quadratic.
+                let boundary = j == start
+                    || !matches!(out.as_bytes()[j - 1], b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-');
+                if quote.is_some() && boundary && assignment_at(&out, j) {
+                    j = skip_assignment(&out, j, quote.unwrap() as u8);
                     continue;
                 }
                 j += c.len_utf8();
@@ -1639,6 +1654,17 @@ mod tests {
         assert_eq!(
             redact("token=\"abc password=xyz def\""),
             "token=\"[redacted]\""
+        );
+        // A value ending in '=' closes at its own quote, not at end of
+        // text — the rest of the excerpt survives.
+        assert_eq!(
+            redact("token=\"abc=\" tail"),
+            "token=\"[redacted]\" tail"
+        );
+        // A long unbroken run inside quotes is still redacted whole.
+        assert_eq!(
+            redact(&format!("token=\"{}\" tail", "a".repeat(4000))),
+            "token=\"[redacted]\" tail"
         );
     }
 
