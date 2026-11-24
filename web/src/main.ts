@@ -6,660 +6,948 @@ import { hotspotPercent, readCapture } from './capture';
 import { createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
 import { displayContextLabel, edgeColor, edgeGroup, group, isRecord, neighborhood, nodeCaption, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
-type BundleVersion = Version & {capture?:unknown};
-type Bundle = {schemaVersion:number;versions:BundleVersion[]};
-const esc=(s:string='')=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-let bundle:Bundle, version:BundleVersion, selected='', mode='html', filter:GraphFilter='all', updateContext: (()=>void)|undefined;
-let previewMode:string|null=null;
-let canvasTool:CanvasTool='use';
-const canvasPins=new Map<string,Set<string>>();
-const pinned=(id:string)=>canvasPins.get(version.id)?.has(id)??false;
-const app=document.querySelector<HTMLDivElement>('#app')!;
-app.innerHTML=`<header><div class="brand"><span class="mark">P<span>↗</span></span><div>Preview <span class="muted">&</span> Provenance<small>TRACE THE REASON. NOT JUST THE RESULT.</small></div></div><div class="top-right"><span class="badge">LOCAL REVIEW</span><label>Snapshot <select id="version" aria-label="Select snapshot"></select></label></div></header><main><section class="workspace"><div class="section-head"><div><span class="eyebrow">01 / ARTIFACT</span><h1>Every detail has a history.</h1></div><span class="live">● LOCAL BUNDLE</span></div><nav aria-label="Preview format"><button data-mode="html" class="active">HTML preview</button><button data-mode="flow">Mermaid flow</button><button data-mode="project">Project Map</button><button data-mode="logic">2D Logic Map</button><button data-mode="context">3D context</button></nav><div id="viewer"></div><div class="legend"><span><i class="dot target"></i>Target</span><span><i class="dot decision"></i>Decision</span><span><i class="dot evidence"></i>Evidence</span><span class="legend-hint">Select an element to inspect its lineage →</span></div><div id="targets" class="target-list" aria-label="Accessible graph node selection"></div></section><aside><div class="section-head"><div><span class="eyebrow">02 / LINEAGE</span><h2>Evidence desk</h2></div><span id="count" class="count"></span></div><section id="finding-editor" aria-label="Finding editor" hidden></section><section id="impact-panel" aria-label="Reverse dependencies" hidden></section><div id="detail" aria-live="polite" tabindex="-1">Loading local bundle…</div></aside></main><footer><span>PROTOTYPE / NOT A VERIFIED AUDIT TRAIL</span><span>Versioned targets · Forward tracing · Reverse impact</span></footer>`;
-const viewer=document.querySelector<HTMLDivElement>('#viewer')!;
-const detail=document.querySelector<HTMLDivElement>('#detail')!;
-const runs=new Map<string,AssemblyRun>();
-const canRunAssembly=()=>version.capture==null&&isAssemblySnapshot(previewMode,version);
-const currentRun=()=>canRunAssembly()?runs.get(version.id):undefined;
-let runNumber=0;
-const findingEditor=document.querySelector<HTMLElement>('#finding-editor')!;
-const findingFields=['title','reproduction','expected','actual'] as const;
-type FindingDraft = {input:FindingInput;runId?:string;candidateId?:string};
-const findingDrafts=new WeakMap<Bundle,Map<string,FindingDraft>>();
-let renderedFindingKey='';
+import type { CameraPreset, Scene3DController } from './scene3d';
 
-function renderFinding(){
-  const node=version.nodes.find(n=>n.id===selected);
-  if(!node){
-    findingEditor.hidden=true;
-    renderedFindingKey='';
+type BundleVersion = Version & { capture?: unknown };
+type Bundle = { schemaVersion: number; versions: BundleVersion[] };
+type InspectorTab = 'overview' | 'links' | 'finding';
+
+const esc = (s = '') => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+let bundle: Bundle;
+let version: BundleVersion;
+let selected = '';
+let mode = 'html';
+let filter: GraphFilter = 'all';
+let previewMode: string | null = null;
+let canvasTool: CanvasTool = 'use';
+let inspectorOpen = false;
+let inspectorTab: InspectorTab = 'overview';
+let nodesDrawerOpen = false;
+let runtimePopoverOpen = false;
+let scene3D: Scene3DController | undefined;
+
+const canvasPins = new Map<string, Set<string>>();
+const pinned = (id: string) => canvasPins.get(version.id)?.has(id) ?? false;
+
+const app = document.querySelector<HTMLDivElement>('#app')!;
+app.innerHTML = `
+  <div class="studio-shell">
+    <main id="viewer" class="canvas-stage" aria-label="Workspace canvas"></main>
+
+    <div class="hud-layer" aria-label="Workspace controls">
+      <div class="hud-pill hud-top-left">
+        <span class="status-dot" id="mode-dot" aria-hidden="true"></span>
+        <span class="badge" id="mode-badge">LOCAL</span>
+        <span class="hud-sep" aria-hidden="true"></span>
+        <label class="snapshot-picker">
+          <span class="sr-only">Snapshot</span>
+          <select id="version" aria-label="Select snapshot"></select>
+        </label>
+      </div>
+
+      <nav class="hud-pill hud-top-center" aria-label="Preview format">
+        <button type="button" data-mode="html" class="active">Preview</button>
+        <button type="button" data-mode="logic">2D Logic</button>
+        <button type="button" data-mode="context">3D Context</button>
+        <button type="button" data-mode="flow">Flow</button>
+        <button type="button" data-mode="project">Project Map</button>
+      </nav>
+
+      <div class="hud-pill hud-top-right">
+        <button type="button" id="toggle-nodes" class="hud-btn" aria-expanded="false" aria-controls="nodes-drawer">
+          Nodes
+        </button>
+        <span class="hud-sep" aria-hidden="true"></span>
+        <button type="button" id="toggle-inspector" class="hud-btn" aria-expanded="false" aria-controls="inspector">
+          <span id="inspector-trigger-label">Details</span>
+          <span id="count" class="count-pill">00</span>
+        </button>
+      </div>
+
+      <div id="bottom-dock" class="hud-pill hud-bottom-dock" role="toolbar" aria-label="Canvas tools"></div>
+    </div>
+
+    <section id="runtime-popover" class="runtime-observations runtime-popover" aria-label="Runtime observations" aria-live="polite" hidden></section>
+
+    <section id="nodes-drawer" class="floating-drawer nodes-drawer" aria-label="Nodes and relationships" hidden>
+      <div class="drawer-head">
+        <span class="eyebrow">Snapshot index</span>
+        <button type="button" id="close-nodes" class="icon-btn" aria-label="Close nodes panel">×</button>
+      </div>
+      <div class="drawer-scroll">
+        <div id="targets" class="target-list" aria-label="Accessible graph node selection"></div>
+        <div id="graph-relationships"></div>
+      </div>
+    </section>
+
+    <aside id="inspector" class="floating-drawer inspector-drawer" aria-label="Evidence inspector" hidden>
+      <div class="inspector-top">
+        <div id="inspector-header" class="inspector-heading"></div>
+        <button type="button" id="close-inspector" class="icon-btn" aria-label="Close details panel">×</button>
+      </div>
+      <div class="inspector-tabs" role="tablist" aria-label="Inspector sections">
+        <button type="button" role="tab" data-inspector-tab="overview" aria-selected="true">Overview</button>
+        <button type="button" role="tab" data-inspector-tab="links" aria-selected="false">Links</button>
+        <button type="button" role="tab" data-inspector-tab="finding" aria-selected="false">Finding</button>
+      </div>
+      <div class="inspector-body">
+        <div id="detail" data-tab-panel="overview" aria-live="polite" tabindex="-1">Loading local bundle…</div>
+        <div id="links-pane" data-tab-panel="links" tabindex="-1" hidden>
+          <section id="impact-panel" aria-label="Reverse dependencies" hidden></section>
+          <div id="direct-links-mount"></div>
+        </div>
+        <section id="finding-editor" data-tab-panel="finding" aria-label="Finding editor" hidden></section>
+      </div>
+    </aside>
+  </div>
+`;
+
+const viewer = document.querySelector<HTMLDivElement>('#viewer')!;
+const bottomDock = document.querySelector<HTMLDivElement>('#bottom-dock')!;
+const runtimePopover = document.querySelector<HTMLElement>('#runtime-popover')!;
+const inspectorEl = document.querySelector<HTMLElement>('#inspector')!;
+const inspectorHeader = document.querySelector<HTMLDivElement>('#inspector-header')!;
+const detail = document.querySelector<HTMLDivElement>('#detail')!;
+const linksPane = document.querySelector<HTMLDivElement>('#links-pane')!;
+const directLinksMount = document.querySelector<HTMLDivElement>('#direct-links-mount')!;
+const findingEditor = document.querySelector<HTMLElement>('#finding-editor')!;
+const impactPanel = document.querySelector<HTMLElement>('#impact-panel')!;
+const nodesDrawer = document.querySelector<HTMLElement>('#nodes-drawer')!;
+const toggleInspectorBtn = document.querySelector<HTMLButtonElement>('#toggle-inspector')!;
+const toggleNodesBtn = document.querySelector<HTMLButtonElement>('#toggle-nodes')!;
+const inspectorTriggerLabel = document.querySelector<HTMLSpanElement>('#inspector-trigger-label')!;
+
+const runs = new Map<string, AssemblyRun>();
+const canRunAssembly = () => version.capture == null && isAssemblySnapshot(previewMode, version);
+const currentRun = () => (canRunAssembly() ? runs.get(version.id) : undefined);
+let runNumber = 0;
+
+const findingFields = ['title', 'reproduction', 'expected', 'actual'] as const;
+type FindingDraft = { input: FindingInput; runId?: string; candidateId?: string };
+const findingDrafts = new WeakMap<Bundle, Map<string, FindingDraft>>();
+let renderedFindingKey = '';
+
+function setInspectorOpen(open: boolean) {
+  inspectorOpen = open;
+  inspectorEl.hidden = !open;
+  toggleInspectorBtn.setAttribute('aria-expanded', String(open));
+  toggleInspectorBtn.classList.toggle('active', open);
+}
+
+function setInspectorTab(tab: InspectorTab) {
+  inspectorTab = tab;
+  document.querySelectorAll<HTMLButtonElement>('[data-inspector-tab]').forEach(btn => {
+    const active = btn.dataset.inspectorTab === tab;
+    btn.setAttribute('aria-selected', String(active));
+    btn.classList.toggle('active', active);
+  });
+  detail.hidden = tab !== 'overview';
+  linksPane.hidden = tab !== 'links';
+  findingEditor.hidden = tab !== 'finding' || !selected;
+}
+
+function setNodesDrawerOpen(open: boolean) {
+  nodesDrawerOpen = open;
+  nodesDrawer.hidden = !open;
+  toggleNodesBtn.setAttribute('aria-expanded', String(open));
+  toggleNodesBtn.classList.toggle('active', open);
+}
+
+function setRuntimePopoverOpen(open: boolean) {
+  runtimePopoverOpen = open && canRunAssembly() && (mode === 'logic' || mode === 'context');
+  runtimePopover.hidden = !runtimePopoverOpen;
+  const chip = document.querySelector<HTMLButtonElement>('#dock-runtime-chip');
+  if (chip) {
+    chip.setAttribute('aria-expanded', String(runtimePopoverOpen));
+    chip.classList.toggle('active', runtimePopoverOpen);
+  }
+}
+
+toggleInspectorBtn.onclick = () => setInspectorOpen(!inspectorOpen);
+document.querySelector<HTMLButtonElement>('#close-inspector')!.onclick = () => setInspectorOpen(false);
+toggleNodesBtn.onclick = () => setNodesDrawerOpen(!nodesDrawerOpen);
+document.querySelector<HTMLButtonElement>('#close-nodes')!.onclick = () => setNodesDrawerOpen(false);
+
+document.querySelectorAll<HTMLButtonElement>('[data-inspector-tab]').forEach(btn => {
+  btn.onclick = () => setInspectorTab(btn.dataset.inspectorTab as InspectorTab);
+});
+
+window.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (mode === 'html' && canvasTool === 'mark') {
+    canvasTool = 'select';
+    renderBottomDock();
+    if (canRunAssembly()) renderAssembly();
     return;
   }
-  const snapshotId=version.id;
-  const run=currentRun();
-  const draftKey=JSON.stringify([snapshotId,node.id]);
-  const renderKey=JSON.stringify([draftKey,run?.id]);
-  if(renderedFindingKey===renderKey)return;
-  renderedFindingKey=renderKey;
-  let drafts=findingDrafts.get(bundle);
-  if(!drafts){drafts=new Map();findingDrafts.set(bundle,drafts);}
-  const draft=drafts.get(draftKey)??{input:{title:'',reproduction:'',expected:'',actual:''}};
-  drafts.set(draftKey,draft);
-  if(draft.runId!==run?.id){
+  if (runtimePopoverOpen) setRuntimePopoverOpen(false);
+  else if (nodesDrawerOpen) setNodesDrawerOpen(false);
+  else if (inspectorOpen) setInspectorOpen(false);
+});
+
+function renderFinding() {
+  const node = version.nodes.find(n => n.id === selected);
+  if (!node) {
+    findingEditor.innerHTML = '<p class="muted">Select an object to log a finding.</p>';
+    renderedFindingKey = '';
+    setInspectorTab(inspectorTab);
+    return;
+  }
+  const snapshotId = version.id;
+  const run = currentRun();
+  const draftKey = JSON.stringify([snapshotId, node.id]);
+  const renderKey = JSON.stringify([draftKey, run?.id]);
+  if (renderedFindingKey === renderKey) {
+    setInspectorTab(inspectorTab);
+    return;
+  }
+  renderedFindingKey = renderKey;
+  let drafts = findingDrafts.get(bundle);
+  if (!drafts) {
+    drafts = new Map();
+    findingDrafts.set(bundle, drafts);
+  }
+  const draft = drafts.get(draftKey) ?? { input: { title: '', reproduction: '', expected: '', actual: '' } };
+  drafts.set(draftKey, draft);
+  if (draft.runId !== run?.id) {
     delete draft.runId;
     delete draft.candidateId;
   }
-  const open=findingEditor.querySelector('details')?.open;
-  const labels=['Title','Steps to reproduce','Expected result','Actual result'];
-  findingEditor.hidden=false;
-  findingEditor.innerHTML=`<details${open?' open':''}><summary>Log a finding</summary>
-    <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><br><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
-    <p>Drafts stay in this page until it closes or reloads. Nothing is uploaded.</p>
+  const labels = ['Title', 'Steps to reproduce', 'Expected result', 'Actual result'];
+  findingEditor.innerHTML = `<div class="finding-card">
+    <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
+    <p class="muted">Drafts stay in this page until reload. Nothing is uploaded.</p>
     <form>
-      ${findingFields.map((key,i)=>`<label>${labels[i]}
-        ${key==='title'?`<input name="${key}" required>`:`<textarea name="${key}" rows="2" required></textarea>`}
+      ${findingFields.map((key, i) => `<label>${labels[i]}
+        ${key === 'title' ? `<input name="${key}" required>` : `<textarea name="${key}" rows="2" required></textarea>`}
       </label>`).join('')}
-      ${run?`<label>Local runtime reference <select name="run"><option value="">None</option><option value="${esc(run.id)}">${esc(run.id)}</option></select></label>
-      <label>Candidate (optional) <select name="candidate"><option value="">None</option>${run.observations.map(({candidate})=>`<option value="${esc(candidate.id)}">Candidate ${esc(candidate.id)}</option>`).join('')}</select></label>
-      <p>Runtime references do not create a development evidence link.</p>`:''}
+      ${run ? `<label>Local runtime reference <select name="run"><option value="">None</option><option value="${esc(run.id)}">${esc(run.id)}</option></select></label>
+      <label>Candidate (optional) <select name="candidate"><option value="">None</option>${run.observations.map(({ candidate }) => `<option value="${esc(candidate.id)}">Candidate ${esc(candidate.id)}</option>`).join('')}</select></label>
+      <p class="muted">Runtime references do not create a development evidence link.</p>` : ''}
       <button type="submit">Download finding JSON</button>
       <p class="finding-status" role="status" aria-live="polite"></p>
     </form>
-  </details>`;
-  const form=findingEditor.querySelector('form')!;
-  const status=form.querySelector<HTMLElement>('.finding-status')!;
-  for(const key of findingFields){
-    const field=form.elements.namedItem(key) as HTMLInputElement|HTMLTextAreaElement;
-    field.value=draft.input[key];
-    field.oninput=()=>{draft.input[key]=field.value;status.textContent='';};
-  }
-  if(run){
-    const runField=form.elements.namedItem('run') as HTMLSelectElement;
-    const candidateField=form.elements.namedItem('candidate') as HTMLSelectElement;
-    runField.value=draft.runId??'';
-    candidateField.value=draft.candidateId??'';
-    candidateField.disabled=!draft.runId;
-    runField.onchange=()=>{
-      draft.runId=runField.value===run.id?run.id:undefined;
-      candidateField.disabled=!draft.runId;
-      if(!draft.runId){draft.candidateId=undefined;candidateField.value='';}
-      status.textContent='';
-    };
-    candidateField.onchange=()=>{
-      draft.candidateId=run.observations.some(o=>o.candidate.id===candidateField.value)?candidateField.value:undefined;
-      status.textContent='';
+  </div>`;
+  const form = findingEditor.querySelector('form')!;
+  const status = form.querySelector<HTMLElement>('.finding-status')!;
+  for (const key of findingFields) {
+    const field = form.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement;
+    field.value = draft.input[key];
+    field.oninput = () => {
+      draft.input[key] = field.value;
+      status.textContent = '';
     };
   }
-  form.onsubmit=event=>{
+  if (run) {
+    const runField = form.elements.namedItem('run') as HTMLSelectElement;
+    const candidateField = form.elements.namedItem('candidate') as HTMLSelectElement;
+    runField.value = draft.runId ?? '';
+    candidateField.value = draft.candidateId ?? '';
+    candidateField.disabled = !draft.runId;
+    runField.onchange = () => {
+      draft.runId = runField.value === run.id ? run.id : undefined;
+      candidateField.disabled = !draft.runId;
+      if (!draft.runId) {
+        draft.candidateId = undefined;
+        candidateField.value = '';
+      }
+      status.textContent = '';
+    };
+    candidateField.onchange = () => {
+      draft.candidateId = run.observations.some(o => o.candidate.id === candidateField.value) ? candidateField.value : undefined;
+      status.textContent = '';
+    };
+  }
+  form.onsubmit = event => {
     event.preventDefault();
-    for(const key of findingFields){
-      draft.input[key]=(form.elements.namedItem(key) as HTMLInputElement|HTMLTextAreaElement).value;
+    for (const key of findingFields) {
+      draft.input[key] = (form.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement).value;
     }
-    const anchor:FindingAnchor={snapshotId,objectId:node.id};
-    if(run && draft.runId===run.id){
-      anchor.runId=run.id;
-      if(draft.candidateId)anchor.candidateId=draft.candidateId;
+    const anchor: FindingAnchor = { snapshotId, objectId: node.id };
+    if (run && draft.runId === run.id) {
+      anchor.runId = run.id;
+      if (draft.candidateId) anchor.candidateId = draft.candidateId;
     }
-    try{
-      const finding=createFinding(anchor,draft.input);
-      const blob=new Blob([JSON.stringify(finding,null,2)+'\n'],{type:'application/json'});
-      const url=URL.createObjectURL(blob);
-      const download=document.createElement('a');
-      download.href=url;
-      download.download=`finding-${(snapshotId+'-'+node.id).replace(/[^A-Za-z0-9_-]/g,'-').slice(0,90)}.json`;
+    try {
+      const finding = createFinding(anchor, draft.input);
+      const blob = new Blob([JSON.stringify(finding, null, 2) + '\n'], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const download = document.createElement('a');
+      download.href = url;
+      download.download = `finding-${(snapshotId + '-' + node.id).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 90)}.json`;
       findingEditor.append(download);
       download.click();
       download.remove();
-      setTimeout(()=>URL.revokeObjectURL(url),1000);
-      status.textContent='Download requested. The draft is still in this page.';
-    }catch(error){
-      status.textContent=error instanceof Error?error.message:'Could not create the finding.';
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status.textContent = 'Download requested. The draft is still in this page.';
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : 'Could not create the finding.';
     }
   };
+  setInspectorTab(inspectorTab);
 }
 
+const cellsText = (cells: readonly Cell[]) => cells.map(([x, y]) => `[${x}, ${y}]`).join(', ');
 
-const cellsText=(cells:readonly Cell[])=>cells.map(([x,y])=>`[${x}, ${y}]`).join(', ');
-function renderAssembly(){
-  const board=document.querySelector('#assembly-board');
-  const summary=document.querySelector('#runtime-observations');
-  const run=currentRun();
-  if(board){
-    const core=run?.core??fixtureCore;
-    board.innerHTML=[0,1,2].map(x=>{
-      const placed=run?.installed?.cells.some(([cx,cy])=>x===cx&&cy===0);
-      const isCore=core.some(([cx,cy])=>x===cx&&cy===0);
-      return `<li class="${isCore?'core':placed?'installed':'vacant'}"><strong>${isCore?'Core':placed?`Part ${run!.installed!.id}`:'Empty'}</strong><code>[${x}, 0]</code></li>`;
+function renderAssembly() {
+  const board = document.querySelector('#assembly-board');
+  const summary = document.querySelector('#runtime-observations');
+  const run = currentRun();
+  if (board) {
+    const core = run?.core ?? fixtureCore;
+    board.innerHTML = [0, 1, 2].map(x => {
+      const placed = run?.installed?.cells.some(([cx, cy]) => x === cx && cy === 0);
+      const isCore = core.some(([cx, cy]) => x === cx && cy === 0);
+      return `<li class="${isCore ? 'core' : placed ? 'installed' : 'vacant'}"><strong>${isCore ? 'Core' : placed ? `Part ${run!.installed!.id}` : 'Empty'}</strong><code>[${x}, 0]</code></li>`;
     }).join('');
   }
-  if(summary){
-    summary.innerHTML=`<h3>Runtime observations</h3>
-      ${run?`<p><code>${esc(run.id)}</code> <span>${esc(version.label)}</span></p><ol>${run.observations.map(o=>`<li><strong>Candidate ${esc(o.candidate.id)}:</strong> ${o.result==='placed'?'Placed':o.result==='overlap'?`Rejected: overlaps the core at ${cellsText(o.overlaps)}`:'Rejected: no shared edge'} <code>${cellsText(o.candidate.cells)}</code></li>`).join('')}</ol>
-      <p><strong>Occupied cells:</strong> <code>${cellsText(run.occupied)}</code></p>`:'<p>No run for this snapshot. Start Auto-assemble in the prototype.</p>'}
+  const summaryHtml = `<h3>Runtime observations</h3>
+      ${run ? `<p><code>${esc(run.id)}</code> <span>${esc(version.label)}</span></p><ol>${run.observations.map(o => `<li><strong>Candidate ${esc(o.candidate.id)}:</strong> ${o.result === 'placed' ? 'Placed' : o.result === 'overlap' ? `Rejected: overlaps the core at ${cellsText(o.overlaps)}` : 'Rejected: no shared edge'} <code>${cellsText(o.candidate.cells)}</code></li>`).join('')}</ol>
+      <p><strong>Occupied cells:</strong> <code>${cellsText(run.occupied)}</code></p>` : '<p>No run for this snapshot. Start Auto-assemble in the prototype.</p>'}
       <p class="runtime-disclaimer">Local execution only. Not linked to Codex or archived development evidence.</p>`;
+  if (summary) summary.innerHTML = summaryHtml;
+  runtimePopover.innerHTML = summaryHtml;
+  const runtimeChip = document.querySelector<HTMLButtonElement>('#dock-runtime-chip');
+  if (runtimeChip) {
+    runtimeChip.textContent = run ? `Run ${run.id} · Part ${run.installed?.id ?? 'none'} ▾` : 'Runtime ▾';
+    runtimeChip.classList.toggle('has-run', !!run);
   }
-  const start=document.querySelector<HTMLButtonElement>('#run-assembly');
-  const reset=document.querySelector<HTMLButtonElement>('#reset-assembly');
-  if(start)start.disabled=canvasTool==='use'&&!!run;
-  if(reset)reset.disabled=canvasTool!=='use'||!run;
+  const start = document.querySelector<HTMLButtonElement>('#run-assembly');
+  const reset = document.querySelector<HTMLButtonElement>('#reset-assembly');
+  if (start) start.disabled = canvasTool === 'use' && !!run;
+  if (reset) reset.disabled = canvasTool !== 'use' || !run;
 }
 
-function wireAssembly(){
-  const start=document.querySelector<HTMLButtonElement>('#run-assembly')!;
-  const reset=document.querySelector<HTMLButtonElement>('#reset-assembly')!;
-  start.onclick=()=>activateCanvas(start.dataset.node,()=>{
-    if(currentRun())return;
-    const id=`local-run-${String(++runNumber).padStart(3,'0')}`;
-    runs.set(version.id,assemble(id,version.id));
-    renderAssembly();renderFinding();reset.focus();
+function wireAssembly() {
+  const start = document.querySelector<HTMLButtonElement>('#run-assembly')!;
+  const reset = document.querySelector<HTMLButtonElement>('#reset-assembly')!;
+  start.onclick = () => activateCanvas(start.dataset.node, () => {
+    if (currentRun()) return;
+    const id = `local-run-${String(++runNumber).padStart(3, '0')}`;
+    runs.set(version.id, assemble(id, version.id));
+    renderAssembly();
+    renderFinding();
+    reset.focus();
   });
-  reset.onclick=()=>activateCanvas(undefined,()=>{
-    if(!currentRun())return;
+  reset.onclick = () => activateCanvas(undefined, () => {
+    if (!currentRun()) return;
     runs.delete(version.id);
-    renderAssembly();renderFinding();start.focus();
+    renderAssembly();
+    renderFinding();
+    start.focus();
   });
-  const inspect=document.querySelector<HTMLButtonElement>('#inspect-logic')!;
-  inspect.onclick=()=>activateCanvas(inspect.dataset.node,()=>{
-    choose(inspect.dataset.node!);
+  const inspect = document.querySelector<HTMLButtonElement>('#inspect-logic')!;
+  inspect.onclick = () => activateCanvas(inspect.dataset.node, () => {
+    choose(inspect.dataset.node!, true);
     inspectLogic();
   });
   renderAssembly();
 }
 
-function activateCanvas(id?:string,action?:()=>void){
-  if(mode!=='html')return;
-  const intent=resolveCanvasIntent(canvasTool,!!action&&canRunAssembly());
-  if(intent==='run'){action?.();return;}
-  if(!id||!version.nodes.some(node=>node.id===id))return;
-  if(intent==='mark'){
-    let pins=canvasPins.get(version.id);
-    if(!pins){pins=new Set();canvasPins.set(version.id,pins);}
-    pins.add(id);
-  }
-  choose(id);
-  if(intent==='mark'){
-    renderCanvasDock();
-    const draft=findingEditor.querySelector('details');
-    if(draft){
-      draft.open=true;
-      draft.querySelector<HTMLInputElement>('[name="title"]')?.focus();
-    }
-  }
-}
-
-const dock=`<div class="canvas-dock" role="group" aria-label="Preview tools">
-  <div class="canvas-tools">
-    <button type="button" data-canvas-tool="use">Use</button>
-    <button type="button" data-canvas-tool="select">Select</button>
-    <button type="button" data-canvas-tool="mark">Mark</button>
-  </div>
-  <span id="canvas-hint" class="muted"></span><span id="canvas-count" role="status"></span>
-</div>`;
-function renderCanvasDock(){
-  const runnable=canRunAssembly();
-  viewer.querySelectorAll<HTMLButtonElement>('[data-canvas-tool]').forEach(button=>{
-    button.disabled=button.dataset.canvasTool==='use'&&!runnable;
-    button.setAttribute('aria-pressed',String(button.dataset.canvasTool===canvasTool));
-  });
-  viewer.querySelectorAll<HTMLElement>('.canvas-pin-target').forEach(target=>
-    target.classList.toggle('canvas-pinned',pinned(target.dataset.node!)));
-  viewer.querySelectorAll<HTMLElement>('[data-canvas-action]').forEach(reflectSelection);
-  const hint=viewer.querySelector('#canvas-hint')!;
-  hint.textContent=(runnable?'':'Read-only: ')+(canvasTool==='use'?'Run the built-in controls.'
-    :canvasTool==='select'?'Inspect a mapped object without running it.':'Pin a mapped object and open its local finding draft.');
-  const count=canvasPins.get(version.id)?.size??0;
-  viewer.querySelector('#canvas-count')!.textContent=`${count} local ${count===1?'pin':'pins'}`;
-}
-function renderCapture(){
-  const capture=readCapture(version.capture,version.nodes);
-  const shell='<div class="flow-caption">CAPTURED PNG / READ-ONLY</div>';
-  if(!capture){
-    viewer.innerHTML=shell+'<p class="empty">This capture is invalid. No image or hotspots are shown.</p>'+dock;
+function activateCanvas(id?: string, action?: () => void) {
+  if (mode !== 'html') return;
+  const intent = resolveCanvasIntent(canvasTool, !!action && canRunAssembly());
+  if (intent === 'run') {
+    action?.();
     return;
   }
-  const nodes=new Map(version.nodes.map(node=>[node.id,node]));
-  const hotspots=capture.hotspots.map(box=>({box,node:nodes.get(box.nodeId)!}));
-  const contextual=hotspots.filter(({node})=>displayContextLabel(node.contextLabel));
-  viewer.innerHTML=shell+`<p id="capture-status" class="capture-status" role="status">Stored pixels only. ${capture.hotspots.length?'Select one of the explicitly mapped regions.':'No regions are mapped in this snapshot.'}</p>
-    <div id="capture-frame" style="aspect-ratio:${capture.width}/${capture.height}">
-      <img id="capture-image" src="${capture.imageSrc}" alt="Stored screenshot of ${esc(version.label)}">
-      ${hotspots.map(({box,node})=>{
-        const caption=esc(nodeCaption(node)+' · '+node.id);
-        const {left,top,width,height}=hotspotPercent(box,capture);
-        return `<button class="capture-hotspot canvas-pin-target" type="button" data-node="${esc(box.nodeId)}"
-          aria-label="${caption}" title="${caption}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%"></button>`;
-      }).join('')}
+  if (!id || !version.nodes.some(node => node.id === id)) return;
+  if (intent === 'mark') {
+    let pins = canvasPins.get(version.id);
+    if (!pins) {
+      pins = new Set();
+      canvasPins.set(version.id, pins);
+    }
+    pins.add(id);
+  }
+  choose(id, true);
+  if (intent === 'mark') {
+    renderBottomDock();
+    setInspectorOpen(true);
+    setInspectorTab('finding');
+    findingEditor.querySelector<HTMLInputElement>('[name="title"]')?.focus();
+  }
+}
+
+function renderBottomDock() {
+  if (mode === 'html') {
+    setRuntimePopoverOpen(false);
+    const runnable = canRunAssembly();
+    if (!runnable && canvasTool === 'use') canvasTool = 'select';
+    const count = canvasPins.get(version.id)?.size ?? 0;
+    const hint = (runnable ? '' : 'Read-only · ') + (canvasTool === 'use' ? 'Interact with prototype'
+      : canvasTool === 'select' ? 'Inspect mapped object' : 'Pin & log finding');
+    bottomDock.innerHTML = `
+      <div class="dock-group" role="group" aria-label="Canvas tools">
+        <button type="button" data-canvas-tool="use" ${!runnable ? 'disabled' : ''} aria-pressed="${canvasTool === 'use'}">Use</button>
+        <button type="button" data-canvas-tool="select" aria-pressed="${canvasTool === 'select'}">Select</button>
+        <button type="button" data-canvas-tool="mark" aria-pressed="${canvasTool === 'mark'}">Mark</button>
+      </div>
+      <span class="hud-sep" aria-hidden="true"></span>
+      <span id="canvas-hint" class="dock-hint">${esc(hint)}</span>
+      <span id="canvas-count" class="dock-pin-count" role="status">${count} ${count === 1 ? 'pin' : 'pins'}</span>
+    `;
+    bottomDock.querySelectorAll<HTMLButtonElement>('[data-canvas-tool]').forEach(btn => {
+      btn.onclick = () => {
+        if (btn.disabled) return;
+        canvasTool = btn.dataset.canvasTool as CanvasTool;
+        renderBottomDock();
+        if (canRunAssembly()) renderAssembly();
+      };
+    });
+    viewer.querySelectorAll<HTMLElement>('.canvas-pin-target').forEach(target =>
+      target.classList.toggle('canvas-pinned', pinned(target.dataset.node!)));
+    viewer.querySelectorAll<HTMLElement>('[data-canvas-action]').forEach(reflectSelection);
+    return;
+  }
+
+  if (mode === 'logic' || mode === 'context') {
+    const cameraButtons = mode === 'context' ? `
+      <span class="hud-sep" aria-hidden="true"></span>
+      <div class="dock-group" role="group" aria-label="3D camera presets">
+        <button type="button" data-cam-preset="hero">3D</button>
+        <button type="button" data-cam-preset="top">Top</button>
+        <button type="button" data-cam-preset="focus">Focus</button>
+        <button type="button" data-cam-preset="reset">Reset</button>
+      </div>
+    ` : '';
+    const runtimeBadge = canRunAssembly() ? `<span class="hud-sep" aria-hidden="true"></span><button type="button" id="dock-runtime-chip" class="dock-chip" aria-expanded="${runtimePopoverOpen}" aria-controls="runtime-popover"></button>` : '';
+    bottomDock.innerHTML = `
+      <label class="dock-select">
+        <span>Filter</span>
+        <select id="graph-filter" aria-label="Relationship filter">
+          <option value="all">All</option>
+          <option value="logic">Logic</option>
+          <option value="evidence">Evidence</option>
+        </select>
+      </label>
+      <span id="graph-scope" class="dock-hint"></span>
+      ${cameraButtons}
+      ${runtimeBadge}
+    `;
+    const select = bottomDock.querySelector<HTMLSelectElement>('#graph-filter')!;
+    select.value = filter;
+    select.onchange = () => {
+      filter = select.value as GraphFilter;
+      if (mode === 'logic') renderLogicMap();
+      else {
+        renderRelationships();
+        scene3D?.rebuild(currentGraph(), selected, 'fit');
+      }
+      choose(selected, false);
+    };
+    bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(btn => {
+      btn.onclick = () => scene3D?.setPreset(btn.dataset.camPreset as CameraPreset);
+    });
+    const runtimeBtn = bottomDock.querySelector<HTMLButtonElement>('#dock-runtime-chip');
+    if (runtimeBtn) runtimeBtn.onclick = () => setRuntimePopoverOpen(!runtimePopoverOpen);
+    renderAssembly();
+    setRuntimePopoverOpen(runtimePopoverOpen);
+    return;
+  }
+
+  setRuntimePopoverOpen(false);
+
+  bottomDock.innerHTML = `
+    <div class="dock-legend">
+      <span><i class="dot target"></i>Target</span>
+      <span><i class="dot decision"></i>Decision</span>
+      <span><i class="dot evidence"></i>Evidence</span>
     </div>
-    ${contextual.length?`<div id="capture-captions" role="group" aria-label="Mapped objects">
-      <span>Mapped objects</span>
-      ${contextual.map(({node})=>`<button type="button" data-node="${esc(node.id)}"
-        aria-label="${esc(nodeCaption(node)+' · '+node.id)}">${esc(nodeCaption(node))}</button>`).join('')}
-    </div>`:''}${dock}`;
-  const image=viewer.querySelector<HTMLImageElement>('#capture-image')!;
-  const showImageError=()=>{
-    if(!image.isConnected)return;
-    viewer.querySelector<HTMLElement>('#capture-frame')!.hidden=true;
-    const captions=viewer.querySelector<HTMLElement>('#capture-captions');
-    if(captions)captions.hidden=true;
-    viewer.querySelector('#capture-status')!.textContent='The stored screenshot could not be decoded. No hotspots are shown.';
+  `;
+}
+
+function renderCapture() {
+  const capture = readCapture(version.capture, version.nodes);
+  if (!capture) {
+    viewer.innerHTML = '<div class="artboard-stage"><div class="artboard-card empty-card">This capture is invalid. No image or hotspots are shown.</div></div>';
+    return;
+  }
+  const nodes = new Map(version.nodes.map(node => [node.id, node]));
+  const hotspots = capture.hotspots.map(box => ({ box, node: nodes.get(box.nodeId)! }));
+  const contextual = hotspots.filter(({ node }) => displayContextLabel(node.contextLabel));
+  viewer.innerHTML = `<div class="artboard-stage">
+    <div class="artboard-card capture-card">
+      <p id="capture-status" class="capture-status" role="status">Captured frame · ${capture.hotspots.length ? 'Select a mapped region' : 'No mapped regions'}</p>
+      <div id="capture-frame" style="aspect-ratio:${capture.width}/${capture.height}">
+        <img id="capture-image" src="${capture.imageSrc}" alt="Stored screenshot of ${esc(version.label)}">
+        ${hotspots.map(({ box, node }) => {
+          const caption = esc(nodeCaption(node) + ' · ' + node.id);
+          const { left, top, width, height } = hotspotPercent(box, capture);
+          return `<button class="capture-hotspot canvas-pin-target" type="button" data-node="${esc(box.nodeId)}"
+            aria-label="${caption}" title="${caption}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%"></button>`;
+        }).join('')}
+      </div>
+      ${contextual.length ? `<div id="capture-captions" role="group" aria-label="Mapped objects">
+        <span>Mapped</span>
+        ${contextual.map(({ node }) => `<button type="button" data-node="${esc(node.id)}"
+          aria-label="${esc(nodeCaption(node) + ' · ' + node.id)}">${esc(nodeCaption(node))}</button>`).join('')}
+      </div>` : ''}
+    </div>
+  </div>`;
+  const image = viewer.querySelector<HTMLImageElement>('#capture-image')!;
+  const showImageError = () => {
+    if (!image.isConnected) return;
+    viewer.querySelector<HTMLElement>('#capture-frame')!.hidden = true;
+    const captions = viewer.querySelector<HTMLElement>('#capture-captions');
+    if (captions) captions.hidden = true;
+    viewer.querySelector('#capture-status')!.textContent = 'The stored screenshot could not be decoded. No hotspots are shown.';
   };
-  image.onerror=showImageError;
-  if(image.complete&&image.naturalWidth===0)showImageError();
-}
-function wireCanvasDock(){
-  if(!canRunAssembly()&&canvasTool==='use')canvasTool='select';
-  viewer.querySelectorAll<HTMLButtonElement>('[data-canvas-tool]').forEach(button=>button.onclick=()=>{
-    if(button.disabled)return;
-    canvasTool=button.dataset.canvasTool as CanvasTool;
-    renderCanvasDock();
-    if(canRunAssembly())renderAssembly();
-  });
-  renderCanvasDock();
+  image.onerror = showImageError;
+  if (image.complete && image.naturalWidth === 0) showImageError();
 }
 
-function reflectSelection(el:HTMLElement){
-  const actionOnly=el.dataset.canvasAction!==undefined&&canvasTool==='use';
-  const active=!actionOnly&&el.dataset.node===selected;
-  el.classList.toggle('selected',active);
-  if(actionOnly)el.removeAttribute('aria-pressed');
-  else el.setAttribute('aria-pressed',String(active));
+function reflectSelection(el: HTMLElement) {
+  const actionOnly = el.dataset.canvasAction !== undefined && canvasTool === 'use';
+  const active = !actionOnly && el.dataset.node === selected;
+  el.classList.toggle('selected', active);
+  if (actionOnly) el.removeAttribute('aria-pressed');
+  else el.setAttribute('aria-pressed', String(active));
 }
 
-function choose(id:string){
-  if(!version.nodes.some(node=>node.id===id))return;
-  const changed=selected!==id;
+function choose(id: string, openDetails = false) {
+  if (!version.nodes.some(node => node.id === id)) return;
+  const changed = selected !== id;
   const source = document.activeElement?.closest('[data-node]');
-  const fromImpact = source?.closest('#impact-panel');
+  const fromLinks = !!source?.closest('#links-pane');
   const focusRegion = source?.closest('#viewer') ? viewer : source?.closest('#detail') ? detail : undefined;
-  selected=id;
+  selected = id;
   renderDetail();
   renderImpactControl();
   renderFinding();
-  if(changed && mode==='logic')renderLogicMap();
-  if(changed && mode==='context'){renderRelationships();updateContext?.();}
+  if (openDetails) setInspectorOpen(true);
+  if (changed && mode === 'logic') renderLogicMap();
+  if (changed && mode === 'context') {
+    renderRelationships();
+    scene3D?.rebuild(currentGraph(), selected, 'focus');
+  }
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
-  if(source && !source.isConnected && focusRegion){
-    Array.from(focusRegion.querySelectorAll<HTMLElement|SVGElement>('[data-node]')).find(el=>el.dataset.node===id)?.focus();
-  }else if(source && !source.isConnected && fromImpact){
-    detail.focus();
+  if (source && !source.isConnected && focusRegion) {
+    Array.from(focusRegion.querySelectorAll<HTMLElement | SVGElement>('[data-node]')).find(el => el.dataset.node === id)?.focus();
+  } else if (source && !source.isConnected && fromLinks) {
+    if (inspectorTab === 'links' && !linksPane.hidden) linksPane.focus();
+    else if (!detail.hidden) detail.focus();
   }
 }
-function wire(){
-  document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action])').forEach(el=>{
-    el.onclick=()=>mode==='html'&&viewer.contains(el)?activateCanvas(el.dataset.node):choose(el.dataset.node!);
+
+function wire() {
+  document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action])').forEach(el => {
+    el.onclick = () => (mode === 'html' && viewer.contains(el) ? activateCanvas(el.dataset.node) : choose(el.dataset.node!, true));
   });
 }
-function inspectLogic(){
+
+function inspectLogic() {
   document.querySelector<HTMLButtonElement>('[data-mode="logic"]')!.click();
   document.querySelector<HTMLSelectElement>('#graph-filter')?.focus();
 }
-const nodeButton=(node:Node)=>`<button data-node="${esc(node.id)}" title="${esc(node.kind)}"><i class="dot" style="background:${nodeColor(node)}"></i>${esc(nodeCaption(node))}<span>${esc(node.kind)}</span></button>`;
-function renderDetail(){
-  const node=version.nodes.find(n=>n.id===selected);
-  if(!node){detail.innerHTML='<p>Select a target in the preview.</p>';return;}
-  const evidenceSelection=isRecord(node);
-  const trimmedSource=typeof node.source==='string'?node.source.trim():'';
-  const sourceHint=trimmedSource&&[...trimmedSource].length<=256&&!/[\x00-\x1f\x7f-\x9f]/.test(trimmedSource)?trimmedSource:'';
-  const evidencePath=trace(version.edges,node.id,'evidence',evidenceSelection);
-  const logicPath=trace(version.edges,node.id,'logic');
-  const records=evidenceSelection?[node]:version.nodes.filter(n=>n.id!==node.id && isRecord(n) && evidencePath.has(n.id));
-  const hasContent=(n:Node)=>n.status!=='missing'&&!!n.content?.trim();
-  const missing=node.status==='missing'||records.length===0||!records.some(hasContent)||records.some(n=>n.status==='missing'||(n.kind==='evidence'&&!hasContent(n)));
-  const links=version.nodes.filter(n=>n.id!==node.id&&evidencePath.has(n.id)&&(evidenceSelection?!isRecord(n):n.kind==='decision'));
-  const contextPath=evidenceSelection?trace(version.edges,node.id,'evidence'):new Set<string>();
-  const recordContext=version.nodes.filter(n=>n.id!==node.id&&isRecord(n)&&(contextPath.has(n.id)||evidencePath.has(n.id)));
-  const dependencies=version.nodes.filter(n=>n.id!==node.id&&logicPath.has(n.id));
-  const {incoming,outgoing}=explicitNodeLinks(version,node.id);
-  const byId=new Map(version.nodes.map(item=>[item.id,item]));
-  const linkButton=(id:string,type:string)=>`<button type="button" data-node="${esc(id)}">
-    ${esc(nodeCaption(byId.get(id)??{label:id}))}<span>${esc(type)}</span></button>`;
-  document.querySelector('#count')!.textContent=String(records.length).padStart(2,'0');
-  detail.innerHTML=`<div class="selected-heading"><span class="eyebrow">${esc(node.kind)} / ${esc(version.label)}</span><h2>${esc(nodeCaption(node))}</h2><code>${esc(node.id)}</code></div><p class="description">${esc(node.description||'No description provided for this node.')}</p>${!evidenceSelection&&sourceHint?`<p class="source">Source hint: ${esc(sourceHint)}</p>`:''}<div class="status ${missing?'warning':''}">${missing?'◌ Evidence gap detected':'✓ Supporting records available'}<small>${missing?'Missing records are not inferred or fabricated.':'Linked records are not independently verified.'}</small></div>
-    <h3>${evidenceSelection?'Selected development record':'Supporting evidence'}</h3>
-    ${records.map(n=>`<article class="record ${n.status==='missing'?'missing':''}"><button class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(typeof n.source==='string'&&n.source?n.source:'SOURCE NOT PROVIDED')}</div><p>${esc(n.content||n.description||'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('')||'<div class="empty">No development records are reachable from this node.</div>'}
-    <h3>${evidenceSelection?'Affected targets and logic nodes · reverse trace':'Decision path'}</h3><div class="path">${links.map(nodeButton).join('')||'<p class="muted">No linked records in this snapshot.</p>'}</div>
-    ${evidenceSelection&&recordContext.length?`<h3>Linked development records</h3><div class="path">${recordContext.map(nodeButton).join('')}</div>`:''}
-    ${!evidenceSelection?`<h3>Logical dependencies</h3><div class="path">${dependencies.map(nodeButton).join('')||'<p class="muted">No linked dependencies in this snapshot.</p>'}</div>`:''}
-    <details class="direct-links" open><summary>Direct links in this snapshot</summary>
-      <h3>Incoming</h3><div class="path">${incoming.map(edge=>linkButton(edge.from,edge.type)).join('')||'<p class="muted">No explicit incoming links.</p>'}</div>
-      <h3>Outgoing</h3><div class="path">${outgoing.map(edge=>linkButton(edge.to,edge.type)).join('')||'<p class="muted">No explicit outgoing links.</p>'}</div>
-    </details>
-    ${pinned(node.id)?'<p class="local-pin-reference"><strong>Local pin.</strong> Kept in this page only. Not a graph link or development evidence.</p>':''}`;
+
+const nodeButton = (node: Node) => `<button type="button" data-node="${esc(node.id)}" title="${esc(node.kind)}"><i class="dot" style="background:${nodeColor(node)}"></i><span class="node-btn-label">${esc(nodeCaption(node))}</span><span class="node-btn-kind">${esc(node.kind)}</span></button>`;
+
+function renderDetail() {
+  const node = version.nodes.find(n => n.id === selected);
+  if (!node) {
+    inspectorTriggerLabel.textContent = 'Details';
+    inspectorHeader.innerHTML = '<span class="eyebrow">No selection</span><h2>Select an object</h2>';
+    detail.innerHTML = '<p class="muted">Select an element on the canvas to inspect its lineage.</p>';
+    directLinksMount.innerHTML = '';
+    return;
+  }
+  const evidenceSelection = isRecord(node);
+  const trimmedSource = typeof node.source === 'string' ? node.source.trim() : '';
+  const sourceHint = trimmedSource && [...trimmedSource].length <= 256 && !/[\x00-\x1f\x7f-\x9f]/.test(trimmedSource) ? trimmedSource : '';
+  const evidencePath = trace(version.edges, node.id, 'evidence', evidenceSelection);
+  const logicPath = trace(version.edges, node.id, 'logic');
+  const records = evidenceSelection ? [node] : version.nodes.filter(n => n.id !== node.id && isRecord(n) && evidencePath.has(n.id));
+  const hasContent = (n: Node) => n.status !== 'missing' && !!n.content?.trim();
+  const missing = node.status === 'missing' || records.length === 0 || !records.some(hasContent) || records.some(n => n.status === 'missing' || (n.kind === 'evidence' && !hasContent(n)));
+  const links = version.nodes.filter(n => n.id !== node.id && evidencePath.has(n.id) && (evidenceSelection ? !isRecord(n) : n.kind === 'decision'));
+  const contextPath = evidenceSelection ? trace(version.edges, node.id, 'evidence') : new Set<string>();
+  const recordContext = version.nodes.filter(n => n.id !== node.id && isRecord(n) && (contextPath.has(n.id) || evidencePath.has(n.id)));
+  const dependencies = version.nodes.filter(n => n.id !== node.id && logicPath.has(n.id));
+  const { incoming, outgoing } = explicitNodeLinks(version, node.id);
+  const byId = new Map(version.nodes.map(item => [item.id, item]));
+  const linkButton = (id: string, type: string) => `<button type="button" data-node="${esc(id)}">
+    <span class="node-btn-label">${esc(nodeCaption(byId.get(id) ?? { label: id }))}</span><span class="node-btn-kind">${esc(type)}</span></button>`;
+
+  document.querySelector('#count')!.textContent = String(records.length).padStart(2, '0');
+  const caption = nodeCaption(node);
+  inspectorTriggerLabel.textContent = caption.length > 20 ? caption.slice(0, 19) + '…' : caption;
+  inspectorHeader.innerHTML = `<span class="eyebrow"><i class="dot" style="background:${nodeColor(node)}"></i>${esc(node.kind)} · ${esc(version.label)}</span><h2>${esc(caption)}</h2><code>${esc(node.id)}</code>`;
+
+  detail.innerHTML = `
+    <p class="description">${esc(node.description || 'No description provided for this node.')}</p>
+    ${!evidenceSelection && sourceHint ? `<p class="source">Source: ${esc(sourceHint)}</p>` : ''}
+    <div class="status ${missing ? 'warning' : ''}">${missing ? '◌ Evidence gap detected' : '✓ Supporting records available'}<small>${missing ? 'Missing records are not inferred or fabricated.' : 'Linked records are not independently verified.'}</small></div>
+    <h3>${evidenceSelection ? 'Selected development record' : 'Supporting evidence'}</h3>
+    ${records.map(n => `<article class="record ${n.status === 'missing' ? 'missing' : ''}"><button type="button" class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(typeof n.source === 'string' && n.source ? n.source : 'SOURCE NOT PROVIDED')}</div><p>${esc(n.content || n.description || 'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('') || '<div class="empty-inline">No development records reachable from this node.</div>'}
+    <h3>${evidenceSelection ? 'Affected targets · reverse trace' : 'Decision path'}</h3>
+    <div class="path">${links.map(nodeButton).join('') || '<p class="muted">No linked records in this snapshot.</p>'}</div>
+    ${evidenceSelection && recordContext.length ? `<h3>Linked development records</h3><div class="path">${recordContext.map(nodeButton).join('')}</div>` : ''}
+    ${!evidenceSelection ? `<h3>Logical dependencies</h3><div class="path">${dependencies.map(nodeButton).join('') || '<p class="muted">No linked dependencies in this snapshot.</p>'}</div>` : ''}
+    ${pinned(node.id) ? '<p class="local-pin-reference"><strong>Local pin.</strong> Kept in this page only. Not a graph link or development evidence.</p>' : ''}
+  `;
+
+  directLinksMount.innerHTML = `
+    <h3>Incoming links (${incoming.length})</h3>
+    <div class="path">${incoming.map(edge => linkButton(edge.from, edge.type)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
+    <h3>Outgoing links (${outgoing.length})</h3>
+    <div class="path">${outgoing.map(edge => linkButton(edge.to, edge.type)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
+  `;
   wire();
 }
-const impactPanel=document.querySelector<HTMLElement>('#impact-panel')!;
-let impactNode:Node|undefined;
-let impactRequest:AbortController|undefined;
 
-function clearImpact(){
+let impactNode: Node | undefined;
+let impactRequest: AbortController | undefined;
+
+function clearImpact() {
   impactRequest?.abort();
-  impactNode=undefined;
-  impactPanel.hidden=true;
+  impactNode = undefined;
+  impactPanel.hidden = true;
   impactPanel.replaceChildren();
 }
-function renderImpactControl(){
-  const node=version.nodes.find(n=>n.id===selected);
-  if(impactNode===node)return;
+
+function renderImpactControl() {
+  const node = version.nodes.find(n => n.id === selected);
+  if (impactNode === node) return;
   clearImpact();
-  if(!node||isRecord(node))return;
-  impactNode=node;
-  impactPanel.hidden=false;
-  impactPanel.innerHTML=`<button type="button" id="find-dependents">Find dependents</button>
+  if (!node || isRecord(node)) return;
+  impactNode = node;
+  impactPanel.hidden = false;
+  impactPanel.innerHTML = `<button type="button" id="find-dependents">Find dependents</button>
     <span class="muted">of ${esc(nodeCaption(node))}</span>
     <p id="impact-status" class="muted" role="status"></p>
     <div id="impact-results"></div>`;
-  const button=impactPanel.querySelector<HTMLButtonElement>('#find-dependents')!;
-  const status=impactPanel.querySelector<HTMLElement>('#impact-status')!;
-  const results=impactPanel.querySelector<HTMLElement>('#impact-results')!;
-  const snapshot=version;
-  button.onclick=async()=>{
+  const button = impactPanel.querySelector<HTMLButtonElement>('#find-dependents')!;
+  const status = impactPanel.querySelector<HTMLElement>('#impact-status')!;
+  const results = impactPanel.querySelector<HTMLElement>('#impact-results')!;
+  const snapshot = version;
+  button.onclick = async () => {
     impactRequest?.abort();
-    const request=impactRequest=new AbortController();
-    const live=()=>!request.signal.aborted&&results.isConnected;
+    const request = (impactRequest = new AbortController());
+    const live = () => !request.signal.aborted && results.isConnected;
     results.replaceChildren();
-    status.textContent='Finding dependents in this snapshot…';
-    try{
-      const impact=await loadImpact(snapshot.id,node.id,request.signal);
-      if(!live())return;
-      const byId=new Map(snapshot.nodes.map(item=>[item.id,item]));
-      if(impact.items.some(item=>!byId.has(item.id)))throw new Error('Dependency response contains objects outside this snapshot.');
-      status.textContent=impact.items.length
+    status.textContent = 'Finding dependents in this snapshot…';
+    try {
+      const impact = await loadImpact(snapshot.id, node.id, request.signal);
+      if (!live()) return;
+      const byId = new Map(snapshot.nodes.map(item => [item.id, item]));
+      if (impact.items.some(item => !byId.has(item.id))) throw new Error('Dependency response contains objects outside this snapshot.');
+      status.textContent = impact.items.length
         ? `Showing ${impact.items.length} of ${impact.total} potential structural dependents within ${impact.maxHops} hops.`
         : `No structural dependents found within ${impact.maxHops} hops in this snapshot.`;
-      results.innerHTML=`<p class="muted">Follows recorded incoming logic links. This does not show which objects changed or what caused a change.</p>
-        <div class="path">${impact.items.map(item=>`<button type="button" data-node="${esc(item.id)}">
-          <i class="dot" style="background:${nodeColor(byId.get(item.id)!)}"></i>${esc(item.label)}
-          <span>${esc(item.kind)} · ${item.hops} ${item.hops===1?'hop':'hops'}</span>
+      results.innerHTML = `<p class="muted">Follows recorded incoming logic links. This does not show which objects changed or what caused a change.</p>
+        <div class="path">${impact.items.map(item => `<button type="button" data-node="${esc(item.id)}">
+          <i class="dot" style="background:${nodeColor(byId.get(item.id)!)}"></i><span class="node-btn-label">${esc(item.label)}</span>
+          <span class="node-btn-kind">${esc(item.kind)} · ${item.hops} ${item.hops === 1 ? 'hop' : 'hops'}</span>
         </button>`).join('')}</div>`;
       wire();
-    }catch(error){
-      if(live())status.textContent=error instanceof Error?error.message:'Dependency lookup unavailable.';
+    } catch (error) {
+      if (live()) status.textContent = error instanceof Error ? error.message : 'Dependency lookup unavailable.';
     }
   };
 }
 
-function nodeFor(index:number){const ids=['target:hero','target:cta','target:flow-review'];return version.nodes.find(n=>n.id===ids[index]);}
-let generation=0;
-let projectQuery='';
-let projectRequest:AbortController|undefined;
-function renderProjectMap(){
-  viewer.innerHTML=`<div class="flow-caption">PROJECT MAP / SELECTED SNAPSHOT</div>
+function nodeFor(index: number) {
+  const ids = ['target:hero', 'target:cta', 'target:flow-review'];
+  return version.nodes.find(n => n.id === ids[index]);
+}
+
+let generation = 0;
+let projectQuery = '';
+let projectRequest: AbortController | undefined;
+
+function renderProjectMap() {
+  viewer.innerHTML = `<div class="artboard-stage">
     <section class="project-map" aria-label="Project search">
       <form id="project-search">
-        <label>Search project objects<input name="q" type="search" value="${esc(projectQuery)}" placeholder="Label, ID, or source"></label>
+        <label><span class="sr-only">Search project objects</span><input name="q" type="search" value="${esc(projectQuery)}" placeholder="Search label, ID, or source…"></label>
         <button type="submit">Search</button>
-        <button type="button" id="project-logic">Inspect Logic ↗</button>
+        <button type="button" id="project-logic">2D Logic ↗</button>
       </form>
-      <p class="muted">Select an object to open it in the Evidence desk. Inspect Logic opens that same object in the 2D map.</p>
-      <p id="project-status" role="status"></p>
+      <p id="project-status" class="muted" role="status"></p>
       <div id="project-results"></div>
-    </section>`;
-  const form=viewer.querySelector<HTMLFormElement>('#project-search')!;
-  const input=form.querySelector<HTMLInputElement>('input')!;
-  const status=viewer.querySelector<HTMLParagraphElement>('#project-status')!;
-  const results=viewer.querySelector<HTMLDivElement>('#project-results')!;
-  const logic=viewer.querySelector<HTMLButtonElement>('#project-logic')!;
-  logic.disabled=!selected;
-  logic.onclick=inspectLogic;
-  const snapshotId=version.id;
-  const ids=new Set(version.nodes.map(node=>node.id));
-  async function search(query:string){
+    </section>
+  </div>`;
+  const form = viewer.querySelector<HTMLFormElement>('#project-search')!;
+  const input = form.querySelector<HTMLInputElement>('input')!;
+  const status = viewer.querySelector<HTMLParagraphElement>('#project-status')!;
+  const results = viewer.querySelector<HTMLDivElement>('#project-results')!;
+  const logic = viewer.querySelector<HTMLButtonElement>('#project-logic')!;
+  logic.disabled = !selected;
+  logic.onclick = inspectLogic;
+  const snapshotId = version.id;
+  const ids = new Set(version.nodes.map(node => node.id));
+  async function search(query: string) {
     projectRequest?.abort();
-    const request=projectRequest=new AbortController();
-    const live=()=>!request.signal.aborted&&results.isConnected;
+    const request = (projectRequest = new AbortController());
+    const live = () => !request.signal.aborted && results.isConnected;
     results.replaceChildren();
-    status.textContent='Loading project index…';
-    try{
-      const data=await loadProjectIndex(snapshotId,query,request.signal);
-      if(!live())return;
-      if(data.items.some(item=>!ids.has(item.id)))throw new Error('Project index contains objects outside the selected snapshot.');
-      if(!data.items.length){
-        status.textContent=data.query?'No matching objects. Clear the search for an overview.':'No indexed objects in this snapshot.';
+    status.textContent = 'Loading project index…';
+    try {
+      const data = await loadProjectIndex(snapshotId, query, request.signal);
+      if (!live()) return;
+      if (data.items.some(item => !ids.has(item.id))) throw new Error('Project index contains objects outside the selected snapshot.');
+      if (!data.items.length) {
+        status.textContent = data.query ? 'No matching objects. Clear search for overview.' : 'No indexed objects in this snapshot.';
         return;
       }
-      status.textContent=(data.query?'Search results: ':'Snapshot overview: ')+data.items.length+' of '+data.total+' objects';
-      const groups=new Map<string,typeof data.items>();
-      for(const item of data.items){
-        const group=groups.get(item.kind);
-        if(group)group.push(item);
-        else groups.set(item.kind,[item]);
+      status.textContent = (data.query ? 'Search results: ' : 'Snapshot overview: ') + data.items.length + ' of ' + data.total + ' objects';
+      const groups = new Map<string, typeof data.items>();
+      for (const item of data.items) {
+        const g = groups.get(item.kind);
+        if (g) g.push(item);
+        else groups.set(item.kind, [item]);
       }
-      results.innerHTML=Array.from(groups,([kind,items])=>`<section><h3>${esc(kind)}</h3>
-        <div class="project-items">${items.map(item=>`<button type="button" data-node="${esc(item.id)}">
+      results.innerHTML = Array.from(groups, ([kind, items]) => `<section><h3>${esc(kind)}</h3>
+        <div class="project-items">${items.map(item => `<button type="button" data-node="${esc(item.id)}">
           <strong>${esc(nodeCaption(item))}</strong><code>${esc(item.id)}</code>
-          ${item.source?`<small>${esc(item.source)}</small>`:''}</button>`).join('')}</div></section>`).join('');
-      if(selected)choose(selected);
-    }catch(error){
-      if(live())status.textContent=error instanceof Error?error.message:'Project index unavailable.';
+          ${item.source ? `<small>${esc(item.source)}</small>` : ''}</button>`).join('')}</div></section>`).join('');
+      wire();
+      if (selected) choose(selected, false);
+    } catch (error) {
+      if (live()) status.textContent = error instanceof Error ? error.message : 'Project index unavailable.';
     }
   }
-  form.onsubmit=event=>{
+  form.onsubmit = event => {
     event.preventDefault();
-    projectQuery=input.value;
+    projectQuery = input.value;
     void search(projectQuery);
   };
   void search(projectQuery);
 }
-async function renderView(){if(!bundle)return;projectRequest?.abort();clearImpact();generation++;const gen=generation;updateContext=undefined;viewer.className=mode;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',(b as HTMLElement).dataset.mode===mode));
-const targets=version.nodes.filter(n=>n.kind==='target');document.querySelector('#targets')!.innerHTML=version.nodes.map(nodeButton).join('');
-const initial=version.nodes.some(node=>node.id===selected)?selected:targets[0]?.id||version.nodes[0]?.id||'';
-selected=initial;
-document.querySelector('.top-right .badge')!.textContent=previewMode==='assembly-demo'&&version.capture==null
-  ?'BUILT-IN SYNTHETIC DEMO':'LOCAL READ-ONLY REVIEW';
-renderFinding();
-if(mode==='html'){
-  if(version.capture!=null){
-    renderCapture();
-  }else if(canRunAssembly()){
-  const hero=nodeFor(0),cta=nodeFor(1),flow=nodeFor(2);
-  viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / launch-preview</span><b>RUNNABLE PROTOTYPE</b></div>
-    <div class="mock">
-      <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
-      <button class="hero-anchor canvas-pin-target" data-node="${esc(hero?.id||'')}"><span class="anchor-label">${esc(hero?.id||'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label||'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
-      <section class="assembly-workbench" aria-label="Runnable assembly">
-        <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
-        <div class="assembly-actions">
-          <button type="button" class="mock-cta canvas-pin-target" id="run-assembly" data-canvas-action data-node="${esc(cta?.id||'')}">${esc(cta?.label||'Auto-assemble')}</button>
-          <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
-          <button type="button" class="assembly-control" id="inspect-logic" data-canvas-action data-node="${esc(cta?.id||'')}">Inspect Logic ↗</button>
-        </div>
-        <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
-      </section>
-      <button class="mock-card canvas-pin-target" data-node="${esc(flow?.id||'')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label||'Review before you publish')}</strong><span>${version.id==='v1'?'Confirm placement → Check the join':'Validate edge contact → Confirm placement'}</span></button>
-      <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
-    </div>${dock}`;
-  wireAssembly();
-  }else{
-    viewer.innerHTML=`<div class="browser-bar"><i></i><i></i><i></i><span>demo.local / artifact-preview</span><b>READ-ONLY PREVIEW</b></div>
-      <div class="mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
-      ${targets.map(target=>`<button class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description||target.id)}</span></button>`).join('')}</div>${dock}`;
-  }
-  wireCanvasDock();
-}
-if(mode==='project')renderProjectMap();
-if(mode==='flow'){viewer.innerHTML='<div class="flow-caption">MERMAID / stable target anchors</div><div id="diagram" class="diagram"></div>';const diagram=document.querySelector<HTMLDivElement>('#diagram')!;try{const {default:mermaid}=await import('mermaid');if(gen!==generation)return;mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'dark',themeVariables:{primaryColor:'#1c3241',primaryTextColor:'#e5edf3',primaryBorderColor:'#62d2c1',lineColor:'#697e91',fontFamily:'system-ui'}});const safeLabel=(s:string)=>s.replace(/["<>\[\]{}]/g,'');const schematic=canRunAssembly()?'\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm':'';const chart='flowchart TD\n'+targets.map((n,i)=>`n${i}["${safeLabel(n.label)}"]`).join('\n')+schematic;const result=await mermaid.render(`flow${gen}`,chart);if(gen!==generation)return;diagram.innerHTML=result.svg;diagram.querySelectorAll<SVGGElement>('g.node').forEach(el=>{const m=el.id.match(/flowchart-n(\d+)-/);if(m&&targets[+m[1]]){el.dataset.node=targets[+m[1]].id;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',targets[+m[1]].label);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}}}});}catch{diagram.innerHTML='<p>Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>'+targets.map(n=>`<button data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');}}
 
-if(mode==='logic'||mode==='context'){
-  viewer.innerHTML=`<div class="flow-caption">${mode==='logic'?'2D / LOGIC MAP':'3D / CLASSIFIED CONTEXT'} <span>${mode==='logic'?'select a node to refocus':'drag to orbit · scroll to zoom'}</span></div>
-  <div class="graph-tools"><label>Relationships <select id="graph-filter"><option value="all">All</option><option value="logic">Logic</option><option value="evidence">Development Evidence</option></select></label><span id="graph-scope"></span></div>
-  ${canRunAssembly()?'<section id="runtime-observations" class="runtime-observations graph-runtime" aria-label="Runtime observations" aria-live="polite"></section>':''}
-  <div id="${mode==='logic'?'logic-map':'scene'}"></div><div id="graph-relationships"></div>`;
-  renderAssembly();
-  const select=document.querySelector<HTMLSelectElement>('#graph-filter')!;
-  select.value=filter;
-  select.onchange=()=>{
-    filter=select.value as GraphFilter;
-    if(mode==='logic')renderLogicMap();
-    else {renderRelationships();updateContext?.();}
-    choose(selected);
-  };
-  if(mode==='logic')renderLogicMap();
-  else {
-    renderRelationships();
-    wire();
-    if(initial)choose(initial);
-    try{await render3D(gen);}catch{if(gen===generation)document.querySelector('#scene')!.innerHTML='<div class="empty">3D rendering is unavailable in this browser. The relationship list and node buttons remain usable.</div>';}
-  }
-}
-if(gen!==generation)return;
-wire();
-if(selected)choose(selected);
-else {renderFinding();detail.innerHTML='<p>No nodes in this snapshot.</p>';document.querySelector('#count')!.textContent='00';}
-}
+const layers = ['Surface', 'Logic & design', 'Development evidence'];
+const currentGraph = () => neighborhood(version, selected, filter);
 
-const layers = ['Surface','Logic & design','Development evidence'];
-const currentGraph=()=>neighborhood(version,selected,filter);
-function renderRelationships(){
-  const {nodes,edges,limited}=currentGraph();
-  const byId=new Map(nodes.map(n=>[n.id,n]));
-  document.querySelector('#graph-scope')!.textContent=`${nodes.length} nodes · ${edges.length} edges · up to 2 hops${limited?' · limited view':''}`;
-  document.querySelector('#graph-relationships')!.innerHTML=`<details class="graph-links" open><summary>Relationship list</summary>${edges.map(e=>`<div class="graph-link"><button data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)} →</code><button data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('')||'<p class="muted">No connections match this filter for the selected node.</p>'}</details>`;
+function renderRelationships() {
+  const { nodes, edges, limited } = currentGraph();
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const scope = document.querySelector('#graph-scope');
+  if (scope) scope.textContent = `${nodes.length} nodes · ${edges.length} edges${limited ? ' · 2-hop' : ''}`;
+  const relMount = document.querySelector('#graph-relationships');
+  if (relMount) {
+    relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
+  }
   wire();
 }
-function renderLogicMap(){
-  const {nodes,edges}=currentGraph();
-  const rows=layers.map((_,i)=>nodes.filter(n=>group(n)===i));
-  const width=780, height=Math.max(285,80+Math.max(...rows.map(row=>row.length))*66);
-  const positions=new Map<string,{x:number;y:number}>();
-  rows.forEach((row,i)=>row.forEach((n,j)=>positions.set(n.id,{x:135+i*255,y:78+64*j})));
-  const connections=edges.map((e,i)=>{
-    const a=positions.get(e.from)!,b=positions.get(e.to)!,color=edgeColor(e),delta=(i%5-2)*5;
-    const sameColumn=a.x===b.x;
-    const ax=a.x+(sameColumn?87:Math.sign(b.x-a.x)*87),bx=b.x+(sameColumn?87:-Math.sign(b.x-a.x)*87);
-    const bend=sameColumn?ax+20+Math.abs(delta):(ax+bx)/2+delta;
-    const self=e.from===e.to;
-    const ay=a.y+delta+(self?-8:0),by=b.y+delta+(self?8:0);
-    const labelY=self?ay-10:(ay+by)/2-4+delta;
-    return `<g><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity=".66" stroke-width="1.25" ${edgeGroup(e)==='evidence'?'stroke-dasharray="4 3"':''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}</text></g>`;
+
+function renderLogicMap() {
+  const { nodes, edges } = currentGraph();
+  const rows = layers.map((_, i) => nodes.filter(n => group(n) === i));
+  const width = 840;
+  const height = Math.max(340, 100 + Math.max(1, ...rows.map(row => row.length)) * 74);
+  const positions = new Map<string, { x: number; y: number }>();
+  rows.forEach((row, i) => row.forEach((n, j) => positions.set(n.id, { x: 145 + i * 275, y: 92 + 72 * j })));
+
+  const connections = edges.map((e, i) => {
+    const a = positions.get(e.from)!;
+    const b = positions.get(e.to)!;
+    const color = edgeColor(e);
+    const delta = ((i % 5) - 2) * 6;
+    const sameColumn = a.x === b.x;
+    const ax = a.x + (sameColumn ? 92 : Math.sign(b.x - a.x) * 92);
+    const bx = b.x + (sameColumn ? 92 : -Math.sign(b.x - a.x) * 92);
+    const bend = sameColumn ? ax + 24 + Math.abs(delta) : (ax + bx) / 2 + delta;
+    const self = e.from === e.to;
+    const ay = a.y + delta + (self ? -8 : 0);
+    const by = b.y + delta + (self ? 8 : 0);
+    const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta;
+    const active = e.from === selected || e.to === selected;
+    return `<g class="map-edge ${active ? 'is-active' : ''}"><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity="${active ? '0.92' : '0.45'}" stroke-width="${active ? '1.8' : '1.25'}" ${edgeGroup(e) === 'evidence' ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}</text></g>`;
   }).join('');
-  const trunc=(s:string,len:number)=>s.length>len?s.slice(0,len-1)+'…':s;
-  const cards=nodes.map(n=>{
-    const {x,y}=positions.get(n.id)!;
-    const caption=nodeCaption(n);
-    return `<g class="map-node" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}" transform="translate(${x-87} ${y-22})"><title>${esc(caption)} · ${esc(n.id)}</title><rect width="174" height="44" rx="6" stroke="${nodeColor(n)}"/><text x="10" y="15" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="10" y="32" class="map-title">${esc(trunc(caption,25))}</text></g>`;
+
+  const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
+  const cards = nodes.map(n => {
+    const { x, y } = positions.get(n.id)!;
+    const caption = nodeCaption(n);
+    return `<g class="map-node" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}" transform="translate(${x - 92} ${y - 25})"><title>${esc(caption)} · ${esc(n.id)}</title><rect width="184" height="50" rx="10" stroke="${nodeColor(n)}"/><text x="12" y="18" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="12" y="36" class="map-title">${esc(trunc(caption, 24))}</text></g>`;
   }).join('');
-  const mount=document.querySelector('#logic-map')!;
-  mount.innerHTML=`<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94aabd"/></marker></defs>${layers.map((label,i)=>`<rect class="map-column" x="${i*255+15}" y="11" width="240" height="${height-23}" rx="8"/><text class="map-layer" text-anchor="middle" x="${i*255+135}" y="36">${label}</text>`).join('')}${connections}${cards}</svg>`;
-  mount.querySelectorAll<SVGGElement>('[data-node]').forEach(el=>{
-    el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose(el.dataset.node!);}};
+
+  const mount = document.querySelector('#logic-map')!;
+  mount.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94aabd"/></marker></defs>${layers.map((label, i) => `<rect class="map-column" x="${i * 275 + 18}" y="14" width="254" height="${height - 28}" rx="14"/><text class="map-layer" text-anchor="middle" x="${i * 275 + 145}" y="42">${label}</text>`).join('')}${connections}${cards}</svg>`;
+  mount.querySelectorAll<SVGGElement>('[data-node]').forEach(el => {
+    el.onkeydown = e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        choose(el.dataset.node!, true);
+      }
+    };
   });
   renderRelationships();
-
 }
 
-let cleanup3D:(()=>void)|undefined;
-async function render3D(gen:number){
-  const THREE=await import('three');
-  const {OrbitControls}=await import('three/addons/controls/OrbitControls.js');
-  if(gen!==generation)return;
-  const mount=document.querySelector<HTMLDivElement>('#scene')!;
-  const scene=new THREE.Scene();
-  scene.background=new THREE.Color('#101923');
-  const camera=new THREE.PerspectiveCamera(44,1,.1,160);
-  camera.position.set(10,11,16);
-  const renderer=new THREE.WebGLRenderer({antialias:true});
-  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
-  mount.append(renderer.domElement);
-  renderer.domElement.setAttribute('aria-label','Interactive classified relationship graph');
-  const controls=new OrbitControls(camera,renderer.domElement);
-  controls.target.set(0,0,0);
-  controls.update();
-  const graph=new THREE.Group();
-  scene.add(graph);
-  let resources:{dispose:()=>void}[]=[];
-  let objects:InstanceType<typeof THREE.Mesh>[]=[];
-  const clear=()=>{graph.clear();resources.forEach(resource=>resource.dispose());resources=[];objects=[];};
-  const render=()=>{if(gen===generation)renderer.render(scene,camera);};
-  const sprite=(text:string, color:string, scale:number)=>{
-    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=96;
-    const ctx=canvas.getContext('2d')!;
-    ctx.font='32px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='rgba(13,22,32,.94)';
-    const width=Math.min(630,ctx.measureText(text).width+30);ctx.fillRect((640-width)/2,18,width,60);
-    ctx.fillStyle=color;ctx.fillText(text,320,48,610);
-    const texture=new THREE.CanvasTexture(canvas);
-    const mat=new THREE.SpriteMaterial({map:texture,depthTest:false});
-    const item=new THREE.Sprite(mat);item.scale.set(scale,scale*.15,1);
-    resources.push(texture,mat);graph.add(item);return item;
-  };
-  const rebuild=()=>{
-    clear();
-    const {nodes,edges}=currentGraph();
-    const positions=new Map<string,InstanceType<typeof THREE.Vector3>>();
-    layers.forEach((title,layer)=>{
-      const members=nodes.filter(n=>group(n)===layer),x=(layer-1)*4.5;
-      const geo=new THREE.PlaneGeometry(3.9,Math.max(3,members.length*1.4));
-      const mat=new THREE.MeshBasicMaterial({color:['#67ddc8','#9b94ff','#f4bb6d'][layer],transparent:true,opacity:.1,side:THREE.DoubleSide});
-      const plane=new THREE.Mesh(geo,mat);
-      resources.push(geo,mat);plane.rotation.x=-Math.PI/2;plane.position.set(x,-.65,0);graph.add(plane);
-      const layerLabel=sprite(title,'#acc0d1',3.7);
-      layerLabel.position.set(x,-.05,-Math.max(1.9,members.length*.72+.4));
-      members.forEach((node,i)=>{
-        const pos=new THREE.Vector3(x,0,(i-(members.length-1)/2)*1.4);
-        positions.set(node.id,pos);
-        const g=new THREE.BoxGeometry(.74,.45,.74),m=new THREE.MeshBasicMaterial({color:nodeColor(node)});
-        const mesh=new THREE.Mesh(g,m);
-        resources.push(g,m);mesh.position.copy(pos);mesh.userData.id=node.id;
-        mesh.scale.setScalar(node.id===selected?1.45:1);
-        objects.push(mesh);graph.add(mesh);
-        const label=sprite(nodeCaption(node),nodeColor(node),3.3);
-        label.position.copy(pos);label.position.y+=.74;
+async function renderView() {
+  if (!bundle) return;
+  projectRequest?.abort();
+  clearImpact();
+  generation++;
+  const gen = generation;
+  scene3D?.dispose();
+  scene3D = undefined;
+  viewer.className = `canvas-stage mode-${mode}`;
+  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', (b as HTMLElement).dataset.mode === mode));
+
+  const targets = version.nodes.filter(n => n.kind === 'target');
+  document.querySelector('#targets')!.innerHTML = version.nodes.map(nodeButton).join('');
+  document.querySelector('#graph-relationships')!.innerHTML = '';
+
+  const initial = version.nodes.some(n => n.id === selected) ? selected : targets[0]?.id || version.nodes[0]?.id || '';
+  selected = initial;
+
+  const isDemo = previewMode === 'assembly-demo' && version.capture == null;
+  document.querySelector('#mode-badge')!.textContent = isDemo ? 'DEMO' : 'READ-ONLY';
+  document.querySelector('#mode-dot')!.classList.toggle('is-demo', isDemo);
+
+  renderFinding();
+  renderBottomDock();
+
+  if (mode === 'html') {
+    if (version.capture != null) {
+      renderCapture();
+    } else if (canRunAssembly()) {
+      const hero = nodeFor(0);
+      const cta = nodeFor(1);
+      const flow = nodeFor(2);
+      viewer.innerHTML = `<div class="artboard-stage">
+        <div class="artboard-card mock">
+          <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
+          <button type="button" class="hero-anchor canvas-pin-target" data-node="${esc(hero?.id || '')}"><span class="anchor-label">${esc(hero?.id || 'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label || 'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
+          <section class="assembly-workbench" aria-label="Runnable assembly">
+            <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
+            <div class="assembly-actions">
+              <button type="button" class="mock-cta canvas-pin-target" id="run-assembly" data-canvas-action data-node="${esc(cta?.id || '')}">${esc(cta?.label || 'Auto-assemble')}</button>
+              <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
+              <button type="button" class="assembly-control" id="inspect-logic" data-canvas-action data-node="${esc(cta?.id || '')}">Inspect Logic ↗</button>
+            </div>
+            <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
+          </section>
+          <button type="button" class="mock-card canvas-pin-target" data-node="${esc(flow?.id || '')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label || 'Review before you publish')}</strong><span>${version.id === 'v1' ? 'Confirm placement → Check the join' : 'Validate edge contact → Confirm placement'}</span></button>
+          <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
+        </div>
+      </div>`;
+      wireAssembly();
+    } else {
+      viewer.innerHTML = `<div class="artboard-stage">
+        <div class="artboard-card mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
+        ${targets.map(target => `<button type="button" class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description || target.id)}</span></button>`).join('')}</div>
+      </div>`;
+    }
+    renderBottomDock();
+  }
+
+  if (mode === 'project') renderProjectMap();
+
+  if (mode === 'flow') {
+    viewer.innerHTML = '<div class="artboard-stage"><div id="diagram" class="diagram"></div></div>';
+    const diagram = document.querySelector<HTMLDivElement>('#diagram')!;
+    try {
+      const { default: mermaid } = await import('mermaid');
+      if (gen !== generation) return;
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        theme: 'dark',
+        themeVariables: {
+          primaryColor: '#162433',
+          primaryTextColor: '#e5edf3',
+          primaryBorderColor: '#67ddc8',
+          lineColor: '#697e91',
+          fontFamily: 'Inter, system-ui, sans-serif',
+        },
       });
-    });
-    edges.forEach((e,i)=>{
-      const a=positions.get(e.from),b=positions.get(e.to);
-      if(!a||!b)return;
-      const color=edgeColor(e),mid=a.clone().lerp(b,.5);
-      const offset=.38+(i%4)*.2;
-      const bend=mid.clone().add(new THREE.Vector3(e.from===e.to?.68:0,offset,e.from===e.to?.53:0));
-      const direction=b.clone().sub(bend);
-      const length=direction.length();
-      if(length>0){
-        const shaft=new THREE.ArrowHelper(direction.normalize(),bend,Math.max(.18,length-.35),color,.27,.16);
-        resources.push(...[shaft.line.material,shaft.cone.material].flat());
-        graph.add(shaft);
+      const safeLabel = (s: string) => s.replace(/["<>\[\]{}]/g, '');
+      const schematic = canRunAssembly() ? '\nconfirm["Confirm placement · Demo step"]\nn0 --> n1 --> n2 --> confirm' : '';
+      const chart = 'flowchart TD\n' + targets.map((n, i) => `n${i}["${safeLabel(n.label)}"]`).join('\n') + schematic;
+      const result = await mermaid.render(`flow${gen}`, chart);
+      if (gen !== generation) return;
+      diagram.innerHTML = result.svg;
+      diagram.querySelectorAll<SVGGElement>('g.node').forEach(el => {
+        const m = el.id.match(/flowchart-n(\d+)-/);
+        if (m && targets[+m[1]]) {
+          el.dataset.node = targets[+m[1]].id;
+          el.setAttribute('tabindex', '0');
+          el.setAttribute('role', 'button');
+          el.setAttribute('aria-label', targets[+m[1]].label);
+          el.onkeydown = e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              choose(el.dataset.node!, true);
+            }
+          };
+        }
+      });
+    } catch {
+      diagram.innerHTML = '<p class="muted">Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>' + targets.map(n => `<button type="button" data-node="${esc(n.id)}">${esc(n.label)}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');
+    }
+  }
+
+  if (mode === 'logic') {
+    viewer.innerHTML = '<div class="artboard-stage"><div id="logic-map"></div></div>';
+    renderLogicMap();
+  }
+
+  if (mode === 'context') {
+    viewer.innerHTML = '<div id="scene" class="scene-full"></div>';
+    renderRelationships();
+    wire();
+    if (initial) choose(initial, false);
+    try {
+      const { mountScene3D } = await import('./scene3d');
+      if (gen !== generation) return;
+      const mount = document.querySelector<HTMLDivElement>('#scene')!;
+      scene3D = mountScene3D(mount, id => choose(id, true));
+      scene3D.rebuild(currentGraph(), selected, 'none');
+    } catch {
+      if (gen === generation) {
+        document.querySelector('#scene')!.innerHTML = '<div class="artboard-stage"><div class="artboard-card empty-card">3D rendering is unavailable in this browser. Open Nodes to inspect relationships.</div></div>';
       }
-      const geom=new THREE.BufferGeometry().setFromPoints([a,bend]);
-      const mat=new THREE.LineBasicMaterial({color,transparent:true,opacity:.65});
-      resources.push(geom,mat);graph.add(new THREE.Line(geom,mat));
-      const label=sprite(e.type,color,2.5);
-      label.position.copy(bend);label.position.y+=.19;
-    });
-    render();
-  };
-  const raycaster=new THREE.Raycaster(),pointer=new THREE.Vector2();
-  let downX=0,downY=0;
-  renderer.domElement.onpointerdown=e=>{downX=e.clientX;downY=e.clientY;};
-  renderer.domElement.onpointerup=e=>{
-    if(Math.hypot(e.clientX-downX,e.clientY-downY)>5)return;
-    const rect=renderer.domElement.getBoundingClientRect();
-    pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);
-    raycaster.setFromCamera(pointer,camera);
-    const hit=raycaster.intersectObjects(objects)[0];if(hit)choose(hit.object.userData.id);
-  };
-  const resize=()=>{const w=mount.clientWidth,h=mount.clientHeight;camera.aspect=w/Math.max(1,h);camera.zoom=Math.min(1,Math.max(.4,camera.aspect/.85));camera.updateProjectionMatrix();renderer.setSize(w,h);render();};
-  const ro=new ResizeObserver(resize);
-  ro.observe(mount);controls.addEventListener('change',render);updateContext=rebuild;
-  cleanup3D=()=>{ro.disconnect();controls.dispose();clear();renderer.dispose();};
-  try{resize();rebuild();}catch(error){cleanup3D();cleanup3D=undefined;updateContext=undefined;throw error;}
-}
-document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.onclick=()=>{cleanup3D?.();cleanup3D=undefined;mode=b.dataset.mode!;void renderView();});
-document.querySelector<HTMLSelectElement>('#version')!.onchange=e=>{if(!bundle)return;cleanup3D?.();cleanup3D=undefined;version=bundle.versions.find(v=>v.id===(e.target as HTMLSelectElement).value)!;if(!version.nodes.some(n=>n.id===selected))selected=version.nodes.find(n=>n.kind==='target')?.id||'';void renderView();};
-async function init(){
-  try{
-    const response=await fetch('/api/bundle',{headers:{Accept:'application/json'}});
-    if(!response.ok)throw new Error(`HTTP ${response.status}`);
-    const loaded:Bundle=await response.json();
-    if(loaded?.schemaVersion!==1||!Array.isArray(loaded.versions)||!loaded.versions.length)throw new Error('Expected schemaVersion 1 with nonempty versions');
-    bundle=loaded;
-    previewMode=response.headers.get('X-Preview-Mode');
-    version=bundle.versions.find(v=>v.id==='v2')??bundle.versions[0];
-    const select=document.querySelector<HTMLSelectElement>('#version')!;
-    select.innerHTML=bundle.versions.map(v=>`<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
-    select.value=version.id;
-    await renderView();
-  }catch(e){
-    viewer.innerHTML=`<div class="empty"><h2>Bundle could not be loaded</h2><p>${esc(String(e))}</p><p>Check the local bundle server and reload. No synthetic evidence has been substituted.</p></div>`;
-    detail.textContent='No data loaded.';
+    }
+  }
+
+  if (gen !== generation) return;
+  wire();
+  if (selected) choose(selected, false);
+  else {
+    renderFinding();
+    detail.innerHTML = '<p class="muted">No nodes in this snapshot.</p>';
+    document.querySelector('#count')!.textContent = '00';
   }
 }
+
+document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b => {
+  b.onclick = () => {
+    mode = b.dataset.mode!;
+    void renderView();
+  };
+});
+
+document.querySelector<HTMLSelectElement>('#version')!.onchange = e => {
+  if (!bundle) return;
+  version = bundle.versions.find(v => v.id === (e.target as HTMLSelectElement).value)!;
+  if (!version.nodes.some(n => n.id === selected)) selected = version.nodes.find(n => n.kind === 'target')?.id || '';
+  void renderView();
+};
+
+async function init() {
+  try {
+    const response = await fetch('/api/bundle', { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const loaded: Bundle = await response.json();
+    if (loaded?.schemaVersion !== 1 || !Array.isArray(loaded.versions) || !loaded.versions.length) {
+      throw new Error('Expected schemaVersion 1 with nonempty versions');
+    }
+    bundle = loaded;
+    previewMode = response.headers.get('X-Preview-Mode');
+    version = bundle.versions.find(v => v.id === 'v2') ?? bundle.versions[0];
+    const select = document.querySelector<HTMLSelectElement>('#version')!;
+    select.innerHTML = bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
+    select.value = version.id;
+    await renderView();
+  } catch (e) {
+    viewer.innerHTML = `<div class="artboard-stage"><div class="artboard-card empty-card"><h2>Bundle could not be loaded</h2><p>${esc(String(e))}</p><p>Check the local bundle server and reload. No synthetic evidence has been substituted.</p></div></div>`;
+    detail.textContent = 'No data loaded.';
+  }
+}
+
 void init();
