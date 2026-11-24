@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    env, fmt, fs, io,
+    env, fmt, fs,
+    io::{self, Read},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -634,20 +635,23 @@ async fn get_bundle(State(state): State<ServerState>) -> impl IntoResponse {
 const MAX_BUNDLE_BYTES: u64 = 256 * 1024 * 1024;
 
 fn read_bundle(path: &Path) -> io::Result<Vec<u8>> {
-    let size = fs::metadata(path)
+    // Read with a hard ceiling instead of checking metadata first, so a file
+    // cannot grow past the cap between the check and the read.
+    let mut bytes = Vec::new();
+    fs::File::open(path)
         .map_err(|e| io::Error::new(e.kind(), format!("could not read {}: {e}", path.display())))?
-        .len();
-    if size > MAX_BUNDLE_BYTES {
+        .take(MAX_BUNDLE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| io::Error::new(e.kind(), format!("could not read {}: {e}", path.display())))?;
+    if bytes.len() as u64 > MAX_BUNDLE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "bundle {} is {size} bytes, over the {MAX_BUNDLE_BYTES}-byte limit",
+                "bundle {} is over the {MAX_BUNDLE_BYTES}-byte limit",
                 path.display()
             ),
         ));
     }
-    let bytes = fs::read(path)
-        .map_err(|e| io::Error::new(e.kind(), format!("could not read {}: {e}", path.display())))?;
     validate(&bytes).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidData,

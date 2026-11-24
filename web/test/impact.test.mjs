@@ -37,12 +37,19 @@ test('rejects wrong anchors, invalid hops and out-of-contract result limits',asy
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
   fetch.mock.mockImplementation(async()=>Response.json({...impact,maxHops:40}));
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
-  fetch.mock.mockImplementation(async()=>Response.json({...impact,items:Array(1025).fill(impact.items[0])}));
+  fetch.mock.mockImplementation(async()=>Response.json({...impact,items:Array(1025).fill(impact.items[0]),total:1025}));
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
   fetch.mock.mockImplementation(async()=>Response.json({...impact,candidates:[{...impact.candidates[0],id:objectId}]}));
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
   fetch.mock.mockImplementation(async()=>Response.json({...impact,candidatesTotal:0}));
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
+});
+
+test('accepts results within the bounded contract beyond the previous literals',async t=>{
+  const {signal}=new AbortController();
+  const wide={...impact,maxHops:8,items:Array(60).fill(impact.items[0]),total:60};
+  t.mock.method(globalThis,'fetch',async()=>Response.json(wide));
+  assert.deepEqual(await loadImpact(snapshotId,objectId,signal),wide);
 });
 
 test('a server without the candidate fields still parses, as an empty list',async t=>{
