@@ -23,6 +23,7 @@ let spaceHandle: SpaceHandle | undefined, spaceCompare = '', tourIndex = -1, tou
 let filter: GraphFilter = 'all';
 let previewMode: string | null = null;
 let canvasTool: CanvasTool = 'use';
+let activeCamPreset: CameraPreset = 'hero';
 let inspectorOpen = false;
 let inspectorTab: InspectorTab = 'overview';
 let nodesDrawerOpen = false;
@@ -58,12 +59,14 @@ app.innerHTML = `
       </nav>
 
       <div class="hud-pill hud-top-right">
-        <button type="button" id="toggle-nodes" class="hud-btn" aria-expanded="false" aria-controls="nodes-drawer">
-          Nodes
+        <button type="button" id="toggle-nodes" class="hud-btn" aria-expanded="false" aria-controls="nodes-drawer" aria-label="Nodes" title="Nodes">
+          <svg class="hud-icon" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1.5 3h9M1.5 6h9M1.5 9h6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/></svg>
+          <span class="hud-btn-label">Nodes</span>
         </button>
         <span class="hud-sep" aria-hidden="true"></span>
-        <button type="button" id="toggle-inspector" class="hud-btn" aria-expanded="false" aria-controls="inspector">
-          <span id="inspector-trigger-label">Details</span>
+        <button type="button" id="toggle-inspector" class="hud-btn" aria-expanded="false" aria-controls="inspector" aria-label="Details" title="Details">
+          <svg class="hud-icon" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><circle cx="6" cy="6" r="4.7" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6 5.6v2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="6" cy="3.3" r="0.9" fill="currentColor"/></svg>
+          <span id="inspector-trigger-label" class="hud-btn-label">Details</span>
           <span id="count" class="count-pill">00</span>
         </button>
       </div>
@@ -318,7 +321,11 @@ function renderAssembly() {
   }
   const start = document.querySelector<HTMLButtonElement>('#run-assembly');
   const reset = document.querySelector<HTMLButtonElement>('#reset-assembly');
-  if (start) start.disabled = canvasTool === 'use' && !!run;
+  if (start) {
+    start.disabled = canvasTool === 'use' && !!run;
+    start.classList.toggle('tool-inactive', canvasTool !== 'use');
+    start.title = canvasTool === 'use' ? '' : 'Select or pin only — switch to Use to run';
+  }
   if (reset) reset.disabled = canvasTool !== 'use' || !run;
 }
 
@@ -361,6 +368,12 @@ function activateCanvas(id?: string, action?: () => void) {
     if (!pins) {
       pins = new Set();
       canvasPins.set(version.id, pins);
+    }
+    if (pins.has(id)) {
+      pins.delete(id);
+      choose(id, false);
+      renderBottomDock();
+      return;
     }
     pins.add(id);
   }
@@ -409,10 +422,9 @@ function renderBottomDock() {
     const cameraButtons = mode === 'context' ? `
       <span class="hud-sep" aria-hidden="true"></span>
       <div class="dock-group" role="group" aria-label="3D camera presets">
-        <button type="button" data-cam-preset="hero">3D</button>
-        <button type="button" data-cam-preset="top">Top</button>
-        <button type="button" data-cam-preset="focus">Focus</button>
-        <button type="button" data-cam-preset="reset">Reset</button>
+        <button type="button" data-cam-preset="hero" aria-pressed="${activeCamPreset === 'hero'}">3D</button>
+        <button type="button" data-cam-preset="top" aria-pressed="${activeCamPreset === 'top'}">Top</button>
+        <button type="button" data-cam-preset="focus" aria-pressed="${activeCamPreset === 'focus'}">Focus</button>
       </div>
     ` : '';
     const runtimeBadge = canRunAssembly() ? `<span class="hud-sep" aria-hidden="true"></span><button type="button" id="dock-runtime-chip" class="dock-chip" aria-expanded="${runtimePopoverOpen}" aria-controls="runtime-popover"></button>` : '';
@@ -441,7 +453,12 @@ function renderBottomDock() {
       choose(selected, false);
     };
     bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(btn => {
-      btn.onclick = () => scene3D?.setPreset(btn.dataset.camPreset as CameraPreset);
+      btn.onclick = () => {
+        activeCamPreset = btn.dataset.camPreset as CameraPreset;
+        scene3D?.setPreset(activeCamPreset);
+        bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(other =>
+          other.setAttribute('aria-pressed', String(other === btn)));
+      };
     });
     const runtimeBtn = bottomDock.querySelector<HTMLButtonElement>('#dock-runtime-chip');
     if (runtimeBtn) runtimeBtn.onclick = () => setRuntimePopoverOpen(!runtimePopoverOpen);
@@ -514,7 +531,10 @@ function choose(id: string, openDetails = false) {
   const changed = selected !== id;
   const source = document.activeElement?.closest('[data-node]');
   const fromLinks = !!source?.closest('#links-pane');
-  const focusRegion = source?.closest('#viewer') ? viewer : source?.closest('#detail') ? detail : undefined;
+  const focusRegion = source?.closest('#viewer') ? viewer
+    : source?.closest('#detail') ? detail
+    : source?.closest('#nodes-drawer') ? nodesDrawer
+    : undefined;
   selected = id;
   renderDetail();
   renderImpactControl();
@@ -523,6 +543,9 @@ function choose(id: string, openDetails = false) {
   if (changed && mode === 'logic') renderLogicMap();
   if (changed && mode === 'context') {
     renderRelationships();
+    activeCamPreset = 'focus';
+    bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.camPreset === 'focus')));
     scene3D?.rebuild(currentGraph(), selected, 'focus');
   }
   if (changed && mode === 'space') {
@@ -556,6 +579,7 @@ function renderDetail() {
   const node = version.nodes.find(n => n.id === selected);
   if (!node) {
     inspectorTriggerLabel.textContent = 'Details';
+    toggleInspectorBtn.setAttribute('aria-label', 'Details');
     inspectorHeader.innerHTML = '<span class="eyebrow">No selection</span><h2>Select an object</h2>';
     detail.innerHTML = '<p class="muted">Select an element on the canvas to inspect its lineage.</p>';
     directLinksMount.innerHTML = '';
@@ -581,6 +605,7 @@ function renderDetail() {
   document.querySelector('#count')!.textContent = String(records.length).padStart(2, '0');
   const caption = nodeCaption(node);
   inspectorTriggerLabel.textContent = caption.length > 20 ? caption.slice(0, 19) + '…' : caption;
+  toggleInspectorBtn.setAttribute('aria-label', `Details · ${inspectorTriggerLabel.textContent}`);
   inspectorHeader.innerHTML = `<span class="eyebrow"><i class="dot" style="background:${nodeColor(node)}"></i>${esc(node.kind)} · ${esc(version.label)}</span><h2>${esc(caption)}</h2><code>${esc(node.id)}</code>`;
 
   detail.innerHTML = `
@@ -725,14 +750,14 @@ function renderProjectMap() {
   void search(projectQuery);
 }
 
-const layers = ['Surface', 'Logic & design', 'Development evidence'];
+const layers = ['Surface', 'Logic & architecture', 'Provenance & evidence'];
 const currentGraph = () => neighborhood(version, selected, filter);
 
 function renderRelationships() {
   const { nodes, edges, limited } = currentGraph();
   const byId = new Map(nodes.map(n => [n.id, n]));
   const scope = document.querySelector('#graph-scope');
-  if (scope) scope.textContent = `${nodes.length} nodes · ${edges.length} edges${limited ? ' · 2-hop' : ''}`;
+  if (scope) scope.textContent = `${nodes.length} nodes · ${edges.length} edges${limited ? ' · partial' : ''}`;
   const relMount = document.querySelector('#graph-relationships');
   if (relMount) {
     relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${isInferredEdge(e) ? ' · inferred' : ''} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
@@ -748,11 +773,23 @@ function renderLogicMap() {
   const positions = new Map<string, { x: number; y: number }>();
   rows.forEach((row, i) => row.forEach((n, j) => positions.set(n.id, { x: 145 + i * 275, y: 92 + 72 * j })));
 
-  const connections = edges.map((e, i) => {
+  const pairCounts = new Map<string, number>();
+  edges.forEach(e => {
+    const key = e.from < e.to ? `${e.from}\u0000${e.to}` : `${e.to}\u0000${e.from}`;
+    pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1);
+  });
+  const pairSlots = new Map<string, number>();
+  const edgeSpecs = edges.map(e => {
     const a = positions.get(e.from)!;
     const b = positions.get(e.to)!;
     const color = edgeColor(e);
-    const delta = ((i % 5) - 2) * 6;
+    const pairKey = e.from < e.to ? `${e.from}\u0000${e.to}` : `${e.to}\u0000${e.from}`;
+    const slot = pairSlots.get(pairKey) ?? 0;
+    pairSlots.set(pairKey, slot + 1);
+    const pairCount = pairCounts.get(pairKey) ?? 1;
+    // Cap total lane span so arrow endpoints stay within the card's ±25 half-height
+    const laneStep = Math.min(12, 44 / Math.max(1, pairCount - 1));
+    const delta = (slot - (pairCount - 1) / 2) * laneStep;
     const sameColumn = a.x === b.x;
     const ax = a.x + (sameColumn ? 92 : Math.sign(b.x - a.x) * 92);
     const bx = b.x + (sameColumn ? 92 : -Math.sign(b.x - a.x) * 92);
@@ -762,8 +799,19 @@ function renderLogicMap() {
     const by = b.y + delta + (self ? 8 : 0);
     const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta;
     const active = e.from === selected || e.to === selected;
-    return `<g class="map-edge ${active ? 'is-active' : ''}"><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity="${active ? '0.92' : isInferredEdge(e) ? '0.26' : '0.45'}" stroke-width="${active ? '1.8' : '1.25'}" ${edgeGroup(e) === 'evidence' || isInferredEdge(e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}${isInferredEdge(e) ? ' · inferred' : ''}</text></g>`;
-  }).join('');
+    return { e, color, active, ax, ay, bx, by, bend, labelX: bend, labelY };
+  });
+  const byLabelX = [...edgeSpecs].sort((s, t) => s.labelX - t.labelX || s.labelY - t.labelY);
+  for (let i = 0; i < byLabelX.length; i++) {
+    const spec = byLabelX[i];
+    for (let j = 0; j < i; j++) {
+      const other = byLabelX[j];
+      if (Math.abs(other.labelX - spec.labelX) < 60 && Math.abs(other.labelY - spec.labelY) < 14) {
+        spec.labelY = Math.max(spec.labelY, other.labelY + 14);
+      }
+    }
+  }
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${s.color}" stroke-opacity="${s.active ? '0.92' : isInferredEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isInferredEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${isInferredEdge(s.e) ? ' · inferred' : ''}</text></g>`).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
   const cards = nodes.map(n => {
@@ -808,6 +856,7 @@ async function renderView() {
   document.querySelector('#mode-badge')!.textContent = isDemo ? 'DEMO' : 'READ-ONLY';
   document.querySelector('#mode-dot')!.classList.toggle('is-demo', isDemo);
 
+  if (mode === 'context') activeCamPreset = 'hero';
   renderFinding();
   renderBottomDock();
 
