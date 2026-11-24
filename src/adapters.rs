@@ -274,25 +274,67 @@ const CREDENTIAL_KEYS: [&str; 10] = [
     "private_key", "client_secret", "authorization",
 ];
 
-/// Whether `pos` starts another `key=`/`key:` assignment — a sign the
-/// quoted value being scanned was never closed.
+/// Whether `pos` starts an `ident=`/`ident:` assignment. Used inside a
+/// quoted credential value, where assignment-like text must be skipped
+/// whole rather than treated as the value's end.
 fn assignment_at(s: &str, pos: usize) -> bool {
     let bytes = s.as_bytes();
-    CREDENTIAL_KEYS.iter().any(|key| {
-        bytes
-            .get(pos..pos + key.len())
-            .is_some_and(|window| window.eq_ignore_ascii_case(key.as_bytes()))
-            && {
-                let mut m = pos + key.len();
-                if m < bytes.len() && matches!(bytes[m], b'"' | b'\'') {
-                    m += 1;
-                }
-                while m < bytes.len() && matches!(bytes[m], b' ' | b'\t') {
-                    m += 1;
-                }
-                m < bytes.len() && matches!(bytes[m], b'=' | b':')
+    let mut m = pos;
+    while m < bytes.len()
+        && (bytes[m].is_ascii_alphanumeric() || matches!(bytes[m], b'_' | b'-'))
+    {
+        m += 1;
+    }
+    if m == pos {
+        return false;
+    }
+    if m < bytes.len() && matches!(bytes[m], b'"' | b'\'') {
+        m += 1;
+    }
+    while m < bytes.len() && matches!(bytes[m], b' ' | b'\t') {
+        m += 1;
+    }
+    m < bytes.len() && matches!(bytes[m], b'=' | b':')
+}
+
+/// Advance past an assignment that starts at `pos` (key, separator,
+/// value); the caller has already confirmed `assignment_at(pos)`.
+fn skip_assignment(s: &str, pos: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut j = pos;
+    while j < bytes.len()
+        && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-'))
+    {
+        j += 1;
+    }
+    if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+        j += 1;
+    }
+    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+        j += 1;
+    }
+    if j < bytes.len() && matches!(bytes[j], b'=' | b':') {
+        j += 1;
+    }
+    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+        j += 1;
+    }
+    if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+        let q = bytes[j];
+        j += 1;
+        while j < bytes.len() && bytes[j] != q {
+            j += s[j..].chars().next().unwrap().len_utf8();
+        }
+    } else {
+        while j < bytes.len() {
+            let c = s[j..].chars().next().unwrap();
+            if matches!(c, '"' | '\'' | ',' | ';' | ')' | '}') || c.is_whitespace() {
+                break;
             }
-    })
+            j += c.len_utf8();
+        }
+    }
+    j
 }
 
 fn redact_kv(input: &str) -> String {
@@ -333,15 +375,23 @@ fn redact_kv(input: &str) -> String {
             // inside the quotes is part of the secret, not a boundary.
             while j < out.len() {
                 let c = out[j..].chars().next().unwrap();
-                // An unterminated quote must not swallow the next
-                // credential's key: stop before a new assignment too.
                 let end = if let Some(q) = quote {
-                    c == q as char || assignment_at(&out, j)
+                    c == q as char
                 } else {
                     matches!(c, '"' | '\'' | ',' | ';' | ')' | '}') || c.is_whitespace()
                 };
                 if end {
                     break;
+                }
+                // Inside a quoted value an assignment may be literal
+                // content or the start of a following credential whose
+                // quote would prematurely close ours. Either way the
+                // safe move is to consume the whole assignment and keep
+                // looking for our closing quote: nothing escapes the
+                // redacted span.
+                if quote.is_some() && assignment_at(&out, j) {
+                    j = skip_assignment(&out, j);
+                    continue;
                 }
                 j += c.len_utf8();
             }
@@ -1119,7 +1169,12 @@ mod tests {
         // An unterminated quote cannot swallow the next credential's key.
         assert_eq!(
             redact("token=\"open password=\"leak\""),
-            "token=\"[redacted]password=\"[redacted]\""
+            "token=\"[redacted]\""
+        );
+        // Assignment-like text inside a quoted value stays hidden too.
+        assert_eq!(
+            redact("token=\"abc password=xyz def\""),
+            "token=\"[redacted]\""
         );
     }
 
