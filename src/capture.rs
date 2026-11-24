@@ -81,7 +81,7 @@ fn base64_value(byte: u8) -> Option<u8> {
 // Decode only the dimension-bearing prefix, not image pixels or the full stream.
 fn png_dimensions(input: &[u8]) -> Result<(u32, u32), &'static str> {
     let invalid = "pngBase64 must be canonical padded Base64 without a URL or whitespace";
-    if input.len() < 44 || input.len() % 4 != 0 {
+    if input.len() < 44 || !input.len().is_multiple_of(4) {
         return Err(invalid);
     }
     let padding = input.iter().rev().take_while(|&&b| b == b'=').count();
@@ -104,7 +104,12 @@ fn png_dimensions(input: &[u8]) -> Result<(u32, u32), &'static str> {
     }
 
     let mut header = [0u8; 24];
-    for (encoded, decoded) in core[..32].chunks_exact(4).zip(header.chunks_exact_mut(3)) {
+    for (encoded, decoded) in core[..32]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(header.as_chunks_mut::<3>().0.iter_mut())
+    {
         let [a, b, c, d] = [encoded[0], encoded[1], encoded[2], encoded[3]]
             .map(|byte| base64_value(byte).unwrap_or_default());
         decoded.copy_from_slice(&[(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d]);

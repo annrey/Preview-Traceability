@@ -459,7 +459,7 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
 
 /// Map of node id to kind for one version, rejecting blank or
 /// over-long ids and duplicates.
-fn node_kinds<'a>(version: &'a Version) -> Result<HashMap<&'a str, &'a NodeKind>, String> {
+fn node_kinds(version: &Version) -> Result<HashMap<&str, &NodeKind>, String> {
     let mut nodes = HashMap::new();
     for node in &version.nodes {
         if node.id.trim().is_empty() || node.label.trim().is_empty() {
@@ -629,7 +629,23 @@ async fn get_bundle(State(state): State<ServerState>) -> impl IntoResponse {
     )
 }
 
+/// Documented ceiling for a bundle read into memory; keeps `serve <path>` from
+/// exhausting memory on a huge file.
+const MAX_BUNDLE_BYTES: u64 = 256 * 1024 * 1024;
+
 fn read_bundle(path: &Path) -> io::Result<Vec<u8>> {
+    let size = fs::metadata(path)
+        .map_err(|e| io::Error::new(e.kind(), format!("could not read {}: {e}", path.display())))?
+        .len();
+    if size > MAX_BUNDLE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "bundle {} is {size} bytes, over the {MAX_BUNDLE_BYTES}-byte limit",
+                path.display()
+            ),
+        ));
+    }
     let bytes = fs::read(path)
         .map_err(|e| io::Error::new(e.kind(), format!("could not read {}: {e}", path.display())))?;
     validate(&bytes).map_err(|e| {
@@ -949,7 +965,7 @@ async fn serve(
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect, review, sha256_hex, validate, ReviewError};
+    use super::{inspect, read_bundle, review, sha256_hex, validate, ReviewError, MAX_BUNDLE_BYTES};
 
     #[test]
     fn validates_display_text_and_finding_anchor_ids() {
@@ -1446,5 +1462,18 @@ mod tests {
         assert!(validate(&serde_json::to_vec(&bad).unwrap())
             .unwrap_err()
             .contains("duplicate version"));
+    }
+
+    #[test]
+    fn read_bundle_rejects_a_file_over_the_size_limit() {
+        let dir = std::env::temp_dir().join(format!("pt-oversized-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.bundle.json");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_BUNDLE_BYTES + 1).unwrap();
+        drop(file);
+        let error = read_bundle(&path).unwrap_err();
+        assert!(error.to_string().contains("over the"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -122,8 +122,8 @@ flowchart LR
 ## Tests
 
 ```sh
-npm --prefix web test   # 34 frontend tests
-cargo test --locked     # 13 Rust tests
+npm --prefix web test
+cargo test --locked
 ```
 
 `web/test/*.test.mjs` covers assembly legality and read-only imports, canvas tool intents and link direction, capture/hotspot validation, finding export fields, graph traversal and the neighborhood slice, the impact and index API contracts, and 3D scene layout (Z-plane order, dense packing, multi-edge lanes, self-loop routing). The Rust suite covers bundle validation and the index/impact paths.

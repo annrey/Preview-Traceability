@@ -35,7 +35,9 @@ test('rejects wrong anchors, invalid hops and out-of-contract result limits',asy
   await assert.rejects(loadImpact(snapshotId,'data:other',signal),/does not match/);
   fetch.mock.mockImplementation(async()=>Response.json({...impact,items:[{...impact.items[0],hops:4}]}));
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
-  fetch.mock.mockImplementation(async()=>Response.json({...impact,items:Array(51).fill(impact.items[0])}));
+  fetch.mock.mockImplementation(async()=>Response.json({...impact,maxHops:40}));
+  await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
+  fetch.mock.mockImplementation(async()=>Response.json({...impact,items:Array(1025).fill(impact.items[0])}));
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
   fetch.mock.mockImplementation(async()=>Response.json({...impact,candidates:[{...impact.candidates[0],id:objectId}]}));
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
