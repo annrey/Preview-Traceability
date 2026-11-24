@@ -72,8 +72,7 @@ struct FindingAnchor {
     )]
     candidate_id: Option<Option<String>>,
     /// Hex-encoded SHA-256 of the bundle file the finding was exported
-    /// against. Absent (or explicit null) marks a legacy finding whose
-    /// bundle cannot be matched.
+    /// against. Absent (or explicit null) leaves the bundle unconfirmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bundle_sha256: Option<String>,
 }
@@ -108,8 +107,8 @@ struct ReviewReport<'a> {
 enum BundleVerification {
     /// The finding carries a SHA-256 that matches the loaded bundle bytes.
     Verified,
-    /// The finding predates bundle hashing; identical snapshot/object IDs
-    /// do not prove this is the bundle it was exported from.
+    /// The finding carries no digest; identical snapshot/object IDs do not
+    /// prove this is the bundle it was exported from.
     LegacyUnverified,
 }
 
