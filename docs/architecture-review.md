@@ -49,7 +49,8 @@ line counts, ordered by the report's complexity number:
 The four `load*`/`readCapture` functions are mostly sequential guard
 clauses (fetch → validate shape → assign) — their branch count comes
 from input checking, which mirrors the bundle contract rather than
-hidden logic; the parity script pins their observable behavior.
+hidden logic; the parity script pins the shared rules they feed
+(traversal, candidates, locator), not the loaders themselves.
 `renderView`/`renderLogicMap`/`tick`/`updateFocusVisuals`/`renderBottomDock`
 are the natural next split candidates if a future pass wants them, in
 that order — each now has clean seams (`inspector.ts`, `state.ts`,
