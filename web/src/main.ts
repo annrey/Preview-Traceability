@@ -92,7 +92,7 @@ app.innerHTML = `
       </div>
       <div class="inspector-body">
         <div id="detail" data-tab-panel="overview" aria-live="polite" tabindex="-1">Loading local bundle…</div>
-        <div id="links-pane" data-tab-panel="links" hidden>
+        <div id="links-pane" data-tab-panel="links" tabindex="-1" hidden>
           <section id="impact-panel" aria-label="Reverse dependencies" hidden></section>
           <div id="direct-links-mount"></div>
         </div>
@@ -508,7 +508,7 @@ function choose(id: string, openDetails = false) {
   if (!version.nodes.some(node => node.id === id)) return;
   const changed = selected !== id;
   const source = document.activeElement?.closest('[data-node]');
-  const fromImpact = source?.closest('#impact-panel');
+  const fromLinks = !!source?.closest('#links-pane');
   const focusRegion = source?.closest('#viewer') ? viewer : source?.closest('#detail') ? detail : undefined;
   selected = id;
   renderDetail();
@@ -523,8 +523,9 @@ function choose(id: string, openDetails = false) {
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
   if (source && !source.isConnected && focusRegion) {
     Array.from(focusRegion.querySelectorAll<HTMLElement | SVGElement>('[data-node]')).find(el => el.dataset.node === id)?.focus();
-  } else if (source && !source.isConnected && fromImpact) {
-    detail.focus();
+  } else if (source && !source.isConnected && fromLinks) {
+    if (inspectorTab === 'links' && !linksPane.hidden) linksPane.focus();
+    else if (!detail.hidden) detail.focus();
   }
 }
 
