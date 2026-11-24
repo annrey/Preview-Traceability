@@ -51,7 +51,7 @@ The 3D view represents a **product prototype surface in front** with its **under
 
 1. **Direction fidelity**: Arrowheads always point strictly along the recorded `from → to` direction (including `affects`, which is stored `evidence → target`).
 2. **Cross-layer piercing edges** (`plane(from) !== plane(to)`): Smooth 3D Bezier curves piercing between Z-planes, leaving the back/front anchor face cleanly with mild arc separation.
-3. **Intra-layer edges** (`plane(from) === plane(to)`): Arched outward along `+Z` (front plane) or `-Z` (deeper planes) off the shared plane so lines never slice flat across intervening cards.
+3. **Intra-layer edges** (`plane(from) === plane(to)`): Arched slightly forward along `+Z` off their shared plane so curves and directional arrowheads stay visible in front of sibling cards.
 4. **Parallel multi-edges & bidirectional cycles** (`A → B` and `B → A`, or multiple typed edges between `{A, B}`): Grouped by unordered pair `{min(from,to), max(from,to)}` and fanned into symmetric perpendicular lanes (`laneOffset = (slot - (count - 1) / 2) * step`) so parallel edges and cycles never overlap.
 5. **Self-loops** (`from === to`): Compact loop anchored at the upper-right corner of the card, returning cleanly to the card's right edge with an arrow and apex `edge.type` label.
 6. **Edge label visibility**: Exact `edge.type` badges render only for edges incident to the currently selected or hovered node, keeping dense graphs free of label clutter while preserving exact relation semantics on inspection.

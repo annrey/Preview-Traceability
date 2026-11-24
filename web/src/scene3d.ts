@@ -565,7 +565,7 @@ export function mountScene3D(
       graphGroup.add(dot);
 
       // Directional arrowhead strictly following recorded from -> to direction
-      const tArrow = item.selfLoop ? 0.88 : 0.86;
+      const tArrow = item.selfLoop ? 0.86 : item.crossLayer ? 0.84 : 0.78;
       const arrowPos = curve.getPoint(tArrow);
       const tangent = curve.getTangent(tArrow).normalize();
       const arrowMat = new THREE.MeshBasicMaterial({

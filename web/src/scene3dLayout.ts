@@ -232,21 +232,20 @@ export function computeSceneLayout(nodes: Node[], edges: Edge[]): SceneLayout {
         end,
       });
     } else {
-      // Intra-layer edge: arch smoothly off the plane in Z so it never cuts flat through sibling cards
-      const bowSign = fromLayout.planeIndex === 0 ? 1 : -1;
-      const bowDepth = 0.72 + Math.min(1.15, xyLen * 0.16) + Math.abs(centeredSlot) * 0.34;
-      const zPad = (CARD_SIZE.thickness / 2 + 0.02) * bowSign;
+      // Intra-layer edge: arch smoothly forward (+Z) off the plane so arrowheads stay visible in front of cards
+      const bowDepth = 0.56 + Math.min(0.85, xyLen * 0.14) + Math.abs(centeredSlot) * 0.28;
+      const zPad = CARD_SIZE.thickness / 2 + 0.025;
       const start: Vec3 = { x: a.x, y: a.y, z: a.z + zPad };
       const end: Vec3 = { x: b.x, y: b.y, z: b.z + zPad };
       const c1: Vec3 = {
         x: a.x + dx * 0.3 + perpX * laneOffset,
         y: a.y + dy * 0.3 + perpY * laneOffset,
-        z: a.z + bowSign * bowDepth,
+        z: a.z + bowDepth,
       };
       const c2: Vec3 = {
         x: a.x + dx * 0.7 + perpX * laneOffset,
         y: a.y + dy * 0.7 + perpY * laneOffset,
-        z: b.z + bowSign * bowDepth,
+        z: b.z + bowDepth,
       };
       edgeLayouts.push({
         edge,
