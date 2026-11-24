@@ -51,7 +51,7 @@ Hooks may fill a concrete evidence gap only after considering read-only artifact
 | A4. Ambiguity | A hit shared by two mapped regions presents both qualified candidates. It creates no mark and changes no selection until the reviewer chooses. Single hits remain direct, and overlap handling is independent of rectangle order. | Proposed next mapping increment; not implemented. |
 | A5. Authorized hook lifecycle | With no approval, nothing is installed. In an approved test fixture, install a marked hook, capture only approved fields, disable it, then remove only owned changes and verify cleanup. Include a removal conflict test that preserves unrelated edits. | Optional future scope; not implemented and not required to ship A1-A4. |
 
-**Next milestone:** complete A2 and A3 on the synthetic order fixture before adding broader adapters, a persistence layer, or additional 3D features. Then assess A4 against overlapping regions in the same fixture. Consider hooks only when a specific review cannot be resolved with selected artifacts or simulation.
+**Next milestone:** complete A3 on the synthetic order fixture before adding broader adapters, a persistence layer, or additional 3D features. Then assess A4 against overlapping regions in the same fixture. Consider hooks only when a specific review cannot be resolved with selected artifacts or simulation.
 
 ## Related documents
 
