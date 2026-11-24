@@ -1281,23 +1281,26 @@ fn load_sidecar(path: &Path) -> Result<HashMap<String, String>, ImportError> {
     Ok(sidecar.map)
 }
 
-/// A sidecar key matches the current record id, a per-record native
-/// id, the original release's record-id alias, a `line:N` position
-/// override, then the run-wide session id — in that order. Record-
-/// identifying keys outrank position keys, which outrank the session
-/// default.
+/// A sidecar key resolves by specificity: the current record id,
+/// per-record native ids, the original full-raw alias (still
+/// identifies the record), a `line:N` position override, the run-wide
+/// session id, and finally the original salted alias — it only
+/// encodes line+item+path, so a shared sidecar's coincidental match
+/// must not outrank keys that name the run or its records.
 fn mapped_object<'a>(
     map: &'a HashMap<String, String>,
     record_id: &str,
     native: &NativeIds,
-    legacy: Option<&str>,
+    unsalted_legacy: Option<&str>,
+    salted_legacy: Option<&str>,
     line: u64,
 ) -> Option<&'a str> {
     map.get(record_id)
         .or_else(|| native.values().find_map(|id| map.get(id)))
-        .or_else(|| legacy.and_then(|id| map.get(id)))
+        .or_else(|| unsalted_legacy.and_then(|id| map.get(id)))
         .or_else(|| map.get(&format!("line:{line}")))
         .or_else(|| native.session_id.as_deref().and_then(|id| map.get(id)))
+        .or_else(|| salted_legacy.and_then(|id| map.get(id)))
         .map(String::as_str)
 }
 
@@ -1392,9 +1395,15 @@ pub(super) fn import(
         .into_iter()
         .map(|draft| {
             let id = record_id(format.name(), draft.line, &draft.raw, &draft.salt);
-            // Per-record keys (current id, native ids, then the original
-            // release's alias) outrank line: and session-level keys.
-            let object_id = mapped_object(&map, &id, &draft.native, draft.legacy_id.as_deref(), draft.line).map(str::to_owned);
+            // The legacy alias splits by kind: the full-raw one still
+            // identifies the record; the salted one only encodes
+            // line+item+path and ranks below run-scoped keys.
+            let (unsalted, salted) = if draft.salt.is_empty() {
+                (draft.legacy_id.as_deref(), None)
+            } else {
+                (None, draft.legacy_id.as_deref())
+            };
+            let object_id = mapped_object(&map, &id, &draft.native, unsalted, salted, draft.line).map(str::to_owned);
             if object_id.is_none() {
                 unmapped.push(id.clone());
             }
@@ -1782,7 +1791,7 @@ mod tests {
             ("line:5".to_string(), "obj-line".to_string()),
         ]);
         assert_eq!(
-            mapped_object(&map, "rec:new", &NativeIds::default(), Some(&legacy), 5),
+            mapped_object(&map, "rec:new", &NativeIds::default(), Some(&legacy), None, 5),
             Some("obj-record")
         );
         // A line override still beats the run-wide session default.
@@ -1795,8 +1804,17 @@ mod tests {
             ..NativeIds::default()
         };
         assert_eq!(
-            mapped_object(&map, "rec:none", &native, None, 5),
+            mapped_object(&map, "rec:none", &native, None, None, 5),
             Some("obj-line")
+        );
+        // A colliding salted alias loses to the run-scoped session key.
+        let map = HashMap::from([
+            ("devin-x1".to_string(), "obj-session".to_string()),
+            ("rec:legacy".to_string(), "obj-alias".to_string()),
+        ]);
+        assert_eq!(
+            mapped_object(&map, "rec:none", &native, None, Some("rec:legacy"), 5),
+            Some("obj-session")
         );
     }
 
