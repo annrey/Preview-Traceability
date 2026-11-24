@@ -6,7 +6,8 @@ const snapshotId='order v2';
 const objectId='data:A+B';
 const impact={schemaVersion:1,snapshotId,objectId,maxHops:3,total:54,
   items:[{id:'service:a',label:'Service A',kind:'service',hops:1},
-    {id:'target:b',label:'Target B',kind:'target',hops:3}]};
+    {id:'target:b',label:'Target B',kind:'target',hops:3}],
+  candidates:[{id:'service:maybe',label:'Maybe',kind:'service',hops:1}],candidatesTotal:2};
 
 test('sends exact anchor and keeps Rust ranking, distances, and total',async t=>{
   const {signal}=new AbortController();
@@ -36,6 +37,17 @@ test('rejects wrong anchors, invalid hops and out-of-contract result limits',asy
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
   fetch.mock.mockImplementation(async()=>Response.json({...impact,items:Array(51).fill(impact.items[0])}));
   await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
+  fetch.mock.mockImplementation(async()=>Response.json({...impact,candidates:[{...impact.candidates[0],id:objectId}]}));
+  await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
+  fetch.mock.mockImplementation(async()=>Response.json({...impact,candidatesTotal:0}));
+  await assert.rejects(loadImpact(snapshotId,objectId,signal),/does not match/);
+});
+
+test('a server without the candidate fields still parses, as an empty list',async t=>{
+  const {signal}=new AbortController();
+  const legacy={schemaVersion:1,snapshotId,objectId,maxHops:3,total:1,items:[impact.items[0]]};
+  t.mock.method(globalThis,'fetch',async()=>Response.json(legacy));
+  assert.deepEqual(await loadImpact(snapshotId,objectId,signal),{...legacy,candidates:[],candidatesTotal:0});
 });
 
 test('preserves structured errors and explicitly requires Rust for standalone Vite',async t=>{

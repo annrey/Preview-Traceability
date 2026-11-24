@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     fmt,
 };
 
@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{project_index::valid_url_encoding, Bundle, NodeKind, Relation, ServerState};
+use super::{project_index::valid_url_encoding, Bundle, Edge, NodeKind, Relation, ServerState};
 
 const MAX_HOPS: u8 = 3;
 const MAX_ITEMS: usize = 50;
@@ -24,6 +24,11 @@ pub(super) struct ImpactResult<'a> {
     object_id: &'a str,
     items: Vec<ImpactItem<'a>>,
     total: usize,
+    /// Objects reachable only through an unconfirmed link (inferred,
+    /// unresolved, or stale). Listed separately, never counted as
+    /// dependents, and never traversed past.
+    candidates: Vec<ImpactItem<'a>>,
+    candidates_total: usize,
     max_hops: u8,
 }
 
@@ -110,20 +115,27 @@ pub(super) fn trace<'a>(
         .id
         .as_str();
 
-    // Graph edges point from each dependent to its prerequisite. Walk the reverse direction.
+    // Graph edges point from each dependent to its prerequisite. Walk the
+    // reverse direction, but only along declared or confirmed edges — an
+    // unconfirmed link is a candidate relation, not a dependency.
     let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut unconfirmed: Vec<&Edge> = Vec::new();
     for edge in &version.edges {
         if matches!(
             edge.relation,
             Relation::DependsOn | Relation::Calls | Relation::ReadsFrom
         ) {
-            reverse
-                .entry(edge.to.as_str())
-                .or_default()
-                .push(edge.from.as_str());
+            if edge.is_unconfirmed() {
+                unconfirmed.push(edge);
+            } else {
+                reverse
+                    .entry(edge.to.as_str())
+                    .or_default()
+                    .push(edge.from.as_str());
+            }
         }
     }
-    let mut seen = HashSet::from([anchor]);
+    let mut seen: HashMap<&str, u8> = HashMap::from([(anchor, 0)]);
     let mut queue = VecDeque::from([(anchor, 0)]);
     let mut items = Vec::new();
     while let Some((id, hops)) = queue.pop_front() {
@@ -131,28 +143,66 @@ pub(super) fn trace<'a>(
             continue;
         }
         for &dependent in reverse.get(id).into_iter().flatten() {
-            if seen.insert(dependent) {
-                if let Some(node) = nodes.get(dependent) {
-                    items.push(ImpactItem {
-                        id: &node.id,
-                        label: &node.label,
-                        kind: &node.kind,
-                        hops: hops + 1,
-                    });
-                    queue.push_back((dependent, hops + 1));
-                }
+            if seen.contains_key(dependent) {
+                continue;
+            }
+            seen.insert(dependent, hops + 1);
+            if let Some(node) = nodes.get(dependent) {
+                items.push(ImpactItem {
+                    id: &node.id,
+                    label: &node.label,
+                    kind: &node.kind,
+                    hops: hops + 1,
+                });
+                queue.push_back((dependent, hops + 1));
             }
         }
     }
+    // Candidates: dependents one unconfirmed link away from the confirmed
+    // set, at the nearest such hop. Traversal stops there — deeper
+    // speculative chains are not reported at all.
+    let mut candidate_hops: HashMap<&str, u8> = HashMap::new();
+    for edge in unconfirmed {
+        let dependent = edge.from.as_str();
+        if seen.contains_key(dependent) {
+            continue;
+        }
+        let Some(&hops) = seen.get(edge.to.as_str()) else {
+            continue;
+        };
+        if hops + 1 > MAX_HOPS {
+            continue;
+        }
+        candidate_hops
+            .entry(dependent)
+            .and_modify(|nearest| *nearest = (*nearest).min(hops + 1))
+            .or_insert(hops + 1);
+    }
+    let mut candidates: Vec<_> = candidate_hops
+        .into_iter()
+        .filter_map(|(id, hops)| {
+            nodes.get(id).map(|node| ImpactItem {
+                id: &node.id,
+                label: &node.label,
+                kind: &node.kind,
+                hops,
+            })
+        })
+        .collect();
     items.sort_unstable_by_key(|item| (item.hops, item.id));
+    candidates.sort_unstable_by_key(|item| (item.hops, item.id));
     let total = items.len();
+    let candidates_total = candidates.len();
     items.truncate(MAX_ITEMS);
+    candidates.truncate(MAX_ITEMS);
     Ok(ImpactResult {
         schema_version: 1,
         snapshot_id: &version.id,
         object_id: anchor,
         items,
         total,
+        candidates,
+        candidates_total,
         max_hops: MAX_HOPS,
     })
 }
@@ -233,6 +283,10 @@ mod tests {
                     "f",
                     "provenance",
                     "outbound",
+                    "spec",
+                    "deep",
+                    "stale-link",
+                    "resolved",
                 ]
                 .into_iter()
                 .map(node)
@@ -250,6 +304,11 @@ mod tests {
                     edge("f", "e", "dependsOn"),
                     edge("provenance", "root", "affects"),
                     edge("root", "outbound", "calls"),
+                    json!({"from":"spec","to":"root","type":"calls","inferred":true}),
+                    json!({"from":"spec","to":"a","type":"dependsOn","inferred":true}),
+                    json!({"from":"deep","to":"spec","type":"dependsOn","inferred":true}),
+                    json!({"from":"stale-link","to":"b","type":"readsFrom","confirmation":{"state":"stale"}}),
+                    json!({"from":"resolved","to":"b","type":"calls","inferred":true,"confirmation":{"state":"confirmed"}}),
                 ],
             ),
             version(
@@ -262,12 +321,20 @@ mod tests {
         assert_eq!(
             result,
             json!({
-                "schemaVersion":1,"snapshotId":"v1","objectId":"root","total":5,"maxHops":3,
+                "schemaVersion":1,"snapshotId":"v1","objectId":"root","total":6,"maxHops":3,
                 "items":[{"id":"a","label":"a","kind":"component","hops":1},
                          {"id":"b","label":"b","kind":"component","hops":1},
                          {"id":"d","label":"d","kind":"component","hops":1},
                          {"id":"c","label":"c","kind":"component","hops":2},
-                         {"id":"e","label":"e","kind":"component","hops":3}]
+                         {"id":"resolved","label":"resolved","kind":"component","hops":2},
+                         {"id":"e","label":"e","kind":"component","hops":3}],
+                // `spec` hangs off the confirmed set by two inferred
+                // links — reported once at the nearer hop. `stale-link`
+                // is unconfirmed too; `deep` sits behind `spec` and is
+                // not reported at all.
+                "candidates":[{"id":"spec","label":"spec","kind":"component","hops":1},
+                              {"id":"stale-link","label":"stale-link","kind":"component","hops":2}],
+                "candidatesTotal":2
             })
         );
         assert!(matches!(

@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{single_line_label, Bundle, NodeKind, ServerState};
+use super::{Bundle, NodeKind, ServerState};
 
 const MAX_ITEMS: usize = 50;
 const MAX_QUERY_CHARS: usize = 128;
@@ -95,10 +95,7 @@ pub(super) fn search<'a>(
         .nodes
         .iter()
         .filter_map(|node| {
-            let source = node
-                .source
-                .as_ref()
-                .and_then(|value| single_line_label(value, 256));
+            let source = node.display_source();
             let context_label = node.context_label.as_deref();
             let context_folded = context_label.map(str::to_lowercase);
             let id = node.id.to_lowercase();

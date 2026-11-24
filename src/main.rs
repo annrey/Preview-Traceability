@@ -191,12 +191,14 @@ struct Node {
     code_links: Option<Vec<CodeLink>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CodeLink {
     path: String,
     symbol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
 }
 
@@ -217,6 +219,17 @@ fn deserialize_context_label<'de, D: Deserializer<'de>>(
 ) -> Result<Option<String>, D::Error> {
     let value = Value::deserialize(deserializer)?;
     Ok(single_line_label(&value, 120).map(str::to_owned))
+}
+
+impl Node {
+    /// A `source` label worth displaying: bounded single-line text, the
+    /// same rule the project index applies. An empty string or a
+    /// non-string value does not count.
+    fn display_source(&self) -> Option<&str> {
+        self.source
+            .as_ref()
+            .and_then(|value| single_line_label(value, 256))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -290,7 +303,7 @@ impl Edge {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum Relation {
     SupportedBy,
@@ -494,6 +507,9 @@ fn valid_symbol(symbol: &str) -> bool {
 struct ServerState {
     bytes: Bytes,
     bundle: Arc<Bundle>,
+    /// SHA-256 of `bytes`, computed once at startup so findings exported
+    /// from the browser can bind to the exact bundle a receiver loads.
+    sha256: String,
     mode: &'static str,
 }
 
@@ -503,6 +519,7 @@ async fn get_bundle(State(state): State<ServerState>) -> impl IntoResponse {
             (CONTENT_TYPE.as_str(), "application/json; charset=utf-8"),
             ("x-preview-mode", state.mode),
         ],
+        [("x-bundle-sha256", state.sha256)],
         state.bytes,
     )
 }
@@ -758,7 +775,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = snapshot.to_str().ok_or("snapshot id must be valid UTF-8")?;
             let from = from.to_str().ok_or("from id must be valid UTF-8")?;
             let to = to.to_str().ok_or("to id must be valid UTF-8")?;
-            let bundle: Value = serde_json::from_slice(&read_bundle(Path::new(path))?)?;
+            let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(path))?)?;
             let result =
                 path_query::query(&bundle, snapshot, from, to).map_err(|e| e.to_string())?;
             println!("{}", serde_json::to_string_pretty(&result)?);
@@ -800,6 +817,7 @@ async fn serve(
     bytes: Vec<u8>,
     mode: &'static str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let sha256 = sha256_hex(&bytes);
     let bundle = Arc::new(serde_json::from_slice(&bytes)?);
     let app = Router::new()
         .route("/api/bundle", get(get_bundle))
@@ -810,6 +828,7 @@ async fn serve(
         .with_state(ServerState {
             bytes: Bytes::from(bytes),
             bundle,
+            sha256,
             mode,
         });
     let port = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse()?;

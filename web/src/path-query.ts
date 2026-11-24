@@ -16,6 +16,28 @@ export async function loadPath(snapshotId:string,fromId:string,toId:string,signa
   return data;
 }
 
+// One state update drives whichever view is mounted. The newest
+// submission wins: stale responses are dropped, and `apply` runs once
+// per accepted result — callers re-render the current view from there.
+export function createPathQuery(
+  load:(snapshot:string,from:string,to:string,signal:AbortSignal)=>Promise<PathResult>,
+  apply:(result:PathResult)=>void,
+){
+  let ticket=0, request:AbortController|undefined;
+  return {
+    submit(snapshot:string,from:string,to:string){
+      const id=++ticket;
+      request?.abort();
+      request=new AbortController();
+      return load(snapshot,from,to,request.signal).then(result=>{
+        if(id===ticket)apply(result);
+        return result;
+      });
+    },
+    invalidate(){ticket++;request?.abort();request=undefined;},
+  };
+}
+
 // Both renderers use this projection, including a path otherwise hidden by neighborhood limits.
 export function pathGraph(version:Version, selected:string, filter:GraphFilter, result:PathResult|null) {
   const graph=neighborhood(version,selected,filter);

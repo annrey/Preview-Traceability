@@ -33,6 +33,17 @@ export const edgeState = (edge:Edge):'confirmed'|'unresolved'|'stale'|'inferred'
 export const isUnconfirmedEdge = (edge:Edge) => edgeState(edge) !== 'confirmed' && edgeState(edge) !== 'declared';
 export const edgeStateLabel = (edge:Edge) => { const state = edgeState(edge); return state === 'declared' ? '' : ` · ${state}`; };
 
+// A usable source locator — the same rule the Rust index and path query
+// apply: a bounded single-line `source` label or at least one codeLinks
+// entry. An empty string or non-string source does not count.
+export function sourceLabel(node:Pick<Node,'source'>):string|undefined{
+  const value=node.source;
+  if(typeof value!=='string'||/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value))return;
+  const trimmed=value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,'');
+  if(trimmed&&[...trimmed].length<=256)return trimmed;
+}
+export const hasLocator=(node:Pick<Node,'source'|'codeLinks'>)=>sourceLabel(node)!==undefined||!!node.codeLinks?.length;
+
 // Key order in an adapter's pluginData/codeLinks is not meaningful — compare
 // canonically so a reorder alone is not a change.
 const stableJson=(v:unknown):string=>{
@@ -41,7 +52,7 @@ const stableJson=(v:unknown):string=>{
   return JSON.stringify(v);
 };
 
-export type VersionDiff = {added:string[];removed:string[];changed:string[];addedEdges:Edge[];removedEdges:Edge[]};
+export type VersionDiff = {added:string[];removed:string[];changed:string[];addedEdges:Edge[];removedEdges:Edge[];stateChangedEdges:{before:Edge;after:Edge}[]};
 export function diffVersions(from:Version,to:Version):VersionDiff{
   const before=new Map(from.nodes.map(n=>[n.id,n])),after=new Map(to.nodes.map(n=>[n.id,n]));
   const added=[...after.keys()].filter(id=>!before.has(id));
@@ -55,11 +66,29 @@ export function diffVersions(from:Version,to:Version):VersionDiff{
       ||stableJson(a.codeLinks??null)!==stableJson(b.codeLinks??null)
       ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
   });
-  const edgeKey=(e:Edge)=>`${e.from}→${e.to}→${e.type}→${edgeState(e)}`;
-  const beforeEdges=new Map(from.edges.map(e=>[edgeKey(e),e])),afterEdges=new Map(to.edges.map(e=>[edgeKey(e),e]));
-  const addedEdges=[...afterEdges.values()].filter(e=>!beforeEdges.has(edgeKey(e))&&after.has(e.from)&&after.has(e.to));
-  const removedEdges=[...beforeEdges.values()].filter(e=>!afterEdges.has(edgeKey(e))&&before.has(e.from)&&before.has(e.to));
-  return {added,removed,changed,addedEdges,removedEdges};
+  // Edge identity is the structured (from,to,type) triple — a joined
+  // string collides when an ID contains the separator. Confirmation
+  // state changes are reported separately, not as added+removed.
+  const edgeId=(e:Edge)=>JSON.stringify([e.from,e.to,e.type]);
+  const groupBy=(edges:Edge[])=>{
+    const m=new Map<string,Edge[]>();
+    for(const e of edges){const k=edgeId(e);const g=m.get(k);g?g.push(e):m.set(k,[e]);}
+    return m;
+  };
+  const beforeEdges=groupBy(from.edges),afterEdges=groupBy(to.edges);
+  const addedEdges=[...afterEdges.entries()].flatMap(([key,group])=>beforeEdges.has(key)||!group[0]?[]:(after.has(group[0].from)&&after.has(group[0].to)?[group[0]]:[]));
+  const removedEdges=[...beforeEdges.entries()].flatMap(([key,group])=>afterEdges.has(key)||!group[0]?[]:(before.has(group[0].from)&&before.has(group[0].to)?[group[0]]:[]));
+  const stateChangedEdges=[...afterEdges.entries()].flatMap(([key,group])=>{
+    const before=beforeEdges.get(key);
+    if(!before)return[];
+    const beforeStates=new Set(before.map(edgeState));
+    const after=group.find(e=>!beforeStates.has(edgeState(e)));
+    if(!after)return[];
+    const afterStates=new Set(group.map(edgeState));
+    const b=before.find(e=>!afterStates.has(edgeState(e)))??before[0]!;
+    return[{before:b,after}];
+  });
+  return {added,removed,changed,addedEdges,removedEdges,stateChangedEdges};
 }
 
 export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', reverse=false, maxDepth=3) {
@@ -69,7 +98,7 @@ export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', revers
     const next:string[] = [];
     const layer=new Set(frontier);
     for(const e of edges){
-      if(edgeGroup(e)!==filter || (filter==='evidence' && isUnconfirmedEdge(e)))continue;
+      if(edgeGroup(e)!==filter || isUnconfirmedEdge(e))continue;
       // The affects relation is stored evidence → target, unlike the other provenance relations.
       const invert=reverse !== (e.type==='affects');
       const [from,to]=invert?[e.to,e.from]:[e.from,e.to];
@@ -78,6 +107,19 @@ export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', revers
     frontier=next;
   }
   return seen;
+}
+
+// Nodes one unconfirmed link away from a traced set — candidates, kept
+// separate from the traversal result and never traversed past.
+export function candidates(edges:Edge[], seen:Set<string>, filter:'logic'|'evidence', reverse=false){
+  const out=new Set<string>();
+  for(const e of edges){
+    if(edgeGroup(e)!==filter||!isUnconfirmedEdge(e))continue;
+    const invert=reverse!==(e.type==='affects');
+    const [from,to]=invert?[e.to,e.from]:[e.from,e.to];
+    if(seen.has(from)&&!seen.has(to))out.add(to);
+  }
+  return out;
 }
 
 export function neighborhood(version:Version, id:string, filter:GraphFilter, maxDepth=2, maxNodes=15, maxEdges=24) {
