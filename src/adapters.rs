@@ -854,7 +854,13 @@ fn parse_opencode_run(input: &str, sink: &mut Sink) {
 
 // --- claude code transcript JSONL ------------------------------------------
 
-fn claudecode_entry_record(entry: &Value, line: u64, raw: &str, sink: &mut Sink) {
+fn claudecode_entry_record(
+    entry: &Value,
+    line: u64,
+    raw: &str,
+    failed_calls: &std::collections::HashSet<String>,
+    sink: &mut Sink,
+) {
     let native = NativeIds {
         session_id: str_field(entry, "sessionId").map(str::to_owned),
         message_id: str_field(entry, "uuid").map(str::to_owned),
@@ -867,7 +873,7 @@ fn claudecode_entry_record(entry: &Value, line: u64, raw: &str, sink: &mut Sink)
     {
         sink.partial = true;
     }
-    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact, extra: NativeIds| Draft {
+    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact, extra: NativeIds, salt: &str| Draft {
         kind,
         label: label(&label_text),
         excerpt: excerpt(&excerpt_text),
@@ -878,8 +884,8 @@ fn claudecode_entry_record(entry: &Value, line: u64, raw: &str, sink: &mut Sink)
         },
         artifact,
         line,
-        raw: raw.to_owned(),
-        salt: String::new(),
+        raw: if salt.is_empty() { raw.to_owned() } else { salt.to_owned() },
+        salt: salt.to_owned(),
     };
     let message = match entry.get("message") {
         Some(m) => m,
@@ -902,10 +908,14 @@ fn claudecode_entry_record(entry: &Value, line: u64, raw: &str, sink: &mut Sink)
                 text.clone(),
                 None,
                 NativeIds::default(),
+                "",
             ));
         }
         Some(Value::Array(blocks)) => {
-            for block in blocks {
+            for (index, block) in blocks.iter().enumerate() {
+                // Several blocks on one line need a salt to mint
+                // distinct rec ids.
+                let salt = format!("b{index}");
                 match str_field(block, "type").unwrap_or_default() {
                     "text" => {
                         let text = first_text(block, &["text"]);
@@ -916,10 +926,12 @@ fn claudecode_entry_record(entry: &Value, line: u64, raw: &str, sink: &mut Sink)
                             text,
                             None,
                             NativeIds::default(),
+                            &salt,
                         ));
                     }
                     "tool_use" | "tool_call" => {
                         let tool = first_text(block, &["name", "tool"]);
+                        let call_id = str_field(block, "id");
                         // Edit/Write tool calls carry the touched path in
                         // input.file_path — arguments stay out of the report,
                         // only the artifact link is kept.
@@ -930,8 +942,17 @@ fn claudecode_entry_record(entry: &Value, line: u64, raw: &str, sink: &mut Sink)
                                     .iter()
                                     .find_map(|k| str_field(i, k))
                             });
+                        let failed = call_id.is_some_and(|id| failed_calls.contains(id));
+                        if failed {
+                            sink.partial = true;
+                        }
+                        let native_extra = NativeIds {
+                            call_id: call_id.map(str::to_owned),
+                            ..NativeIds::default()
+                        };
                         if matches!(tool.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
                             && file_path.is_some()
+                            && !failed
                         {
                             let path = file_path.unwrap().to_owned();
                             sink.push(draft(
@@ -942,22 +963,19 @@ fn claudecode_entry_record(entry: &Value, line: u64, raw: &str, sink: &mut Sink)
                                     path: redact(&path),
                                     revision: None,
                                 }),
-                                NativeIds {
-                                    call_id: str_field(block, "id").map(str::to_owned),
-                                    ..NativeIds::default()
-                                },
+                                native_extra,
+                                &salt,
                             ));
                         } else {
                             // Omit tool arguments and output; keep the tool name only.
+                            let suffix = if failed { " · failed" } else { "" };
                             sink.push(draft(
                                 "recordedAction",
-                                format!("tool {tool}"),
-                                format!("{tool}"),
+                                format!("tool {tool}{suffix}"),
+                                format!("{tool}{suffix}"),
                                 None,
-                                NativeIds {
-                                    call_id: str_field(block, "id").map(str::to_owned),
-                                    ..NativeIds::default()
-                                },
+                                native_extra,
+                                &salt,
                             ));
                         }
                     }
@@ -972,6 +990,28 @@ fn claudecode_entry_record(entry: &Value, line: u64, raw: &str, sink: &mut Sink)
 }
 
 fn parse_claudecode(input: &str, sink: &mut Sink) {
+    // A tool_use's failure only surfaces in a later entry's tool_result,
+    // so collect the failed call ids in a first pass.
+    let mut failed_calls = std::collections::HashSet::new();
+    for raw in input.lines() {
+        if let Ok(entry) = serde_json::from_str::<Value>(raw.trim()) {
+            let blocks = entry
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array);
+            for block in blocks.into_iter().flatten() {
+                let errored = block
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if str_field(block, "type") == Some("tool_result") && errored {
+                    if let Some(id) = str_field(block, "tool_use_id") {
+                        failed_calls.insert(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
     for (index, raw) in input.lines().enumerate() {
         let line = index as u64 + 1;
         sink.lines = line;
@@ -989,13 +1029,13 @@ fn parse_claudecode(input: &str, sink: &mut Sink) {
         if sink.run_id.is_none() {
             sink.run_id = str_field(&entry, "sessionId").map(str::to_owned);
         }
-        claudecode_entry_record(&entry, line, raw, sink);
+        claudecode_entry_record(&entry, line, raw, &failed_calls, sink);
     }
 }
 
 // --- devin session events ----------------------------------------------------
 
-fn devin_event_record(event: &Value, line: u64, raw: &str, sink: &mut Sink) {
+fn devin_event_record(event: &Value, line: u64, raw: &str, salt: &str, sink: &mut Sink) {
     if sink.run_id.is_none() {
         sink.run_id = ["session_id", "sessionId", "session", "devin_id"]
             .iter()
@@ -1018,20 +1058,29 @@ fn devin_event_record(event: &Value, line: u64, raw: &str, sink: &mut Sink) {
         artifact,
         line,
         raw: raw.to_owned(),
-        salt: String::new(),
+        salt: salt.to_owned(),
     };
     let status = first_text(event, &["status", "state"]);
-    if matches!(status.as_str(), "error" | "failed") {
+    let failed = matches!(status.as_str(), "error" | "failed");
+    if failed {
         sink.partial = true;
     }
-    match str_field(event, "type")
+    let ty = str_field(event, "type")
         .or_else(|| str_field(event, "kind"))
-        .unwrap_or_default()
-    {
+        .unwrap_or_default();
+    match ty {
         "message" | "user_message" | "assistant_message" | "devin_message" | "user_input" => {
             let text = first_text(event, &["text", "content", "message", "body", "prompt"]);
             let role = first_text(event, &["role", "source", "author"]);
-            let who = if matches!(role.as_str(), "user" | "human") { "human instruction" } else { "message" };
+            // The event type also carries authorship: user_message /
+            // user_input mean a human wrote it without needing a role.
+            let who = if matches!(role.as_str(), "user" | "human")
+                || matches!(ty, "user_message" | "user_input")
+            {
+                "human instruction"
+            } else {
+                "message"
+            };
             sink.push(draft(
                 "proposal",
                 format!("{who}: {}", text.lines().next().unwrap_or_default()),
@@ -1046,31 +1095,56 @@ fn devin_event_record(event: &Value, line: u64, raw: &str, sink: &mut Sink) {
             let display = if !name.is_empty() {
                 name
             } else if !command.is_empty() {
-                command.split_whitespace().next().unwrap_or("").to_owned()
+                // Skip leading KEY=value shell assignments so a
+                // `TOKEN=secret cargo test` prefix cannot leak.
+                command
+                    .split_whitespace()
+                    .skip_while(|word| {
+                        let Some((key, _)) = word.split_once('=') else {
+                            return false;
+                        };
+                        let mut chars = key.chars();
+                        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                    })
+                    .next()
+                    .unwrap_or("")
+                    .to_owned()
             } else {
                 "tool".to_owned()
             };
+            let suffix = if failed { " · failed" } else { "" };
             sink.push(draft(
                 "recordedAction",
-                format!("tool {display}"),
-                format!("{display} · status {status}"),
+                format!("tool {display}{suffix}"),
+                format!("{display} · status {status}{suffix}"),
                 None,
             ));
         }
         "file_edit" | "file_write" | "edit" | "write" | "patch" => {
             let path = first_text(event, &["path", "file_path", "filePath", "file"]);
-            sink.push(draft(
-                "observedArtifactChange",
-                format!("changed {path}"),
-                format!("changed {path}"),
-                Some(ArtifactRef {
-                    path: redact(&path),
-                    revision: ["commit", "sha", "revision"]
-                        .iter()
-                        .find_map(|k| str_field(event, k))
-                        .map(str::to_owned),
-                }),
-            ));
+            if failed {
+                // A failed write proves nothing about the file.
+                sink.push(draft(
+                    "recordedAction",
+                    format!("edit {path} · failed"),
+                    format!("edit {path} · failed"),
+                    None,
+                ));
+            } else {
+                sink.push(draft(
+                    "observedArtifactChange",
+                    format!("changed {path}"),
+                    format!("changed {path}"),
+                    Some(ArtifactRef {
+                        path: redact(&path),
+                        revision: ["commit", "sha", "revision"]
+                            .iter()
+                            .find_map(|k| str_field(event, k))
+                            .map(str::to_owned),
+                    }),
+                ));
+            }
         }
         "error" | "failure" => {
             sink.partial = true;
@@ -1101,19 +1175,33 @@ fn parse_devin(input: &str, sink: &mut Sink) {
                 .iter()
                 .find_map(|k| str_field(&doc, k))
                 .map(str::to_owned);
-            for event in events {
+            // Events appear in array order, so a cursor keeps the source
+            // line monotonic; a bare `"<id>"` search could land on a
+            // mention inside another event instead of the event itself.
+            let mut search_from = 0usize;
+            for (index, event) in events.iter().enumerate() {
                 let event_line = ["event_id", "id", "message_id"]
                     .iter()
-                    .find_map(|k| str_field(event, k))
-                    .and_then(|id| {
-                        input
-                            .lines()
-                            .position(|l| l.contains(&format!("\"{id}\"")))
-                            .map(|p| p as u64 + 1)
+                    .find_map(|k| {
+                        str_field(event, k).and_then(|id| {
+                            input
+                                .lines()
+                                .skip(search_from)
+                                .position(|l| {
+                                    l.contains(&format!("\"{k}\": \"{id}\""))
+                                        || l.contains(&format!("\"{k}\":\"{id}\""))
+                                })
+                                .map(|p| p + search_from)
+                        })
                     })
-                    .unwrap_or(0);
+                    .map(|p| {
+                        search_from = p;
+                        p as u64 + 1
+                    })
+                    .unwrap_or(search_from as u64 + 1);
                 let raw = event.to_string();
-                devin_event_record(event, event_line, &raw, sink);
+                let salt = format!("e{index}");
+                devin_event_record(event, event_line, &raw, &salt, sink);
             }
             return;
         }
@@ -1132,7 +1220,7 @@ fn parse_devin(input: &str, sink: &mut Sink) {
             });
             continue;
         };
-        devin_event_record(&event, line, raw, sink);
+        devin_event_record(&event, line, raw, "", sink);
     }
 }
 
@@ -1480,11 +1568,18 @@ mod tests {
         assert_eq!(report.provider, "claudecode");
         assert_eq!(report.run.id.as_deref(), Some("cc_1"));
         assert!(report.run.partial, "api-error flag marks the run partial");
-        assert_eq!(report.stats.records, 5);
+        assert_eq!(report.stats.records, 6);
         assert_eq!(report.stats.malformed.len(), 1);
         // Edit becomes an artifact link; Bash stays an action; tool args are gone.
         assert!(report.records.iter().any(|r| r.kind == "observedArtifactChange" && r.artifact.as_ref().is_some_and(|a| a.path == "src/Submit.tsx")));
         assert!(report.records.iter().any(|r| r.kind == "recordedAction" && r.label == "tool Bash"));
+        // A failed Edit (tool_result is_error) is an action, not a change.
+        assert!(report.records.iter().any(|r| r.label == "tool Edit · failed"));
+        assert!(!report.records.iter().any(|r| r.artifact.as_ref().is_some_and(|a| a.path == "src/Other.tsx")));
+        // Multi-block entries mint distinct ids per block.
+        let ids: Vec<_> = report.records.iter().map(|r| r.id.clone()).collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(ids.len(), unique.len());
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("old_string"));
         assert!(!json.contains("npm test"));
@@ -1498,13 +1593,23 @@ mod tests {
         assert_eq!(report.provider, "devin");
         assert_eq!(report.run.id.as_deref(), Some("devin-abc123"));
         assert!(report.run.partial, "error event marks the run partial");
-        assert_eq!(report.stats.records, 4);
+        assert_eq!(report.stats.records, 6);
         assert_eq!(report.stats.unknown_events, 1); // mystery
         assert!(report.records.iter().any(|r| r.kind == "observedArtifactChange" && r.artifact.as_ref().is_some_and(|a| a.path == "src/path_query.rs")));
+        // Authorship comes from the event type — no role field needed.
         assert!(report.records.iter().any(|r| r.label.contains("human instruction")));
+        // A failed write is an action, not a file change.
+        assert!(report.records.iter().any(|r| r.label == "edit src/Bad.tsx · failed"));
+        assert!(!report.records.iter().any(|r| r.artifact.as_ref().is_some_and(|a| a.path == "src/Bad.tsx")));
+        // Leading KEY=value assignments are skipped for the program name.
+        assert!(report.records.iter().any(|r| r.label == "tool cargo"));
         let json = serde_json::to_string(&report).unwrap();
-        assert!(!json.contains("hunter2"));
+        assert!(!json.contains("hunter"), "env assignments must not leak");
         assert!(report.records.iter().all(|r| r.source.line > 0));
+        // Same-line events still get distinct ids.
+        let ids: Vec<_> = report.records.iter().map(|r| r.id.clone()).collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(ids.len(), unique.len());
     }
 
     #[test]

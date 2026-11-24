@@ -2,9 +2,11 @@
   "id": "devin-abc123",
   "session_id": "devin-abc123",
   "events": [
-    {"type": "user_message", "id": "e1", "role": "user", "text": "Fix the orders path query", "session_id": "devin-abc123"},
+    {"type": "user_message", "id": "e1", "text": "Fix the orders path query", "session_id": "devin-abc123"},
     {"type": "tool_call", "id": "e2", "tool": "shell", "status": "completed", "session_id": "devin-abc123"},
+    {"type": "exec", "id": "e7", "command": "TOKEN=hunter cargo test --quiet", "status": "completed", "session_id": "devin-abc123"},
     {"type": "file_edit", "id": "e3", "path": "src/path_query.rs", "commit": "deadbeef42", "session_id": "devin-abc123"},
+    {"type": "write", "id": "e8", "path": "src/Bad.tsx", "status": "failed", "session_id": "devin-abc123"},
     {"type": "status", "id": "e4", "status": "working", "session_id": "devin-abc123"},
     {"type": "error", "id": "e5", "message": "network timeout password=hunter2", "session_id": "devin-abc123"},
     {"type": "mystery", "id": "e6", "session_id": "devin-abc123"}
