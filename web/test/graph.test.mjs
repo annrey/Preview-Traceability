@@ -121,10 +121,10 @@ test('version diff reports added, removed and changed objects by stable id',()=>
 
 test('explicitly empty channels equal omitted channels in the version diff',()=>{
   const node=(id,extra={})=>({id,label:id,kind:'target',...extra});
-  const before={id:'v1',label:'One',nodes:[node('a'),node('b',{codeLinks:[],pluginData:{}}),node('c',{codeLinks:[{path:'p',symbol:'s'}]})],edges:[]};
-  const after={id:'v2',label:'Two',nodes:[node('a',{codeLinks:[],pluginData:{}}),node('b'),node('c',{codeLinks:[{path:'q',symbol:'s'}]})],edges:[]};
+  const before={id:'v1',label:'One',nodes:[node('a'),node('b',{codeLinks:[],pluginData:{}}),node('c',{codeLinks:[{path:'p',symbol:'s'}]}),node('d',{pluginData:{'adapter.id':'figma:one'}})],edges:[]};
+  const after={id:'v2',label:'Two',nodes:[node('a',{codeLinks:[],pluginData:{}}),node('b'),node('c',{codeLinks:[{path:'q',symbol:'s'}]}),node('d',{pluginData:{'adapter.id':'figma:two'}})],edges:[]};
   const diff=diffVersions(before,after);
-  assert.deepEqual(diff.changed,['c']);
+  assert.deepEqual(diff.changed,['c','d']);
 });
 
 test('edge identity is structured: ids containing the separator do not collide',()=>{
