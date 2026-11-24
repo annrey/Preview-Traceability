@@ -6,6 +6,18 @@ Preview-Traceability is a local workbench for reviewing design decisions. Select
 
 The first demo is a synthetic auto-assembly prototype. It contains no real conversations, external logs, account credentials, or personal data.
 
+## Highlights
+
+- **Full-screen canvas, floating HUD.** The preview fills the viewport; the view switcher, snapshot controls, node and relationship drawers, and a bottom tool dock float above it. The Inspector is a collapsible overlay, not a fixed sidebar.
+- **One graph, two readings.** The 2D Logic Map favors fast scanning and keyboard access; the 3D Context reads depth — Surface up front (+Z), Logic & architecture mid-plane, Provenance & evidence receding (−Z) — as thin schematic cards. Both render the same bounded neighborhood slice (2 hops, ≤ 15 nodes / ≤ 24 edges) around the selected object.
+- **Explicit relationships only.** Solid edges are declared dependencies; dashed edges are development evidence. A `missing` marker is a declared gap, never an inference.
+- **Agent-ready handoff.** Findings export as anchored JSON that `review` resolves to a snapshot, object, and linked record IDs for Codex or OpenCode.
+- **Rust-backed queries.** Project Map search and `index` share one snapshot index; `inspect`, `impact`, and `/api/impact` answer directly from the bundle — structural dependents are reported apart from evidence.
+
+| Preview canvas + Inspector | 2D Logic Map | 3D Context |
+|---|---|---|
+| ![The synthetic assembly prototype on the full-screen canvas, with the floating Inspector listing the selected service's supporting evidence](docs/images/workbench-preview.png) | ![The 2D Logic Map: three columns — Surface, Logic & architecture, Provenance & evidence — with solid dependency edges and dashed evidence edges around the selected node](docs/images/logic-map-2d.png) | ![The 3D Context: the same neighborhood as thin schematic cards on Z-depth planes, surface in front and provenance receding](docs/images/context-3d.png) |
+
 ## Run locally
 
 Requires Node.js 22.12+ or a supported newer LTS release, and stable Rust.
@@ -30,12 +42,32 @@ Open the address printed in the terminal. The Rust server listens on loopback an
 - `web/`: TypeScript, Vite, Mermaid, and Three.js frontend.
 - `src/`: Rust/Axum bundle validation and HTTP server.
 - `examples/demo.bundle.json`: two synthetic design snapshots linked by stable object IDs.
+- [RPD: product scope, acceptance gates, and optional hook policy](docs/rpd.md)
+- [Product requirements and decision history](docs/requirements-and-decisions.md)
 - [Product specification](docs/product-spec.md)
 - [Canvas workbench and roadmap](docs/canvas-workbench.md)
 - [Non-invasive mapping plan](docs/mapping-contract.md)
 - [Agent integration proposal](docs/agent-integration.md)
 
 The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs persist across revisions; edge endpoints must exist within the same snapshot. The server validates structure, not the truth of the evidence. Live agent ingestion is not implemented.
+
+## Sample bundles
+
+Every sample is synthetic: no real conversations, credentials, logs, or app code.
+
+| File | What it demonstrates |
+|---|---|
+| `examples/demo.bundle.json` | The built-in demo — two snapshots (v1/v2) of the auto-assembly prototype linked by stable object IDs, with decisions, evidence, and the only runnable synthetic assembly (**Use** tool, v2). |
+| `examples/existing.bundle.json` | Reviewing an existing project: one order-review snapshot with a declared `missing` evidence gap, inspected without executing the original app. |
+| `examples/captured-orders.bundle.json` + `examples/captured-orders.logic.mjs` | A captured PNG frame whose two same-label **Review** hotspots are disambiguated by `contextLabel`; the `.mjs` file is the implementation the service nodes cite and is never loaded. |
+| `examples/demo.finding.json` | A finding export anchored to `v2` / `target:cta`; hand it to `review` to resolve the anchor. |
+
+```sh
+cargo run --locked -- serve examples/existing.bundle.json          # browse read-only
+cargo run --locked -- validate examples/captured-orders.bundle.json
+cargo run --locked -- index examples/demo.bundle.json v2 assembly  # query the index
+cargo run --locked -- review examples/demo.bundle.json examples/demo.finding.json
+```
 
 ## Acknowledgments
 
@@ -60,7 +92,7 @@ Browse the selected snapshot in **Project Map** or query it with `cargo run --lo
 ## Review new and existing software
 
 - **New feature:** use the built-in auto-assembly prototype, then open Inspect Logic to explain the observed result.
-- **Existing project:** serve a user-selected bundle to review mapped objects and evidence without executing the original app. Try the synthetic [captured-orders bundle](examples/captured-orders.bundle.json) to inspect two same-label controls with explicitly mapped image hotspots.
+- **Existing project:** serve a user-selected bundle to review mapped objects and evidence without executing the original app. Try the synthetic [captured-orders bundle](examples/captured-orders.bundle.json) to inspect two same-label controls with distinct review context and explicitly mapped image hotspots.
 - **CLI:** use `validate <bundle.json>`, `inspect <bundle.json> <version-id> <object-id>`, or `serve [bundle.json]` after `cargo run --locked --`.
 - **Agent workflow:** use the [opt-in review skill](skills/preview-traceability/SKILL.md) and [review guide](docs/review-workflow.md) with a selected bundle. They do not launch an agent or scan session directories.
 
@@ -73,3 +105,21 @@ Use **Log a finding** on a selected object or runtime candidate, then download t
 ## Agent boundaries
 
 Rust validates inputs and reports what was linked. The Skill tells Codex or OpenCode how to review, and the Agent judges what the evidence supports. See [Rust, Skill, and Agent](docs/agent-contract.md) for the result contract.
+
+```mermaid
+flowchart LR
+    bundle["bundle.json · snapshots, nodes, edges, captures"] --> server["Rust server · validates, indexes, serves"]
+    server --> web["Canvas workbench · Preview / 2D Logic / 3D Context"]
+    web --> finding["finding.json · anchored report"]
+    finding --> review["review CLI · resolves anchor + linked record IDs"]
+    review --> agent["Codex / OpenCode · judges the evidence"]
+```
+
+## Tests
+
+```sh
+npm --prefix web test   # 34 frontend tests
+cargo test --locked     # 12 Rust tests
+```
+
+`web/test/*.test.mjs` covers assembly legality and read-only imports, canvas tool intents and link direction, capture/hotspot validation, finding export fields, graph traversal and the neighborhood slice, the impact and index API contracts, and 3D scene layout (Z-plane order, dense packing, multi-edge lanes, self-loop routing). The Rust suite covers bundle validation and the index/impact paths.

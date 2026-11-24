@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Bundle, Node, NodeKind, ServerState};
+use super::{single_line_label, Bundle, NodeKind, ServerState};
 
 const MAX_ITEMS: usize = 50;
 const MAX_QUERY_CHARS: usize = 128;
@@ -24,10 +24,13 @@ pub(super) struct IndexResult<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct IndexItem<'a> {
     id: &'a str,
     label: &'a str,
     kind: &'a NodeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_label: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<&'a str>,
 }
@@ -68,19 +71,6 @@ impl fmt::Display for IndexError {
     }
 }
 
-fn source_label(node: &Node) -> Option<&str> {
-    node.source
-        .as_ref()?
-        .as_str()
-        .filter(|label| {
-            !label
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-        })
-        .map(str::trim)
-        .filter(|label| !label.is_empty() && label.chars().take(257).count() <= 256)
-}
-
 pub(super) fn search<'a>(
     bundle: &'a Bundle,
     snapshot: Option<&str>,
@@ -105,25 +95,40 @@ pub(super) fn search<'a>(
         .nodes
         .iter()
         .filter_map(|node| {
-            let source = source_label(node);
+            let source = node
+                .source
+                .as_ref()
+                .and_then(|value| single_line_label(value, 256));
+            let context_label = node.context_label.as_deref();
+            let context_folded = context_label.map(str::to_lowercase);
             let id = node.id.to_lowercase();
-            let exact = id == folded;
+            let rank = if id == folded {
+                0
+            } else if context_folded.as_deref() == Some(folded.as_str()) {
+                1
+            } else {
+                2
+            };
             (folded.is_empty()
                 || id.contains(&folded)
+                || context_folded
+                    .as_ref()
+                    .is_some_and(|label| label.contains(&folded))
                 || node.label.to_lowercase().contains(&folded)
                 || source.is_some_and(|label| label.to_lowercase().contains(&folded)))
             .then_some((
-                !exact,
+                rank,
                 IndexItem {
                     id: &node.id,
                     label: &node.label,
                     kind: &node.kind,
+                    context_label,
                     source,
                 },
             ))
         })
         .collect();
-    results.sort_unstable_by_key(|(not_exact, item)| (*not_exact, item.id));
+    results.sort_unstable_by_key(|(rank, item)| (*rank, item.id));
     let total = results.len();
     Ok(IndexResult {
         schema_version: 1,
@@ -244,6 +249,43 @@ mod tests {
             search(&bundle, Some("v"), Some(&"é".repeat(129))),
             Err(IndexError::InvalidQuery)
         ));
+    }
+
+    #[test]
+    fn keeps_same_label_nodes_and_ranks_exact_id_before_exact_context() {
+        let bundle: Bundle = serde_json::from_value(json!({
+            "schemaVersion":1,
+            "versions":[{"id":"v","label":"Test","edges":[],"nodes":[
+                {"id":"c","label":"Z","kind":"target","contextLabel":"z detail"},
+                {"id":"b","label":"Z","kind":"target","contextLabel":" z "},
+                {"id":"z","label":"Z","kind":"target"},
+                {"id":"a","label":"Z","kind":"target","contextLabel":"Z"},
+                {"id":"d","label":"Different","kind":"target","contextLabel":"\u{5730}\u{56fe} / \u{5730}\u{7a9f}"},
+                {"id":"e","label":"Different","kind":"target","contextLabel":"Hidden\u{2028}label"},
+                {"id":"f","label":"Different","kind":"target","contextLabel":"\u{77f3}".repeat(121)},
+                {"id":"g","label":"Different","kind":"target","contextLabel":"\u{96e8}".repeat(120)},
+            ]}]
+        }))
+        .unwrap();
+        let run = |query| to_value(search(&bundle, Some("v"), Some(query)).unwrap()).unwrap();
+        let ranked = run("z");
+        let ids: Vec<_> = ranked["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["z", "a", "b", "c"]);
+        assert_eq!(ranked["total"], 4);
+        assert_eq!(ranked["items"][1]["label"], "Z");
+        assert_eq!(ranked["items"][2]["contextLabel"], "z");
+        assert_eq!(run("\u{5730}\u{7a9f}")["items"][0]["id"], "d");
+        assert_eq!(run("\u{77f3}")["total"], 0);
+        assert_eq!(run("hidden")["total"], 0);
+        assert_eq!(
+            run("\u{96e8}")["items"][0]["contextLabel"],
+            "\u{96e8}".repeat(120)
+        );
     }
 
     #[test]

@@ -9,13 +9,15 @@
           "id": "target:review-draft",
           "kind": "target",
           "label": "Review",
-          "description": "Review in the Draft order row. Opens the review queue."
+          "description": "Review in the Draft order row. Opens the review queue.",
+          "contextLabel": "Queue draft"
         },
         {
           "id": "target:review-ready",
           "kind": "target",
           "label": "Review",
-          "description": "Review in the Ready order row. Opens order details without changing the order."
+          "description": "Review in the Ready order row. Opens order details without changing the order.",
+          "contextLabel": "Open ready order"
         },
         {
           "id": "service:review-draft",
