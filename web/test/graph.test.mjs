@@ -12,12 +12,12 @@ const service = 'service:placement';
 
 test('logical dependencies do not pull in development evidence', () => {
   const logical = trace(version.edges, cta, 'logic');
-  assert.deepEqual([...logical], [cta,'component:assembly-panel',service,'decision:placement','data:assembly-layout']);
+  assert.deepEqual([...logical.keys()], [cta,'component:assembly-panel',service,'decision:placement','data:assembly-layout']);
   assert(!trace(version.edges, cta, 'evidence').has(action));
 });
 
 test('reverse trace only follows evidence, and retains non-target logical objects', () => {
-  assert.deepEqual([...trace(version.edges, action, 'evidence', true)].sort(), [action,service,'target:flow-review'].sort());
+  assert.deepEqual([...trace(version.edges, action, 'evidence', true).keys()].sort(), [action,service,'target:flow-review'].sort());
   assert(trace(version.edges, action, 'evidence').has('session:assembly-revision'));
   assert(trace(version.edges, action, 'evidence').has('agent:implementation'));
 });
@@ -82,9 +82,10 @@ test('confirmation is the link lifecycle and overrides the inferred origin',()=>
 test('logic trace follows only declared or confirmed links; unconfirmed edges surface as candidates',()=>{
   const edges=[{from:'b',to:'x',type:'calls'},{from:'b',to:'y',type:'calls',inferred:true},
     {from:'b',to:'z',type:'calls',confirmation:{state:'confirmed'}},{from:'x',to:'w',type:'dependsOn'}];
-  assert.deepEqual([...trace(edges,'b','logic')],['b','x','z','w']);
-  assert.deepEqual([...candidates(edges,new Set(['b']),'logic')],['y']);
-  assert.deepEqual([...candidates(edges,new Set(['b','y']),'logic')],[]);
+  assert.deepEqual([...trace(edges,'b','logic').keys()],['b','x','z','w']);
+  assert.deepEqual([...candidates(edges,new Map([['b',0]]),'logic')],['y']);
+  assert.deepEqual([...candidates(edges,new Map([['b',0],['y',1]]),'logic')],[]);
+  assert.deepEqual([...candidates(edges,new Map([['b',3]]),'logic')],[]);
 });
 
 test('source locators follow the shared rule used by index and path query',()=>{
@@ -100,8 +101,8 @@ test('source locators follow the shared rule used by index and path query',()=>{
 
 test('evidence trace excludes inferred links while retaining direct links',()=>{
   const edges=[{from:'a',to:'b',type:'supportedBy'}, {from:'b',to:'c',type:'recordedIn',inferred:true}, {from:'d',to:'a',type:'affects',inferred:true}];
-  assert.deepEqual([...trace(edges,'a','evidence')],['a','b']);
-  assert.deepEqual([...trace(edges,'c','evidence',true)],['c']);
+  assert.deepEqual([...trace(edges,'a','evidence').keys()],['a','b']);
+  assert.deepEqual([...trace(edges,'c','evidence',true).keys()],['c']);
 });
 
 test('version diff reports added, removed and changed objects by stable id',()=>{

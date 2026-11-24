@@ -100,8 +100,10 @@ export function diffVersions(from:Version,to:Version):VersionDiff{
   return {added,removed,changed,addedEdges,removedEdges,stateChangedEdges:stateChanged};
 }
 
+// Returns each reached node with its hop distance — the candidates
+// helper needs the depth to apply the same hop bound as impact.
 export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', reverse=false, maxDepth=3) {
-  const seen = new Set([id]);
+  const seen = new Map([[id,0]]);
   let frontier = [id];
   for(let depth=0;depth<maxDepth && frontier.length;depth++){
     const next:string[] = [];
@@ -111,7 +113,7 @@ export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', revers
       // The affects relation is stored evidence → target, unlike the other provenance relations.
       const invert=reverse !== (e.type==='affects');
       const [from,to]=invert?[e.to,e.from]:[e.from,e.to];
-      if(layer.has(from) && !seen.has(to)){seen.add(to);next.push(to);}
+      if(layer.has(from) && !seen.has(to)){seen.set(to,depth+1);next.push(to);}
     }
     frontier=next;
   }
@@ -119,14 +121,17 @@ export function trace(edges:Edge[], id:string, filter:'logic'|'evidence', revers
 }
 
 // Nodes one unconfirmed link away from a traced set — candidates, kept
-// separate from the traversal result and never traversed past.
-export function candidates(edges:Edge[], seen:Set<string>, filter:'logic'|'evidence', reverse=false){
+// separate from the traversal result and never traversed past. The
+// unconfirmed hop counts toward the same bound the Rust impact
+// analysis applies, so a candidate beyond `maxHops` is not listed.
+export function candidates(edges:Edge[], seen:Map<string,number>, filter:'logic'|'evidence', reverse=false, maxHops=3){
   const out=new Set<string>();
   for(const e of edges){
     if(edgeGroup(e)!==filter||!isUnconfirmedEdge(e))continue;
     const invert=reverse!==(e.type==='affects');
     const [from,to]=invert?[e.to,e.from]:[e.from,e.to];
-    if(seen.has(from)&&!seen.has(to))out.add(to);
+    const hops=seen.get(from);
+    if(hops!==undefined&&!seen.has(to)&&hops+1<=maxHops)out.add(to);
   }
   return out;
 }

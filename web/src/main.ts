@@ -602,7 +602,7 @@ function renderDetail() {
   const hasContent = (n: Node) => n.status !== 'missing' && typeof n.content === 'string' && !!n.content.trim();
   const missing = node.status === 'missing' || records.length === 0 || !records.some(hasContent) || records.some(n => n.status === 'missing' || (n.kind === 'evidence' && !hasContent(n)));
   const links = version.nodes.filter(n => n.id !== node.id && evidencePath.has(n.id) && (evidenceSelection ? !isRecord(n) : n.kind === 'decision'));
-  const contextPath = evidenceSelection ? trace(version.edges, node.id, 'evidence') : new Set<string>();
+  const contextPath = evidenceSelection ? trace(version.edges, node.id, 'evidence') : new Map<string, number>();
   const recordContext = version.nodes.filter(n => n.id !== node.id && isRecord(n) && (contextPath.has(n.id) || evidencePath.has(n.id)));
   const dependencies = version.nodes.filter(n => n.id !== node.id && logicPath.has(n.id));
   const candidateDeps = evidenceSelection ? new Set<string>() : candidates(version.edges, logicPath, 'logic');
@@ -788,7 +788,7 @@ const pathQuery = createPathQuery(
       renderLogicMap();
     } else if (mode === 'context') {
       renderRelationships();
-      scene3D?.rebuild(currentGraph(), selected, activeCamPreset);
+      scene3D?.rebuild(currentGraph(), selected, 'none');
     }
   },
 );
@@ -1059,6 +1059,8 @@ function renderPathPanel() {
     pathResult=null; spaceHandle?.update(spaceOptions());
     panel.querySelector<HTMLElement>('#path-status')!.textContent='Querying path…';
     void pathQuery.submit(version.id,selected,destination).catch(error=>{
+      // A newer submission aborts the previous request — not a failure.
+      if((error as {name?:string})?.name==='AbortError')return;
       if(panel.isConnected)panel.querySelector<HTMLElement>('#path-status')!.textContent=error instanceof Error?error.message:'Path lookup failed.';
     });
   };

@@ -22,7 +22,10 @@ Unconfirmed links are not traversed past and are reported as
 
 - `/api/impact` returns `candidates` and `candidatesTotal` alongside
   `items`/`total`. A candidate is an object one unconfirmed link away
-  from the confirmed reachable set, reported at the nearest such hop.
+  from the confirmed reachable set, reported at the nearest such hop —
+  and the unconfirmed hop counts toward the same three-hop bound, so a
+  candidate past `maxHops` is not listed (the Inspector's `candidates`
+  helper applies the identical cap).
 - The Inspector lists "Candidate links · unconfirmed" under logical
   dependencies instead of folding them into the dependency list.
 - `path` already refused to treat an unconfirmed `calls` edge as a
