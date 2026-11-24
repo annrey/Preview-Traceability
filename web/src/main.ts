@@ -1008,6 +1008,8 @@ function renderPathPanel() {
   };
   panel.querySelector<HTMLFormElement>('#path-form')!.onsubmit=event=>{
     event.preventDefault();
+    // Submitting from a visible form is an explicit choice to keep the panel open.
+    pathPanelCollapsed=false;
     const destination=panel.querySelector<HTMLSelectElement>('#path-to')!.value;
     state.pathResult=null; spaceHandle?.update(spaceOptions());
     panel.querySelector<HTMLElement>('#path-status')!.textContent='Querying path…';
