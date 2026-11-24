@@ -104,7 +104,7 @@ Only the built-in demo can run the synthetic assembly. An explicitly supplied bu
 
 ## Findings and repair handoff
 
-Use **Log a finding** on a selected object or runtime candidate, then download the finding JSON locally. For Codex or OpenCode, run `cargo run --locked -- review <bundle.json> <finding.json>` to resolve the reported snapshot and object and list directly associated record IDs. See [the handoff walkthrough](docs/review-workflow.md#export-a-finding-for-codex). This does not start an agent, verify runtime IDs, or attach session content automatically.
+Use **Log a finding** on a selected object or runtime candidate, then download the finding JSON locally. For Codex or OpenCode, run `cargo run --locked -- review <bundle.json> <finding.json>` to resolve the reported snapshot and object and list directly associated record IDs. The finding carries the bundle's SHA-256, so `review` rejects a substituted bundle and flags records linked only by inferred edges as unconfirmed. See [the handoff walkthrough](docs/review-workflow.md#export-a-finding-for-codex). This does not start an agent, verify runtime IDs, or attach session content automatically.
 
 ## Agent boundaries
 
