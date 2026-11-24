@@ -604,7 +604,7 @@ export function mountScene3D(
     const moved =
       prevCamPos.distanceToSquared(camera.position) > 1e-8 ||
       prevTarget.distanceToSquared(controls.target) > 1e-8;
-    if (animDuration > 0 || dampingActive || moved || needsRender) {
+    if (!rafId && (animDuration > 0 || dampingActive || moved || needsRender)) {
       rafId = requestAnimationFrame(tick);
     }
   }
