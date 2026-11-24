@@ -12,7 +12,9 @@
       "parts": [
         {"id": "prt_a1", "type": "text", "sessionID": "ses_abcd1234", "text": "I will edit src/Submit.tsx"},
         {"id": "prt_t1", "type": "tool", "callID": "call_1", "tool": "edit", "sessionID": "ses_abcd1234", "state": {"status": "completed", "input": {"filePath": "src/Submit.tsx"}}},
-        {"id": "prt_f1", "type": "patch", "sessionID": "ses_abcd1234", "path": "src/Submit.tsx"},
+        {"id": "prt_f1", "type": "patch", "sessionID": "ses_abcd1234", "files": [{"path": "src/Submit.tsx"}, {"path": "src/Submit.test.tsx"}]},
+        {"id": "prt_r1", "type": "reasoning", "sessionID": "ses_abcd1234", "text": "hidden chain of thought, never displayed"},
+        {"id": "prt_f2", "type": "file", "sessionID": "ses_abcd1234", "path": "docs/spec.md"},
         {"id": "prt_w1", "type": "widget", "sessionID": "ses_abcd1234"},
         {"id": "prt_t2", "type": "tool", "callID": "call_2", "tool": "bash", "sessionID": "ses_abcd1234", "state": {"status": "error", "input": {"command": "npm test"}, "output": "API key sk-live1234567890abcdef leaked"}}
       ]

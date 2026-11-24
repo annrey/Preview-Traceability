@@ -185,6 +185,9 @@ struct Draft {
     artifact: Option<ArtifactRef>,
     line: u64,
     raw: String,
+    /// Extra hash input so several records from one event line
+    /// (e.g. a multi-file patch) still get distinct deterministic ids.
+    salt: String,
 }
 
 struct Sink {
@@ -254,6 +257,53 @@ fn first_text(value: &Value, keys: &[&str]) -> String {
 
 // --- redaction ------------------------------------------------------------
 
+fn redact_kv(input: &str) -> String {
+    const KEYS: [&str; 10] = [
+        "token", "api_key", "apikey", "password", "passwd", "secret", "access_key",
+        "private_key", "client_secret", "authorization",
+    ];
+    let mut out = input.to_string();
+    for key in KEYS {
+        let mut from = 0usize;
+        loop {
+            let lower = out.to_lowercase();
+            let Some(rel) = lower[from..].find(key) else { break };
+            let pos = from + rel;
+            let mut j = pos + key.len();
+            // Tolerate a closing quote, spaces, then '=' or ':', then spaces.
+            let bytes = out.as_bytes();
+            if j < out.len() && matches!(bytes[j], b'"' | b'\'') {
+                j += 1;
+            }
+            while j < out.len() && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if j >= out.len() || !matches!(bytes[j], b'=' | b':') {
+                from = pos + key.len();
+                continue;
+            }
+            j += 1;
+            while j < out.len() && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if j < out.len() && matches!(bytes[j], b'"' | b'\'') {
+                j += 1;
+            }
+            let start = j;
+            while j < out.len() && !matches!(bytes[j], b'"' | b'\'' | b',' | b';' | b')' | b'}')
+                && !(bytes[j] as char).is_whitespace()
+            {
+                j += 1;
+            }
+            // Always splice the replacement — including an empty value —
+            // so the cursor never runs past the string.
+            out.replace_range(start..j, "[redacted]");
+            from = start + "[redacted]".len();
+        }
+    }
+    out
+}
+
 fn redact_token_run(text: &str, start: usize) -> usize {
     text[start..]
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
@@ -277,42 +327,7 @@ fn redact_after_marker(input: &str, marker: &str) -> String {
     out
 }
 
-fn redact_kv(input: &str) -> String {
-    let mut out = input.to_string();
-    for key in [
-        "token", "api_key", "apikey", "password", "passwd", "secret", "access_key",
-        "private_key", "client_secret", "authorization",
-    ] {
-        for sep in ["=", ":"] {
-            let mut search_from = 0;
-            loop {
-                let Some(pos) = out[search_from..]
-                    .find(&format!("{key}{sep}"))
-                    .map(|p| p + search_from)
-                else {
-                    break;
-                };
-                let value_start = pos + key.len() + sep.len();
-                // Keep quotes around the redacted value when present.
-                let quoted = out[value_start..].starts_with('"');
-                let content_start = value_start + usize::from(quoted);
-                let end = out[content_start..]
-                    .find(|c: char| {
-                        c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | '}')
-                    })
-                    .map(|e| content_start + e)
-                    .unwrap_or(out.len());
-                if end > content_start {
-                    out.replace_range(content_start..end, "[redacted]");
-                }
-                search_from = content_start + "[redacted]".len();
-            }
-        }
-    }
-    out
-}
-
-fn redact_path_prefix(input: &str, prefix: &str, segments: usize) -> String {
+fn redact_path_prefix(input: &str, prefix: &str, separator: char, segments: usize) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(pos) = rest.find(prefix) {
@@ -320,12 +335,18 @@ fn redact_path_prefix(input: &str, prefix: &str, segments: usize) -> String {
         out.push_str(prefix);
         rest = &rest[pos + prefix.len()..];
         for _ in 0..segments {
-            let end = rest.find('/').unwrap_or(rest.len());
+            // A segment ends at the next path separator — or at any
+            // whitespace/quote, so prose after the path survives.
+            let end = rest
+                .find(|c: char| c == separator || c.is_whitespace() || matches!(c, '"' | '\''))
+                .unwrap_or(rest.len());
             out.push('…');
-            if end == rest.len() {
+            if end == rest.len() || rest.as_bytes()[end] != separator as u8 {
+                let tail = &rest[end.min(rest.len())..];
+                out.push_str(tail);
                 rest = "";
             } else {
-                out.push('/');
+                out.push(separator);
                 rest = &rest[end + 1..];
             }
         }
@@ -339,14 +360,14 @@ fn redact(input: &str) -> String {
     let mut s = input.to_string();
     // Private key blocks go first so the armor text is never excerpted.
     while let Some(start) = s.find("-----BEGIN") {
-        let Some(end) = s[start..].find("-----END").map(|e| {
+        // A header without a footer still hides everything after it —
+        // truncated armor is as sensitive as a complete key.
+        let end = s[start..].find("-----END").map_or(s.len(), |e| {
             s[start..][e..]
                 .find("-----")
                 .map(|t| start + e + t + 5)
                 .unwrap_or(start + e)
-        }) else {
-            break;
-        };
+        });
         s.replace_range(start..end, "[redacted-key]");
     }
     for marker in [
@@ -356,14 +377,14 @@ fn redact(input: &str) -> String {
         s = redact_after_marker(&s, marker);
     }
     s = redact_kv(&s);
-    for (prefix, segments) in [
-        ("/var/folders/", 2),
-        ("/private/var/folders/", 2),
-        ("/Users/", 1),
-        ("/home/", 1),
-        ("C:\\Users\\", 1),
+    for (prefix, separator, segments) in [
+        ("/var/folders/", '/', 2),
+        ("/private/var/folders/", '/', 2),
+        ("/Users/", '/', 1),
+        ("/home/", '/', 1),
+        ("C:\\Users\\", '\\', 1),
     ] {
-        s = redact_path_prefix(&s, prefix, segments);
+        s = redact_path_prefix(&s, prefix, separator, segments);
     }
     s
 }
@@ -378,7 +399,7 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
         ..NativeIds::default()
     };
     let item_type = str_field(item, "type").unwrap_or_default();
-    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact| Draft {
+    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact, salt: &str| Draft {
         kind,
         label: label(&label_text),
         excerpt: excerpt(&excerpt_text),
@@ -386,37 +407,75 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
         artifact,
         line,
         raw: raw.to_owned(),
+        salt: salt.to_owned(),
     };
     match item_type {
         "reasoning" | "agent_message" | "todo_list" => {
-            let text = first_text(item, &["text"]);
+            // todo_list carries the plan in `items`, not top-level `text`.
+            let text = item
+                .get("items")
+                .and_then(Value::as_array)
+                .filter(|items| !items.is_empty())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|entry| str_field(entry, "text"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .filter(|joined| !joined.is_empty())
+                .unwrap_or_else(|| first_text(item, &["text"]));
             sink.push(draft(
                 "proposal",
                 format!("{item_type}: {}", text.lines().next().unwrap_or_default()),
                 text,
                 None,
+                "",
             ));
         }
         "command_execution" | "mcp_tool_call" | "web_search" | "collab_tool_call" => {
-            let command = first_text(item, &["command", "tool", "query", "server"]);
+            // Omit tool arguments and command output entirely: keep the
+            // program/tool name and the outcome only — arguments and
+            // queries were never meant to leave the transcript.
+            let name = first_text(item, &["tool", "server"]);
+            let command = first_text(item, &["command"]);
+            let program = command.split_whitespace().next().unwrap_or("");
+            let display = if !name.is_empty() {
+                name
+            } else if !program.is_empty() {
+                program.to_owned()
+            } else {
+                item_type.to_owned()
+            };
             let status = first_text(item, &["status"]);
             let exit = item.get("exit_code").and_then(Value::as_i64);
-            // Omit tool arguments and command output; keep the command and
-            // its outcome only.
-            let summary = format!("{command} · status {} · exit {}", status, exit.map(|e| e.to_string()).unwrap_or_else(|| "n/a".into()));
+            let summary = format!("{display} · status {} · exit {}", status, exit.map(|e| e.to_string()).unwrap_or_else(|| "n/a".into()));
             if status == "failed" || matches!(exit, Some(code) if code != 0) {
                 sink.partial = true;
             }
-            sink.push(draft("recordedAction", format!("{item_type}: {command}"), summary, None));
+            sink.push(draft("recordedAction", format!("{item_type}: {display}"), summary, None, ""));
         }
         "file_change" | "apply_patch" => {
+            let status = first_text(item, &["status"]);
+            if status == "failed" {
+                // The changes list describes the attempt, not what applied.
+                sink.partial = true;
+                sink.push(draft(
+                    "recordedAction",
+                    format!("{item_type}: failed"),
+                    format!("{item_type} · status failed"),
+                    None,
+                    "",
+                ));
+                return;
+            }
             let changes = item
                 .get("changes")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
             if changes.is_empty() {
-                sink.push(draft("observedArtifactChange", "file_change".into(), first_text(item, &["status"]), None));
+                sink.push(draft("observedArtifactChange", "file_change".into(), status, None, ""));
             }
             for change in changes {
                 let path = str_field(&change, "path").unwrap_or("unknown").to_owned();
@@ -426,9 +485,10 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
                     format!("{kind} {path}"),
                     format!("{kind} {path} · {}", first_text(item, &["status"])),
                     Some(ArtifactRef {
-                        path,
+                        path: redact(&path),
                         revision: str_field(&change, "revision").map(str::to_owned),
                     }),
+                    &path,
                 ));
             }
         }
@@ -439,6 +499,7 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
                 "error".into(),
                 first_text(item, &["message"]),
                 None,
+                "",
             ));
         }
         _ => sink.unknown_events += 1,
@@ -459,6 +520,7 @@ impl NativeIds {
 }
 
 fn parse_codex_exec(input: &str, sink: &mut Sink) {
+    let mut open_turn = false;
     for (index, raw) in input.lines().enumerate() {
         let line = index as u64 + 1;
         sink.lines = line;
@@ -478,16 +540,27 @@ fn parse_codex_exec(input: &str, sink: &mut Sink) {
             "thread.started" => {
                 sink.run_id = str_field(&event, "thread_id").map(str::to_owned);
             }
-            "turn.started" => sink.turn += 1,
+            "turn.started" => {
+                sink.turn += 1;
+                open_turn = true;
+            }
             "item.completed" => {
                 if let Some(item) = event.get("item") {
                     codex_item_record(item, line, raw, sink.turn, session.as_deref(), sink);
                 }
             }
-            "item.started" | "item.updated" | "turn.completed" | "turn.failed" => {}
+            "item.started" | "item.updated" | "turn.completed" => open_turn = false,
+            "turn.failed" => {
+                open_turn = false;
+                sink.partial = true;
+            }
             "error" => sink.partial = true,
             _ => sink.unknown_events += 1,
         }
+    }
+    // A turn that never got a terminal event was cut short — mark it.
+    if open_turn {
+        sink.partial = true;
     }
 }
 
@@ -505,13 +578,14 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
         message_id: message
             .and_then(|m| m.get("info"))
             .and_then(|i| str_field(i, "id"))
+            .or_else(|| str_field(part, "messageID"))
             .map(str::to_owned),
         part_id: str_field(part, "id").map(str::to_owned),
         call_id: str_field(part, "callID").map(str::to_owned),
         ..NativeIds::default()
     };
     let part_type = str_field(part, "type").unwrap_or_default();
-    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact| Draft {
+    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact, salt: &str| Draft {
         kind,
         label: label(&label_text),
         excerpt: excerpt(&excerpt_text),
@@ -519,9 +593,10 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
         artifact,
         line,
         raw: raw.to_owned(),
+        salt: salt.to_owned(),
     };
     match part_type {
-        "text" | "reasoning" => {
+        "text" => {
             let text = first_text(part, &["text"]);
             let who = if role == Some("user") { "human instruction" } else { part_type };
             sink.push(draft(
@@ -529,8 +604,12 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
                 format!("{who}: {}", text.lines().next().unwrap_or_default()),
                 text,
                 None,
+                "",
             ));
         }
+        // OpenCode keeps private reasoning in exports — it is context the
+        // agent never displayed, so it must not leave the transcript.
+        "reasoning" => {}
         "tool" | "tool_use" | "tool_call" => {
             let tool = first_text(part, &["tool", "name"]);
             let status = part
@@ -546,19 +625,37 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
                 format!("tool {tool}"),
                 format!("{tool} · status {status}"),
                 None,
+                "",
             ));
         }
-        "file" | "patch" => {
-            let path = first_text(part, &["path", "filename", "filePath"]);
-            sink.push(draft(
-                "observedArtifactChange",
-                format!("changed {path}"),
-                format!("changed {path}"),
-                Some(ArtifactRef {
-                    path,
-                    revision: str_field(part, "hash").map(str::to_owned),
-                }),
-            ));
+        // A `file` part is an attachment the user shared, not an edit.
+        "file" => {}
+        "patch" => {
+            // OpenCode lists every patched path under `files`.
+            let paths: Vec<String> = part
+                .get("files")
+                .and_then(Value::as_array)
+                .map(|files| {
+                    files
+                        .iter()
+                        .filter_map(|f| str_field(f, "path").or_else(|| f.as_str()))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .filter(|paths: &Vec<String>| !paths.is_empty())
+                .unwrap_or_else(|| vec![first_text(part, &["path", "filename", "filePath"])]);
+            for path in paths {
+                sink.push(draft(
+                    "observedArtifactChange",
+                    format!("changed {path}"),
+                    format!("changed {path}"),
+                    Some(ArtifactRef {
+                        path: redact(&path),
+                        revision: str_field(part, "hash").map(str::to_owned),
+                    }),
+                    &path,
+                ));
+            }
         }
         "step-start" | "step-finish" | "snapshot" | "agent" | "subtask" => {}
         _ => sink.unknown_events += 1,
@@ -578,13 +675,32 @@ fn parse_opencode_export(input: &str, sink: &mut Sink) -> Result<(), ImportError
         .and_then(Value::as_array)
         .ok_or_else(|| fail("session export has no messages array"))?;
     for message in messages {
+        // An assistant error stored in message metadata means the run
+        // did not finish cleanly.
+        if message
+            .get("info")
+            .and_then(|i| i.get("error"))
+            .is_some()
+        {
+            sink.partial = true;
+        }
         let parts = message
             .get("parts")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
         for part in parts {
-            opencode_part_record(&part, Some(message), 0, &part.to_string(), sink);
+            // Locate the part's own line so `line:N` sidecar keys work.
+            let part_line = str_field(&part, "id")
+                .and_then(|id| {
+                    input
+                        .lines()
+                        .position(|l| l.contains(&format!("\"{id}\"")))
+                        .map(|p| p as u64 + 1)
+                })
+                .unwrap_or(0);
+            let raw = part.to_string();
+            opencode_part_record(&part, Some(message), part_line, &raw, sink);
         }
     }
     Ok(())
@@ -609,8 +725,8 @@ fn parse_opencode_run(input: &str, sink: &mut Sink) {
             sink.run_id = str_field(&event, "sessionID").map(str::to_owned);
         }
         match str_field(&event, "type").unwrap_or_default() {
-            "step_start" | "step_finish" => {}
-            "text" | "reasoning" | "tool_use" | "tool_call" | "file" | "patch" => {
+            "step_start" | "step_finish" | "reasoning" | "file" => {}
+            "text" | "tool_use" | "tool_call" | "patch" => {
                 if let Some(part) = event.get("part") {
                     opencode_part_record(part, None, line, raw, sink);
                 }
@@ -662,13 +778,15 @@ fn mapped_object<'a>(map: &'a HashMap<String, String>, record_id: &str, line: u6
         .map(String::as_str)
 }
 
-fn record_id(format: &str, line: u64, raw: &str) -> String {
+fn record_id(format: &str, line: u64, raw: &str, salt: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format.as_bytes());
     hasher.update(b":");
     hasher.update(line.to_string().as_bytes());
     hasher.update(b":");
     hasher.update(raw.as_bytes());
+    hasher.update(b":");
+    hasher.update(salt.as_bytes());
     let hex: String = hasher
         .finalize()
         .iter()
@@ -713,7 +831,7 @@ pub(super) fn import(
         .drafts
         .into_iter()
         .map(|draft| {
-            let id = record_id(format.name(), draft.line, &draft.raw);
+            let id = record_id(format.name(), draft.line, &draft.raw, &draft.salt);
             let object_id = mapped_object(&map, &id, draft.line, &draft.native).map(str::to_owned);
             if object_id.is_none() {
                 unmapped.push(id.clone());
@@ -725,7 +843,7 @@ pub(super) fn import(
                 excerpt: draft.excerpt,
                 native: draft.native,
                 source: RecordSource {
-                    file: file.display().to_string(),
+                    file: redact(&file.display().to_string()),
                     line: draft.line,
                 },
                 artifact: draft.artifact,
@@ -738,7 +856,7 @@ pub(super) fn import(
         schema_version: 1,
         provider: format.provider(),
         input: ImportInput {
-            file: file.display().to_string(),
+            file: redact(&file.display().to_string()),
             format: format.name(),
         },
         run: RunInfo {
@@ -817,14 +935,38 @@ mod tests {
         assert!(report.run.partial, "failed command + error event mark the run partial");
         assert_eq!(report.stats.unknown_events, 1);
         assert_eq!(report.stats.malformed.len(), 1);
-        assert_eq!(report.stats.malformed[0].line, 9);
+        assert_eq!(report.stats.malformed[0].line, 10);
         assert_eq!(report.records.len(), report.stats.records);
 
         let kinds: Vec<_> = report.records.iter().map(|r| r.kind).collect();
-        assert!(kinds.iter().filter(|k| **k == "proposal").count() == 3);
+        assert!(kinds.iter().filter(|k| **k == "proposal").count() == 4);
         assert!(kinds.iter().filter(|k| **k == "recordedAction").count() == 2);
         assert!(kinds.iter().filter(|k| **k == "observedArtifactChange").count() == 2);
-        assert_eq!(report.records.len(), 7);
+        assert_eq!(report.records.len(), 8);
+
+        // todo_list proposals read the plan items, not a missing `text`.
+        let todo = report
+            .records
+            .iter()
+            .find(|r| r.label.starts_with("todo_list:"))
+            .unwrap();
+        assert!(todo.excerpt.contains("Inspect the label component"));
+        // Command arguments stay in the transcript — only the program.
+        let cmd = report
+            .records
+            .iter()
+            .find(|r| r.label.starts_with("command_execution:"))
+            .unwrap();
+        assert_eq!(cmd.label, "command_execution: rg");
+        assert!(!cmd.excerpt.contains("'Submit'"));
+        // Multi-file changes get distinct deterministic ids.
+        let artifacts: Vec<_> = report
+            .records
+            .iter()
+            .filter(|r| r.kind == "observedArtifactChange")
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_ne!(artifacts[0], artifacts[1]);
 
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("sk-live9876543210fedcba"), "secret must be redacted");
@@ -865,10 +1007,22 @@ mod tests {
         assert_eq!(report.run.id.as_deref(), Some("ses_abcd1234"));
         assert!(report.run.partial, "error-state tool marks the run partial");
         assert_eq!(report.stats.unknown_events, 1); // widget part
-        assert_eq!(report.stats.records, 5);
+        assert_eq!(report.stats.records, 6);
         assert!(report.records.iter().any(|r| r.kind == "proposal" && r.label.contains("human instruction")));
-        assert!(report.records.iter().any(|r| r.artifact.as_ref().is_some_and(|a| a.path == "src/Submit.tsx")));
+        // A patch's `files` array becomes one artifact record per path.
+        let paths: Vec<_> = report
+            .records
+            .iter()
+            .filter_map(|r| r.artifact.as_ref().map(|a| a.path.as_str()))
+            .collect();
+        assert_eq!(paths, ["src/Submit.tsx", "src/Submit.test.tsx"]);
+        // Private reasoning and user file attachments never leave the file.
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("hidden chain of thought"));
+        assert!(!json.contains("docs/spec.md"));
         assert!(report.records.iter().all(|r| r.native.message_id.is_some()));
+        // Real source lines back `line:N` sidecar keys.
+        assert!(report.records.iter().all(|r| r.source.line > 0));
     }
 
     #[test]
@@ -880,5 +1034,18 @@ mod tests {
         assert_eq!(report.stats.malformed.len(), 1);
         assert_eq!(report.stats.records, 3);
         assert!(report.records.iter().any(|r| r.kind == "observedArtifactChange"));
+    }
+
+    #[test]
+    fn redaction_edge_cases() {
+        // Spaced, quoted, and empty credential assignments.
+        assert_eq!(redact("token = abc123 x"), "token = [redacted] x");
+        assert_eq!(redact("\"token\": \"abc123\""), "\"token\": \"[redacted]\"");
+        assert_eq!(redact("ends with token:"), "ends with token:[redacted]");
+        assert_eq!(redact("tokens=notakey"), "tokens=notakey");
+        // Private key header without a footer still hides the material.
+        assert_eq!(redact("pre -----BEGIN PRIVATE KEY-----\nMIIabc"), "pre [redacted-key]");
+        // Windows home path keeps the rest of the line.
+        assert_eq!(redact("open C:\\Users\\alice\\f.txt now"), "open C:\\Users\\…\\f.txt now");
     }
 }

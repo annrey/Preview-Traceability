@@ -2,6 +2,7 @@
 {"type":"turn.started"}
 {"type":"item.started","item":{"id":"item_0","type":"reasoning","text":"Thinking"}}
 {"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"Plan: inspect the label component, change the text, run tests."}}
+{"type":"item.completed","item":{"id":"item_0b","type":"todo_list","items":[{"text":"Inspect the label component","completed":true},{"text":"Edit the label text","completed":false}]}}
 {"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I will update the submit label in /Users/alice/app/Submit.tsx using token=sk-live9876543210fedcba"}}
 {"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"rg -n 'Submit' src/","aggregated_output":"src/Submit.tsx:12","exit_code":0,"status":"completed"}}
 {"type":"item.completed","item":{"id":"item_3","type":"file_change","changes":[{"path":"src/Submit.tsx","kind":"update"},{"path":"src/Submit.test.tsx","kind":"add"}],"status":"completed"}}
