@@ -1488,9 +1488,11 @@ code {
 .space-hud #graph-scope{color:#7d8a96}
 .path-panel{position:absolute;right:14px;bottom:85px;z-index:5;max-width:min(390px,calc(100% - 28px));max-height:min(360px,calc(100% - 135px));overflow-y:auto;padding:12px;background:rgba(255,255,255,.95);border:1px solid #ccd4db;border-radius:10px;color:#263642;font-size:12px;overflow-wrap:anywhere}
 @media (max-height:480px){
-  .space-hud{top:8px}
-  .path-panel{max-height:min(280px,calc(100% - 185px))}
+  .path-panel{max-height:min(280px,calc(100% - 195px))}
 }
+.path-panel .path-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;font-size:10px;letter-spacing:.08em;color:#8a97a3}
+.path-panel .path-head button{background:transparent;border:0;color:#5f6d79;font-size:14px;padding:0 4px;cursor:pointer}
+.path-panel.collapsed .path-body{display:none}
 .path-panel form{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.path-panel select{max-width:240px}.path-panel p{margin:5px 0}.map-node.path-highlight rect{stroke:#ff5900;stroke-width:4px}
 .space-hud button{background:rgba(14,157,126,.13);color:#0b8a6f;border:1px solid rgba(14,157,126,.38);border-radius:8px;padding:5px 12px;font-size:11px}
 .space-proto{position:absolute;top:56px;left:14px;z-index:4;width:min(430px,calc(100% - 28px),max(45%,280px));background:rgba(255,255,255,.8);border:1px solid rgba(20,30,40,.09);border-radius:12px;box-shadow:0 12px 32px rgba(31,44,58,.16);backdrop-filter:blur(14px);overflow:hidden;display:flex;flex-direction:column;max-height:calc(100% - 140px)}

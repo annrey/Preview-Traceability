@@ -993,8 +993,13 @@ function spaceOptions(): SpaceOptions {
 function renderPathPanel() {
   const panel=viewer.querySelector<HTMLElement>('#path-panel');
   if(!panel)return;
+  if(panel.dataset.sized===undefined){panel.classList.toggle('collapsed',viewer.clientHeight<300);panel.dataset.sized='1';}
   const result=state.pathResult;
-  panel.innerHTML=`<form id="path-form"><label>One-hop calls from <code>${esc(state.selected)}</code> to <select id="path-to" aria-label="Path destination">${state.version.nodes.filter(n=>n.id!==state.selected).map(n=>`<option value="${esc(n.id)}" ${n.id===result?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${result ? result.status==='found' ? `<strong>Declared calls path</strong><p><code>${esc(result.fromId)}</code> → calls → <code>${esc(result.toId)}</code></p>${result.nodes.map(n=>(n.source!=null?`<p>${esc(n.id)} source: ${esc(typeof n.source==='string'?n.source:JSON.stringify(n.source))}</p>`:'')+(n.codeLinks??[]).map(l=>`<p>${esc(n.id)} code link: ${esc(l.path)} :: ${esc(l.symbol)}${l.language||l.revision?` (${esc([l.language,l.revision?`rev ${l.revision}`:''].filter(Boolean).join(', '))})`:''}</p>`).join('')).join('')}<p>${result.gaps.map(g=>esc((g.nodeId ? g.nodeId+': ' : '')+g.kind)).join(' · ')}</p><p>Declared links do not verify source authenticity or causality.</p>` : result.status==='inferred_only' ? 'Only unconfirmed calls edges exist; none is confirmed.' : 'No declared one-hop calls path.' : 'Select a destination to query the local bundle.'}</div>`;
+  panel.innerHTML=`<header class="path-head"><span>PATH QUERY</span><button type="button" id="path-toggle" aria-label="Collapse path query">${panel.classList.contains('collapsed')?'+':'–'}</button></header><div class="path-body"><form id="path-form"><label>One-hop calls from <code>${esc(state.selected)}</code> to <select id="path-to" aria-label="Path destination">${state.version.nodes.filter(n=>n.id!==state.selected).map(n=>`<option value="${esc(n.id)}" ${n.id===result?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${result ? result.status==='found' ? `<strong>Declared calls path</strong><p><code>${esc(result.fromId)}</code> → calls → <code>${esc(result.toId)}</code></p>${result.nodes.map(n=>(n.source!=null?`<p>${esc(n.id)} source: ${esc(typeof n.source==='string'?n.source:JSON.stringify(n.source))}</p>`:'')+(n.codeLinks??[]).map(l=>`<p>${esc(n.id)} code link: ${esc(l.path)} :: ${esc(l.symbol)}${l.language||l.revision?` (${esc([l.language,l.revision?`rev ${l.revision}`:''].filter(Boolean).join(', '))})`:''}</p>`).join('')).join('')}<p>${result.gaps.map(g=>esc((g.nodeId ? g.nodeId+': ' : '')+g.kind)).join(' · ')}</p><p>Declared links do not verify source authenticity or causality.</p>` : result.status==='inferred_only' ? 'Only unconfirmed calls edges exist; none is confirmed.' : 'No declared one-hop calls path.' : 'Select a destination to query the local bundle.'}</div></div>`;
+  panel.querySelector<HTMLButtonElement>('#path-toggle')!.onclick=()=>{
+    const collapsed=panel.classList.toggle('collapsed');
+    panel.querySelector<HTMLButtonElement>('#path-toggle')!.textContent=collapsed?'+':'–';
+  };
   panel.querySelector<HTMLFormElement>('#path-form')!.onsubmit=event=>{
     event.preventDefault();
     const destination=panel.querySelector<HTMLSelectElement>('#path-to')!.value;
@@ -1026,6 +1031,10 @@ function syncProtoTop() {
     proto.style.maxHeight = `calc(100% - ${top + 70}px)`;
   }
 }
+
+// The HUD observer misses position-only moves (a height resize can
+// shift the toolbar without resizing it), so sync on viewport resize.
+addEventListener('resize', syncProtoTop);
 
 function renderTourStep(dir: number) {
   tourIndex = Math.min(tourSteps.length - 1, Math.max(0, tourIndex + dir));
