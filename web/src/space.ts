@@ -45,8 +45,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#0c131c');
-  scene.fog = new THREE.Fog('#0c131c', 30, 90);
+  scene.background = new THREE.Color('#e9edf4');
+  scene.fog = new THREE.Fog('#e9edf4', 26, 85);
   const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 220);
   camera.position.set(0, 7, 20);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -61,18 +61,31 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   let raf = 0, alive = true, alpha = 1;
   const state: { sim: SimNode[]; edges: { e: Edge; a: SimNode; b: SimNode; removed?: boolean; added?: boolean }[] } = { sim: [], edges: [] };
   const visuals = new Map<string, { mesh: InstanceType<typeof THREE.Mesh>; ring?: InstanceType<typeof THREE.Mesh>; label: InstanceType<typeof THREE.Sprite> }>();
-  const edgeVisuals: { line: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> }[] = [];
+  const edgeVisuals: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> }[] = [];
+  let particles: InstanceType<typeof THREE.Points> | undefined;
   let selectedId = '', diff: SpaceDiff = null;
   let fly: { target: Vec3; goal: Vec3; t: number } | null = null;
   let onSelect = options.onSelect;
+
+  // Gently arched tube between endpoints — the "glowing conduit" look.
+  const edgeCurve = (l: { a: SimNode; b: SimNode }) => {
+    const a = new THREE.Vector3(l.a.pos.x, l.a.pos.y, l.a.pos.z), b = new THREE.Vector3(l.b.pos.x, l.b.pos.y, l.b.pos.z);
+    const dir = b.clone().sub(a), len = dir.length() || 0.01;
+    const side = dir.clone().cross(new THREE.Vector3(0, 1, 0));
+    if (side.length() < 0.01) side.set(1, 0, 0);
+    side.normalize().add(new THREE.Vector3(0, 0.3, 0)).normalize();
+    const mid = a.clone().lerp(b, 0.5).addScaledVector(side, len * 0.07);
+    return new THREE.QuadraticBezierCurve3(a, mid, b);
+  };
 
   const sprite = (text: string, color: string, scale: number) => {
     const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 96;
     const ctx = canvas.getContext('2d')!;
     ctx.font = '32px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'rgba(10,18,26,.92)';
     const width = Math.min(630, ctx.measureText(text).width + 30);
-    ctx.fillRect((640 - width) / 2, 18, width, 60);
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect((640 - width) / 2, 18, width, 60, 16); ctx.fill(); }
+    else ctx.fillRect((640 - width) / 2, 18, width, 60);
     ctx.fillStyle = color; ctx.fillText(text, 320, 48, 610);
     const texture = new THREE.CanvasTexture(canvas);
     const mat = new THREE.SpriteMaterial({ map: texture, depthTest: false });
@@ -83,9 +96,36 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
 
   function rebuild(opts: SpaceOptions) {
     scene.clear();
-    scene.background = new THREE.Color('#0c131c');
+    scene.background = new THREE.Color('#e9edf4');
     resources.forEach(r => r.dispose()); resources = [];
     visuals.clear(); edgeVisuals.length = 0;
+    particles = undefined;
+
+    // Atmosphere: soft studio lighting plus a slow-drifting particle field.
+    scene.add(new THREE.AmbientLight('#ffffff', 1.15));
+    const key = new THREE.DirectionalLight('#ffffff', 1.4); key.position.set(8, 14, 6); scene.add(key);
+    const fill = new THREE.DirectionalLight('#cdd9ff', 0.55); fill.position.set(-10, -4, -8); scene.add(fill);
+    const dotCanvas = document.createElement('canvas'); dotCanvas.width = dotCanvas.height = 64;
+    const dctx = dotCanvas.getContext('2d')!;
+    const grad = dctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, 'rgba(255,255,255,1)'); grad.addColorStop(0.45, 'rgba(255,255,255,.7)'); grad.addColorStop(1, 'rgba(255,255,255,0)');
+    dctx.fillStyle = grad; dctx.fillRect(0, 0, 64, 64);
+    const dotTexture = new THREE.CanvasTexture(dotCanvas);
+    const pcount = 420, ppos = new Float32Array(pcount * 3), pcol = new Float32Array(pcount * 3);
+    const palette = ['#57cfae', '#8f86ec', '#5fb2e8', '#e8a95c', '#e287a6', '#ffffff'].map(c => new THREE.Color(c));
+    for (let i = 0; i < pcount; i++) {
+      const a = seed('p' + i) * Math.PI * 2, b = Math.acos(2 * seed('p' + i + ':b') - 1), r = 11 + seed('p' + i + ':r') * 40;
+      ppos.set([r * Math.sin(b) * Math.cos(a), r * Math.sin(b) * Math.sin(a) * 0.55, r * Math.cos(b)], i * 3);
+      const c = palette[Math.floor(seed('p' + i + ':c') * palette.length)];
+      pcol.set([c.r, c.g, c.b], i * 3);
+    }
+    const pgeo = new THREE.BufferGeometry();
+    pgeo.setAttribute('position', new THREE.BufferAttribute(ppos, 3));
+    pgeo.setAttribute('color', new THREE.BufferAttribute(pcol, 3));
+    const pmat = new THREE.PointsMaterial({ size: 0.6, map: dotTexture, vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false, sizeAttenuation: true });
+    particles = new THREE.Points(pgeo, pmat);
+    scene.add(particles);
+    resources.push(pgeo, pmat, dotTexture);
     selectedId = opts.selected; diff = opts.diff; onSelect = opts.onSelect;
 
     const kept = new Map(state.sim.map(n => [n.id, n]));
@@ -117,18 +157,18 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
 
     for (const sn of state.sim) {
       const n = sn.node;
-      const geo = new THREE.SphereGeometry(0.42, 24, 16);
+      const geo = new THREE.SphereGeometry(0.42, 32, 24);
       const mat = sn.ghost
-        ? new THREE.MeshBasicMaterial({ color: '#e08a7d', wireframe: true, transparent: true, opacity: 0.5 })
+        ? new THREE.MeshBasicMaterial({ color: '#d97f73', wireframe: true, transparent: true, opacity: 0.55 })
         : sn.context
-          ? new THREE.MeshBasicMaterial({ color: '#6c7f8c', wireframe: true, transparent: true, opacity: 0.45 })
-          : new THREE.MeshBasicMaterial({ color: nodeColor(n), transparent: true, opacity: n.status === 'missing' ? 0.9 : 1 });
+          ? new THREE.MeshBasicMaterial({ color: '#8fa4b2', wireframe: true, transparent: true, opacity: 0.4 })
+          : new THREE.MeshPhysicalMaterial({ color: nodeColor(n), roughness: 0.16, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.2, transparent: true, opacity: n.status === 'missing' ? 0.8 : 0.94 });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(sn.pos.x, sn.pos.y, sn.pos.z);
       mesh.userData.id = sn.id;
       mesh.userData.ghost = sn.ghost || sn.context;
       resources.push(geo, mat); scene.add(mesh);
-      const label = sprite(nodeCaption(n), sn.ghost ? '#c99790' : sn.context ? '#93a7b5' : nodeColor(n), 3.4);
+      const label = sprite(nodeCaption(n), sn.ghost ? '#b05f52' : sn.context ? '#62778a' : '#3a4550', 3.4);
       label.position.y = 0.85;
       mesh.add(label);
       let ring: InstanceType<typeof THREE.Mesh> | undefined;
@@ -142,34 +182,33 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     }
     for (const link of state.edges) {
       const inferred = isInferredEdge(link.e);
-      const pts = [new THREE.Vector3(link.a.pos.x, link.a.pos.y, link.a.pos.z), new THREE.Vector3(link.b.pos.x, link.b.pos.y, link.b.pos.z)];
-      const geo = new THREE.BufferGeometry().setFromPoints(pts);
-      const mat = link.removed
-        ? new THREE.LineDashedMaterial({ color: '#8c7f78', dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.4 })
-        : link.added
-          ? inferred
-            ? new THREE.LineDashedMaterial({ color: '#7be3a3', dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.7 })
-            : new THREE.LineBasicMaterial({ color: '#7be3a3', transparent: true, opacity: 0.9 })
-        : inferred
-          ? new THREE.LineDashedMaterial({ color: edgeColor(link.e), dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.45 })
-          : new THREE.LineBasicMaterial({ color: edgeColor(link.e), transparent: true, opacity: 0.7 });
-      const line = new THREE.Line(geo, mat);
-      line.computeLineDistances();
-      resources.push(geo, mat); scene.add(line);
-      let cone: InstanceType<typeof THREE.Mesh> | undefined;
-      if (!link.removed) {
-        const dir = new THREE.Vector3().subVectors(pts[1], pts[0]);
-        const len = dir.length();
-        if (len > 1.5) {
+      const curve = edgeCurve(link);
+      const color = link.added ? '#4cc58a' : edgeColor(link.e);
+      const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> } = {};
+      if (link.removed) {
+        const geo = new THREE.BufferGeometry().setFromPoints([curve.getPointAt(0), curve.getPointAt(1)]);
+        const mat = new THREE.LineDashedMaterial({ color: '#93a4b0', dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: 0.5 });
+        const line = new THREE.Line(geo, mat);
+        line.computeLineDistances();
+        resources.push(geo, mat); scene.add(line);
+        visual.line = line;
+      } else {
+        const tgeo = new THREE.TubeGeometry(curve, 20, inferred ? 0.035 : 0.05, 8, false);
+        const tmat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5, roughness: 0.4, metalness: 0, transparent: true, opacity: inferred ? 0.4 : link.added ? 0.85 : 0.62 });
+        const tube = new THREE.Mesh(tgeo, tmat);
+        resources.push(tgeo, tmat); scene.add(tube);
+        visual.tube = tube;
+        if (curve.getLength() > 1.5) {
           const cgeo = new THREE.ConeGeometry(0.12, 0.32, 8);
-          const cmat = new THREE.MeshBasicMaterial({ color: link.added ? '#7be3a3' : edgeColor(link.e), transparent: true, opacity: inferred ? 0.5 : 0.8 });
-          cone = new THREE.Mesh(cgeo, cmat);
-          cone.position.copy(pts[0]).addScaledVector(dir, 0.82);
-          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+          const cmat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: inferred ? 0.45 : 0.8 });
+          const cone = new THREE.Mesh(cgeo, cmat);
+          cone.position.copy(curve.getPointAt(0.8));
+          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curve.getTangentAt(0.8).normalize());
           resources.push(cgeo, cmat); scene.add(cone);
+          visual.cone = cone;
         }
       }
-      edgeVisuals.push({ line, cone });
+      edgeVisuals.push(visual);
     }
     alpha = 1;
   }
@@ -217,22 +256,30 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       v.mesh.scale.setScalar(s);
       if (v.ring) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
     }
+    if (particles) particles.rotation.y += 0.0006;
     if (!settled) state.edges.forEach((l, i) => {
       const v = edgeVisuals[i]; if (!v) return;
+      const curve = edgeCurve(l);
+      if (v.line) {
+        const pos = v.line.geometry.getAttribute('position') as InstanceType<typeof THREE.BufferAttribute>;
+        pos.setXYZ(0, l.a.pos.x, l.a.pos.y, l.a.pos.z);
+        pos.setXYZ(1, l.b.pos.x, l.b.pos.y, l.b.pos.z);
+        pos.needsUpdate = true;
+        v.line.computeLineDistances();
+      }
+      if (v.tube) {
+        const inferred = isInferredEdge(l.e);
+        v.tube.geometry.dispose();
+        v.tube.geometry = new THREE.TubeGeometry(curve, 20, inferred ? 0.035 : 0.05, 8, false);
+      }
       if (v.cone) {
-        const dir = new THREE.Vector3(l.b.pos.x - l.a.pos.x, l.b.pos.y - l.a.pos.y, l.b.pos.z - l.a.pos.z);
-        const len = dir.length();
+        const len = curve.getLength();
         v.cone.visible = len > 1.5;
         if (v.cone.visible) {
-          v.cone.position.set(l.a.pos.x, l.a.pos.y, l.a.pos.z).addScaledVector(dir, 0.82);
-          v.cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+          v.cone.position.copy(curve.getPointAt(0.8));
+          v.cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curve.getTangentAt(0.8).normalize());
         }
       }
-      const pos = v.line.geometry.getAttribute('position') as InstanceType<typeof THREE.BufferAttribute>;
-      pos.setXYZ(0, l.a.pos.x, l.a.pos.y, l.a.pos.z);
-      pos.setXYZ(1, l.b.pos.x, l.b.pos.y, l.b.pos.z);
-      pos.needsUpdate = true;
-      v.line.computeLineDistances();
     });
     // Camera fly
     if (fly) {
