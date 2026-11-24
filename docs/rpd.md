@@ -1,0 +1,61 @@
+# Preview-Traceability RPD
+
+**Status:** Product requirements. Requirements below describe intended behavior; the delivery status is listed separately.
+
+## Goal
+
+Let a reviewer point at something visible in an app, website, game, or prototype, explain what looks wrong, and hand Codex an exact starting point. The reviewer and the agent should be able to follow the same path from a visible object to its rules, implementation references, and recorded decisions, without guessing how they are connected.
+
+Two questions drive the experience: **What is behind this object?** and **What might this change affect?** The preview is the starting point for a finding. The project map is the starting point for understanding the system.
+
+## Scope and operating modes
+
+| Mode | Input | Result | Boundary |
+| --- | --- | --- | --- |
+| Read-only mapping | User-selected snapshot, screenshot, diagram, source reference, or visible evidence export | A versioned map linking presentation, logic, and evidence; a local finding may be exported | Default. Do not run, instrument, or modify the target. |
+| Isolated simulation | Workbench-owned fixture or, in a future extension, a supported declarative model | A preview that exercises modeled behavior without the target | Simulation never executes imported target code or HTML, writes target state, or implies that the original behavior ran. |
+| Authorized hook | Explicit user approval for a specific evidence gap, target scope, and a reviewed hook plan | A limited, identifiable observation from a permitted test run | Optional exception, not a baseline dependency. No implementation today. Without approval, remain in read-only mapping or isolated simulation. |
+
+The product is not a code editor, a live debugger, a background history collector, or an automatic repair agent. A reviewer can hand off a finding; any repair performed outside this product is a separate action. Imported evidence and real cloud or local test materials are not committed to GitHub. Repository examples use synthetic data.
+
+## Review workflow
+
+1. **Start with the product.** Open a functional simulation or a selected read-only artifact. Use the canvas to switch between product context and logic as needed; the bottom dock separates interacting with a simulation, selecting an object, and marking it. **Use** is unavailable for imported artifacts.
+2. **Resolve the object.** Use the selected revision and a stable object ID. A screenshot rectangle is a locator, not the identity of a control. Distinguish identical visible names with separate review context; leave the original labels and pixels unchanged. If selection is ambiguous, show alternatives and wait for confirmation.
+3. **Inspect and trace.** Explain the object's purpose and available rules before showing source and development records. 2D, 3D, text, and the CLI should use the same underlying IDs and typed relationships wherever they expose the same data. Direct incoming/outgoing links, structural dependents, and evidence links answer different questions.
+4. **Mark and hand off.** Export a local finding containing the selected revision and object, the user's observation, and any available reference IDs. Codex or OpenCode can inspect the same selected bundle using an opt-in Skill and a structured CLI result. A failed anchor and a valid anchor with no direct evidence are different outcomes.
+
+## Evidence and interface contracts
+
+- Every displayed link must be supported by an explicit mapping, a supplied record, or a clearly labeled candidate inference. An inferred match is not a confirmed binding. A source location is not an executed call; an AI message is not proof that the change happened.
+- Keep imported records, static structure, simulation output, and authorized hook observations distinct in the UI and exported data. A hook may report an event within one run. It does not prove broader execution, authorship, or causation. A new simulation is not the original reported run.
+- Rust validates inputs and supplies deterministic lookups and typed results. The browser presents the canvas and review controls. Adapters normalize user-selected inputs into the same versioned contract. Skills state when to invoke the tools and how to interpret failures; agents report what the evidence supports.
+- Use relative reviewed source anchors and stable IDs rather than labels or screen coordinates as identity. If a version no longer matches, do not silently reattach a finding or its evidence.
+
+## Optional hook contract
+
+Hooks may fill a concrete evidence gap only after considering read-only artifacts and simulation. The default flow must work without them. This section defines requirements for a future implementation, not authorization to install a hook now.
+
+1. **Approval before installation.** Show what will be changed, why it is needed, the exact project and environment, the allowed files or insertion points, what is collected and where it is stored, the lifetime, and how it will be removed. Require explicit approval for that scope. Widening the scope or changing the collection purpose requires fresh approval. Do not install hooks in production under this RPD.
+2. **Standard, searchable identity.** Assign a unique hook ID. For source insertions, use language-appropriate comments containing `PT-HOOK-BEGIN <hook-id>` and `PT-HOOK-END <hook-id>`; for an installation surface without comments, record an exact locator and the same ID in the manifest. Track the touched locations, original and installed fingerprints where applicable, output destination, and rollback instructions in a workbench-owned manifest. Do not store credentials in markers or metadata.
+3. **Bounded observation.** Keep only the approved fields from the approved run; store results locally by default, label them as hook observations, and do not ship the hook with a release or upload its output automatically. Provide a disable switch independent of removal. A hook does not become an implicit dependency for the preview or target.
+4. **Removal and verification.** Provide disable and remove operations by ID before shipping a hook feature. Remove only the marked change and hook-owned artifacts within scope. Verify that markers, registrations, and other hook-owned changes are gone and that the target still passes an agreed smoke check. Compare against the installation baseline without overwriting unrelated or later user edits. If removal conflicts with edits or cannot be verified, stop and report what remains.
+
+## Acceptance gates and delivery status
+
+| Gate | Pass condition | Status |
+| --- | --- | --- |
+| A1. Non-invasive default | Select and mark a mapped capture without executing target code or changing target files or settings. A workbench simulation is explicitly labeled and completes without a target connection. | Core fixture paths implemented. |
+| A2. Visible object to logic | In a real browser, the two synthetic Review hotspots route to their respective targets and implementation references. Test standard and narrow widths, keyboard selection, and that search does not switch the selected target. | CLI/API and simulated DOM checks exist. Real-browser visual and pointer validation is pending. |
+| A3. Finding to agent | Export a finding, use the CLI to resolve the same snapshot and object, and return supported links or an evidence gap. Distinguish malformed or missing anchors from a valid unresolved evidence question. A reviewer using only the handoff can identify the same object. | Export and CLI resolver exist. Real-browser export and agent handoff still need an end-to-end run. Exact original bundle and run verification are not implemented. |
+| A4. Ambiguity | A hit shared by two mapped regions presents both qualified candidates. It creates no mark and changes no selection until the reviewer chooses. Single hits remain direct, and overlap handling is independent of rectangle order. | Proposed next mapping increment; not implemented. |
+| A5. Authorized hook lifecycle | With no approval, nothing is installed. In an approved test fixture, install a marked hook, capture only approved fields, disable it, then remove only owned changes and verify cleanup. Include a removal conflict test that preserves unrelated edits. | Optional future scope; not implemented and not required to ship A1-A4. |
+
+**Next milestone:** complete A2 and A3 on the synthetic order fixture before adding broader adapters, a persistence layer, or additional 3D features. Then assess A4 against overlapping regions in the same fixture. Consider hooks only when a specific review cannot be resolved with selected artifacts or simulation.
+
+## Related documents
+
+- [Decision history](requirements-and-decisions.md)
+- [Mapping contract and captured example](mapping-contract.md)
+- [Canvas workbench](canvas-workbench.md) and [classified graph](classified-graph.md)
+- [Review workflow](review-workflow.md) and [agent integration proposal](agent-integration.md)
