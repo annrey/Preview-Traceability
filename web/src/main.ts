@@ -13,6 +13,8 @@ import { state, type Bundle, type InspectorTab, type ViewMode } from './state';
 import { detailMarkup, detailView, esc, linksMarkup } from './inspector';
 
 let spaceHandle: SpaceHandle | undefined, tourIndex = -1, tourSteps: { id: string; title: string; detail: string }[] = [], protoObserver: ResizeObserver | undefined;
+// undefined = follow the viewport-height default; keeps the user's choice across overlay rebuilds
+let protoCollapsed: boolean | undefined, pathPanelCollapsed: boolean | undefined;
 let scene3D: Scene3DController | undefined;
 
 const canvasPins = new Map<string, Set<string>>();
@@ -993,12 +995,12 @@ function spaceOptions(): SpaceOptions {
 function renderPathPanel() {
   const panel=viewer.querySelector<HTMLElement>('#path-panel');
   if(!panel)return;
-  if(panel.dataset.sized===undefined){panel.classList.toggle('collapsed',viewer.clientHeight<300);panel.dataset.sized='1';}
+  panel.classList.toggle('collapsed',pathPanelCollapsed??viewer.clientHeight<300);
   const result=state.pathResult;
   const collapsed=panel.classList.contains('collapsed');
   panel.innerHTML=`<header class="path-head"><span>PATH QUERY</span><button type="button" id="path-toggle" aria-expanded="${!collapsed}" aria-label="${collapsed?'Expand':'Collapse'} path query">${collapsed?'+':'–'}</button></header><div class="path-body"><form id="path-form"><label>One-hop calls from <code>${esc(state.selected)}</code> to <select id="path-to" aria-label="Path destination">${state.version.nodes.filter(n=>n.id!==state.selected).map(n=>`<option value="${esc(n.id)}" ${n.id===result?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${result ? result.status==='found' ? `<strong>Declared calls path</strong><p><code>${esc(result.fromId)}</code> → calls → <code>${esc(result.toId)}</code></p>${result.nodes.map(n=>(n.source!=null?`<p>${esc(n.id)} source: ${esc(typeof n.source==='string'?n.source:JSON.stringify(n.source))}</p>`:'')+(n.codeLinks??[]).map(l=>`<p>${esc(n.id)} code link: ${esc(l.path)} :: ${esc(l.symbol)}${l.language||l.revision?` (${esc([l.language,l.revision?`rev ${l.revision}`:''].filter(Boolean).join(', '))})`:''}</p>`).join('')).join('')}<p>${result.gaps.map(g=>esc((g.nodeId ? g.nodeId+': ' : '')+g.kind)).join(' · ')}</p><p>Declared links do not verify source authenticity or causality.</p>` : result.status==='inferred_only' ? 'Only unconfirmed calls edges exist; none is confirmed.' : 'No declared one-hop calls path.' : 'Select a destination to query the local bundle.'}</div></div>`;
   panel.querySelector<HTMLButtonElement>('#path-toggle')!.onclick=()=>{
-    const nowCollapsed=panel.classList.toggle('collapsed');
+    const nowCollapsed=pathPanelCollapsed=panel.classList.toggle('collapsed');
     const toggle=panel.querySelector<HTMLButtonElement>('#path-toggle')!;
     toggle.textContent=nowCollapsed?'+':'–';
     toggle.setAttribute('aria-expanded',String(!nowCollapsed));
@@ -1121,7 +1123,7 @@ async function renderSpaceView(gen: number) {
   }
   renderBottomDock();
   const protoSection = viewer.querySelector<HTMLElement>('.space-proto')!;
-  if (viewer.clientHeight < 300) protoSection.classList.add('collapsed');
+  protoSection.classList.toggle('collapsed', protoCollapsed ?? viewer.clientHeight < 300);
   const protoToggle = viewer.querySelector<HTMLButtonElement>('#space-proto-toggle')!;
   const syncProtoToggle = () => {
     const collapsed = protoSection.classList.contains('collapsed');
@@ -1131,7 +1133,7 @@ async function renderSpaceView(gen: number) {
   };
   syncProtoToggle();
   protoToggle.onclick = () => {
-    protoSection.classList.toggle('collapsed');
+    protoCollapsed = protoSection.classList.toggle('collapsed');
     syncProtoToggle();
     syncProtoTop();
   };
