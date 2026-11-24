@@ -321,10 +321,11 @@ enum QuoteRole {
 }
 
 /// Decide the role of the `enclosing` quote byte at `j` inside a
-/// quoted credential value: a fresh `key="`-shaped pair after it is
-/// prose unless the key is a credential; a matching quote later means
-/// it could pair; without one, whitespace/punctuation/end of text is
-/// prose and anything else may be secret.
+/// quoted credential value: a `key="`-shaped pair or a spaced
+/// `word "quoted"` phrase after it is prose unless the word is a
+/// credential; a matching quote later means it could pair; without
+/// one, whitespace/punctuation/end of text is prose and anything else
+/// may be secret.
 fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
     let bytes = s.as_bytes();
     let mut k = j + 1;
@@ -341,12 +342,27 @@ fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
     while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
         k += 1;
     }
-    if key_end > key_start && k < bytes.len() && matches!(bytes[k], b'=' | b':') {
-        k += 1;
-        while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+    if key_end > key_start && k < bytes.len() {
+        if matches!(bytes[k], b'=' | b':') {
+            // `key=`/`key:` followed by a quote: a prose pair unless
+            // the key is itself a credential, whose pair is hidden
+            // whole.
             k += 1;
-        }
-        if k < bytes.len() && matches!(bytes[k], b'"' | b'\'') {
+            while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
+                k += 1;
+            }
+            if k < bytes.len() && matches!(bytes[k], b'"' | b'\'') {
+                let key = s[key_start..key_end].to_ascii_lowercase();
+                return if CREDENTIAL_KEYS.contains(&key.as_str()) {
+                    QuoteRole::Nested(key_start)
+                } else {
+                    QuoteRole::Closer
+                };
+            }
+        } else if k > key_end && matches!(bytes[k], b'"' | b'\'') {
+            // `word "quoted"` (with a space) is prose quoting for
+            // ordinary words; a bare credential name still starts a
+            // pair that must be hidden.
             let key = s[key_start..key_end].to_ascii_lowercase();
             return if CREDENTIAL_KEYS.contains(&key.as_str()) {
                 QuoteRole::Nested(key_start)
@@ -364,6 +380,16 @@ fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
         Some(c) if c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}') => {
             QuoteRole::Closer
         }
+        // Sentence-final punctuation is prose when whitespace or the
+        // end of text follows; stuck to more content it may be secret
+        // (`.env`), so it pairs.
+        Some(c) if matches!(c, '.' | '!' | '?') => {
+            match s[j + 1 + c.len_utf8()..].chars().next() {
+                None => QuoteRole::Closer,
+                Some(n) if n.is_whitespace() => QuoteRole::Closer,
+                Some(_) => QuoteRole::Pair(s.len()),
+            }
+        }
         Some(_) => QuoteRole::Pair(s.len()),
     }
 }
@@ -372,15 +398,8 @@ fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
 /// landing on it lets an enclosing scan reuse it as its own closer —
 /// or None when the span never closes.
 fn pair_end(s: &str, j: usize) -> Option<usize> {
-    let q = s.as_bytes()[j];
-    let mut k = j + 1;
-    while k < s.len() {
-        if s.as_bytes()[k] == q {
-            return Some(k);
-        }
-        k += s[k..].chars().next().unwrap().len_utf8();
-    }
-    None
+    let q = s.as_bytes()[j] as char;
+    s[j + 1..].find(q).map(|o| j + 1 + o)
 }
 
 /// Advance past an assignment that starts at `pos` (key, separator,
@@ -416,13 +435,23 @@ fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
         while j < bytes.len() {
             let b = bytes[j];
             if !matches!(b, b'"' | b'\'') {
-                j += s[j..].chars().next().unwrap().len_utf8();
+                // Fast-forward to the next quote byte instead of
+                // stepping every char — plain content can only hide.
+                match s[j..].find(&['"', '\''][..]) {
+                    Some(o) => j += o,
+                    None => {
+                        j = s.len();
+                        break;
+                    }
+                }
                 continue;
             }
             if b != enclosing {
                 // An other-type quote can't close the value; consume
-                // the pair when it closes, skip a lone stray byte.
-                j = pair_end(s, j).unwrap_or(j + 1);
+                // the pair when it closes, and when it never closes
+                // hide to the end rather than let a quote inside the
+                // secret end redaction early.
+                j = pair_end(s, j).unwrap_or(s.len());
                 continue;
             }
             match quote_role(s, j, last) {
@@ -1778,9 +1807,28 @@ mod tests {
             redact("token=\"x password= y= \"leak\"\""),
             "token=\"[redacted]\""
         );
+        // A closer followed by sentence-final punctuation or a spaced
+        // prose quote does not swallow what comes after it.
+        assert_eq!(
+            redact("token=\"scope=read\". Next sentence."),
+            "token=\"[redacted]\". Next sentence."
+        );
+        assert_eq!(
+            redact("token=\"scope=read\" and \"later\""),
+            "token=\"[redacted]\" and \"later\""
+        );
+        // … but sentence-final punctuation stuck to content may be a
+        // secret, so it still pairs and hides.
+        assert_eq!(redact("token=\"x password=\".env"), "token=\"[redacted]");
+        // An unterminated inner quote of the OTHER type hides to the
+        // end instead of letting a later quote end redaction early.
+        assert_eq!(
+            redact("token='x password=\"it' s more'"),
+            "token='[redacted]"
+        );
         // Deeply chained nested credentials are iterated, not
         // recursed — no stack growth.
-        let deep = format!("token=\"{}\"", "password= x ".repeat(2000));
+        let deep = format!("token=\"x {}\"", "password=\"v\" ".repeat(2000));
         assert_eq!(redact(&deep), "token=\"[redacted]\"");
         // A long unbroken run inside quotes is still redacted whole,
         // and in linear time: the byte-wise key-boundary gate keeps
