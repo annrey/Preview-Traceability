@@ -1014,7 +1014,7 @@ function spaceDiff() {
   const contextIds = new Set([...removedEdges, ...addedEdges, ...stateChangedEdges.map(p => p.after)].flatMap(e => [e.from, e.to]));
   const ghostIds = new Set(d.removed.filter(id => !visible.has(id)));
   const context = new Set([...contextIds].filter(id => !visible.has(id) && !ghostIds.has(id)));
-  return { other, d, addedEdges, removedEdges, stateChangedEdges, diff: { added: new Set(d.added), removed: new Set(d.removed), changed: new Set(d.changed), addedEdges, removedEdges, ghosts: other.nodes.filter(n => ghostIds.has(n.id)), context: version.nodes.filter(n => context.has(n.id)) } as SpaceDiff };
+  return { other, d, addedEdges, removedEdges, stateChangedEdges, diff: { added: new Set(d.added), removed: new Set(d.removed), changed: new Set(d.changed), addedEdges, removedEdges, changedEdges: stateChangedEdges.map(p => p.after), ghosts: other.nodes.filter(n => ghostIds.has(n.id)), context: version.nodes.filter(n => context.has(n.id)) } as SpaceDiff };
 }
 
 function artifactCardMarkup() {

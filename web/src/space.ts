@@ -7,6 +7,8 @@ export type SpaceDiff = {
   changed: Set<string>;
   addedEdges: Edge[];
   removedEdges: Edge[];
+  /** Links whose confirmation state changed — current-state link. */
+  changedEdges: Edge[];
   /** Removed objects — rendered as red wireframe ghosts. */
   ghosts: Node[];
   /** Surviving objects outside the neighborhood pulled in for diff links — neutral wireframe. */
@@ -189,6 +191,10 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       // Added links whose endpoints were pulled in as ghosts/context but which
       // are not part of the neighborhood edge set must still be drawn.
       ...(diff?.addedEdges ?? []).filter(e => !opts.edges.includes(e)).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, added: true })).filter(l => l.a && l.b),
+      // A state-changed link still exists in the current snapshot — draw
+      // it as an ordinary link (dashed when unconfirmed) even when its
+      // endpoints were pulled in only as context.
+      ...(diff?.changedEdges ?? []).filter(e => !opts.edges.includes(e)).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)! })).filter(l => l.a && l.b),
       ...(diff?.removedEdges ?? []).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, removed: true })).filter(l => l.a && l.b),
     ];
 
