@@ -157,6 +157,8 @@ enum InputFormat {
     CodexExec,
     OpenCodeExport,
     OpenCodeRun,
+    ClaudeCode,
+    Devin,
 }
 
 impl InputFormat {
@@ -165,13 +167,17 @@ impl InputFormat {
             Self::CodexExec => "exec-jsonl",
             Self::OpenCodeExport => "session-export",
             Self::OpenCodeRun => "run-jsonl",
+            Self::ClaudeCode => "transcript-jsonl",
+            Self::Devin => "session-events",
         }
     }
 
     fn provider(self) -> &'static str {
         match self {
             Self::CodexExec => "codex",
-            _ => "opencode",
+            Self::OpenCodeExport | Self::OpenCodeRun => "opencode",
+            Self::ClaudeCode => "claudecode",
+            Self::Devin => "devin",
         }
     }
 }
@@ -846,6 +852,290 @@ fn parse_opencode_run(input: &str, sink: &mut Sink) {
     }
 }
 
+// --- claude code transcript JSONL ------------------------------------------
+
+fn claudecode_entry_record(entry: &Value, line: u64, raw: &str, sink: &mut Sink) {
+    let native = NativeIds {
+        session_id: str_field(entry, "sessionId").map(str::to_owned),
+        message_id: str_field(entry, "uuid").map(str::to_owned),
+        ..NativeIds::default()
+    };
+    if entry
+        .get("isApiErrorMessage")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        sink.partial = true;
+    }
+    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact, extra: NativeIds| Draft {
+        kind,
+        label: label(&label_text),
+        excerpt: excerpt(&excerpt_text),
+        native: NativeIds {
+            session_id: native.session_id.clone(),
+            message_id: native.message_id.clone(),
+            ..extra
+        },
+        artifact,
+        line,
+        raw: raw.to_owned(),
+        salt: String::new(),
+    };
+    let message = match entry.get("message") {
+        Some(m) => m,
+        None => {
+            // Known envelope rows without a message payload.
+            match str_field(entry, "type").unwrap_or_default() {
+                "summary" | "system" | "file-history-snapshot" | "queue-operation" | "progress" => {}
+                _ => sink.unknown_events += 1,
+            }
+            return;
+        }
+    };
+    let role = str_field(message, "role").unwrap_or_default();
+    match message.get("content") {
+        Some(Value::String(text)) => {
+            let who = if role == "user" { "human instruction" } else { role };
+            sink.push(draft(
+                "proposal",
+                format!("{who}: {}", text.lines().next().unwrap_or_default()),
+                text.clone(),
+                None,
+                NativeIds::default(),
+            ));
+        }
+        Some(Value::Array(blocks)) => {
+            for block in blocks {
+                match str_field(block, "type").unwrap_or_default() {
+                    "text" => {
+                        let text = first_text(block, &["text"]);
+                        let who = if role == "user" { "human instruction" } else { role };
+                        sink.push(draft(
+                            "proposal",
+                            format!("{who}: {}", text.lines().next().unwrap_or_default()),
+                            text,
+                            None,
+                            NativeIds::default(),
+                        ));
+                    }
+                    "tool_use" | "tool_call" => {
+                        let tool = first_text(block, &["name", "tool"]);
+                        // Edit/Write tool calls carry the touched path in
+                        // input.file_path — arguments stay out of the report,
+                        // only the artifact link is kept.
+                        let file_path = block
+                            .get("input")
+                            .and_then(|i| {
+                                ["file_path", "filePath", "path", "notebook_path"]
+                                    .iter()
+                                    .find_map(|k| str_field(i, k))
+                            });
+                        if matches!(tool.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
+                            && file_path.is_some()
+                        {
+                            let path = file_path.unwrap().to_owned();
+                            sink.push(draft(
+                                "observedArtifactChange",
+                                format!("changed {path}"),
+                                format!("{tool} {path}"),
+                                Some(ArtifactRef {
+                                    path: redact(&path),
+                                    revision: None,
+                                }),
+                                NativeIds {
+                                    call_id: str_field(block, "id").map(str::to_owned),
+                                    ..NativeIds::default()
+                                },
+                            ));
+                        } else {
+                            // Omit tool arguments and output; keep the tool name only.
+                            sink.push(draft(
+                                "recordedAction",
+                                format!("tool {tool}"),
+                                format!("{tool}"),
+                                None,
+                                NativeIds {
+                                    call_id: str_field(block, "id").map(str::to_owned),
+                                    ..NativeIds::default()
+                                },
+                            ));
+                        }
+                    }
+                    // Tool output belongs to the transcript, not the report.
+                    "tool_result" | "thinking" | "redacted_thinking" => {}
+                    _ => sink.unknown_events += 1,
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_claudecode(input: &str, sink: &mut Sink) {
+    for (index, raw) in input.lines().enumerate() {
+        let line = index as u64 + 1;
+        sink.lines = line;
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(raw) else {
+            sink.malformed.push(MalformedLine {
+                line,
+                error: "not a JSON object".into(),
+            });
+            continue;
+        };
+        if sink.run_id.is_none() {
+            sink.run_id = str_field(&entry, "sessionId").map(str::to_owned);
+        }
+        claudecode_entry_record(&entry, line, raw, sink);
+    }
+}
+
+// --- devin session events ----------------------------------------------------
+
+fn devin_event_record(event: &Value, line: u64, raw: &str, sink: &mut Sink) {
+    if sink.run_id.is_none() {
+        sink.run_id = ["session_id", "sessionId", "session", "devin_id"]
+            .iter()
+            .find_map(|k| str_field(event, k))
+            .map(str::to_owned);
+    }
+    let native = NativeIds {
+        session_id: sink.run_id.clone(),
+        message_id: ["message_id", "event_id", "id"]
+            .iter()
+            .find_map(|k| str_field(event, k))
+            .map(str::to_owned),
+        ..NativeIds::default()
+    };
+    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact| Draft {
+        kind,
+        label: label(&label_text),
+        excerpt: excerpt(&excerpt_text),
+        native: native.clone_ids(),
+        artifact,
+        line,
+        raw: raw.to_owned(),
+        salt: String::new(),
+    };
+    let status = first_text(event, &["status", "state"]);
+    if matches!(status.as_str(), "error" | "failed") {
+        sink.partial = true;
+    }
+    match str_field(event, "type")
+        .or_else(|| str_field(event, "kind"))
+        .unwrap_or_default()
+    {
+        "message" | "user_message" | "assistant_message" | "devin_message" | "user_input" => {
+            let text = first_text(event, &["text", "content", "message", "body", "prompt"]);
+            let role = first_text(event, &["role", "source", "author"]);
+            let who = if matches!(role.as_str(), "user" | "human") { "human instruction" } else { "message" };
+            sink.push(draft(
+                "proposal",
+                format!("{who}: {}", text.lines().next().unwrap_or_default()),
+                text,
+                None,
+            ));
+        }
+        "tool_call" | "tool_use" | "tool" | "command" | "exec" => {
+            // Only the tool/program name — never arguments or output.
+            let command = first_text(event, &["command"]);
+            let name = first_text(event, &["tool", "name", "tool_name"]);
+            let display = if !name.is_empty() {
+                name
+            } else if !command.is_empty() {
+                command.split_whitespace().next().unwrap_or("").to_owned()
+            } else {
+                "tool".to_owned()
+            };
+            sink.push(draft(
+                "recordedAction",
+                format!("tool {display}"),
+                format!("{display} · status {status}"),
+                None,
+            ));
+        }
+        "file_edit" | "file_write" | "edit" | "write" | "patch" => {
+            let path = first_text(event, &["path", "file_path", "filePath", "file"]);
+            sink.push(draft(
+                "observedArtifactChange",
+                format!("changed {path}"),
+                format!("changed {path}"),
+                Some(ArtifactRef {
+                    path: redact(&path),
+                    revision: ["commit", "sha", "revision"]
+                        .iter()
+                        .find_map(|k| str_field(event, k))
+                        .map(str::to_owned),
+                }),
+            ));
+        }
+        "error" | "failure" => {
+            sink.partial = true;
+            sink.push(draft(
+                "recordedAction",
+                "error".into(),
+                first_text(event, &["message", "error", "reason"]),
+                None,
+            ));
+        }
+        // Session lifecycle noise we recognize but do not record.
+        "status" | "lifecycle" | "todo" | "knowledge" | "secret" | "shell_output" => {}
+        _ => sink.unknown_events += 1,
+    }
+}
+
+fn parse_devin(input: &str, sink: &mut Sink) {
+    // A Devin export may be a single JSON document with an events /
+    // messages array, or JSONL where each line is one event.
+    if let Ok(doc) = serde_json::from_str::<Value>(input) {
+        let events = doc
+            .get("events")
+            .or_else(|| doc.get("messages"))
+            .and_then(Value::as_array);
+        if let Some(events) = events {
+            sink.lines = 1;
+            sink.run_id = ["id", "session_id", "sessionId", "devin_id"]
+                .iter()
+                .find_map(|k| str_field(&doc, k))
+                .map(str::to_owned);
+            for event in events {
+                let event_line = ["event_id", "id", "message_id"]
+                    .iter()
+                    .find_map(|k| str_field(event, k))
+                    .and_then(|id| {
+                        input
+                            .lines()
+                            .position(|l| l.contains(&format!("\"{id}\"")))
+                            .map(|p| p as u64 + 1)
+                    })
+                    .unwrap_or(0);
+                let raw = event.to_string();
+                devin_event_record(event, event_line, &raw, sink);
+            }
+            return;
+        }
+    }
+    for (index, raw) in input.lines().enumerate() {
+        let line = index as u64 + 1;
+        sink.lines = line;
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(raw) else {
+            sink.malformed.push(MalformedLine {
+                line,
+                error: "not a JSON object".into(),
+            });
+            continue;
+        };
+        devin_event_record(&event, line, raw, sink);
+    }
+}
+
 // --- sidecar mapping & report assembly ------------------------------------
 
 #[derive(Deserialize)]
@@ -915,9 +1205,11 @@ pub(super) fn import(
         "codex" => InputFormat::CodexExec,
         "opencode-export" => InputFormat::OpenCodeExport,
         "opencode-run" => InputFormat::OpenCodeRun,
+        "claudecode" => InputFormat::ClaudeCode,
+        "devin" => InputFormat::Devin,
         _ => {
             return Err(fail(format!(
-                "unknown import format {format_name:?}; expected codex, opencode-export, or opencode-run"
+                "unknown import format {format_name:?}; expected codex, opencode-export, opencode-run, claudecode, or devin"
             )))
         }
     };
@@ -933,6 +1225,8 @@ pub(super) fn import(
         InputFormat::CodexExec => parse_codex_exec(&input, &mut sink),
         InputFormat::OpenCodeExport => parse_opencode_export(&input, &mut sink)?,
         InputFormat::OpenCodeRun => parse_opencode_run(&input, &mut sink),
+        InputFormat::ClaudeCode => parse_claudecode(&input, &mut sink),
+        InputFormat::Devin => parse_devin(&input, &mut sink),
     }
 
     let mut unmapped = Vec::new();
@@ -1004,12 +1298,14 @@ pub(super) fn run(args: &[std::ffi::OsString]) -> Result<(), ImportError> {
     }
     let (format, file) = match positional.as_slice() {
         [provider, file] if provider == "codex" => ("codex", file.as_str()),
+        [provider, file] if provider == "claudecode" => ("claudecode", file.as_str()),
+        [provider, file] if provider == "devin" => ("devin", file.as_str()),
         [provider, format, file] if provider == "opencode" && (format == "export" || format == "run") => {
             (if format == &"export" { "opencode-export" } else { "opencode-run" }, file.as_str())
         }
         _ => {
             return Err(fail(
-                "usage: import codex <run.jsonl> | import opencode export <session.json> | import opencode run <run.jsonl> [--map sidecar.json]",
+                "usage: import codex <run.jsonl> | import opencode export <session.json> | import opencode run <run.jsonl> | import claudecode <transcript.jsonl> | import devin <session.json|session.jsonl> [--map sidecar.json]",
             ))
         }
     };
@@ -1176,6 +1472,51 @@ mod tests {
             redact("token=\"abc password=xyz def\""),
             "token=\"[redacted]\""
         );
+    }
+
+    #[test]
+    fn claudecode_import() {
+        let report = report("claudecode", "claudecode-transcript.jsonl", None);
+        assert_eq!(report.provider, "claudecode");
+        assert_eq!(report.run.id.as_deref(), Some("cc_1"));
+        assert!(report.run.partial, "api-error flag marks the run partial");
+        assert_eq!(report.stats.records, 5);
+        assert_eq!(report.stats.malformed.len(), 1);
+        // Edit becomes an artifact link; Bash stays an action; tool args are gone.
+        assert!(report.records.iter().any(|r| r.kind == "observedArtifactChange" && r.artifact.as_ref().is_some_and(|a| a.path == "src/Submit.tsx")));
+        assert!(report.records.iter().any(|r| r.kind == "recordedAction" && r.label == "tool Bash"));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("old_string"));
+        assert!(!json.contains("npm test"));
+        assert!(!json.contains("sk-live9999abcdef"));
+        assert!(report.records.iter().all(|r| r.native.session_id.is_some()));
+    }
+
+    #[test]
+    fn devin_import_document() {
+        let report = report("devin", "devin-session.json", None);
+        assert_eq!(report.provider, "devin");
+        assert_eq!(report.run.id.as_deref(), Some("devin-abc123"));
+        assert!(report.run.partial, "error event marks the run partial");
+        assert_eq!(report.stats.records, 4);
+        assert_eq!(report.stats.unknown_events, 1); // mystery
+        assert!(report.records.iter().any(|r| r.kind == "observedArtifactChange" && r.artifact.as_ref().is_some_and(|a| a.path == "src/path_query.rs")));
+        assert!(report.records.iter().any(|r| r.label.contains("human instruction")));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("hunter2"));
+        assert!(report.records.iter().all(|r| r.source.line > 0));
+    }
+
+    #[test]
+    fn devin_import_jsonl() {
+        let report = report("devin", "devin-events.jsonl", None);
+        assert_eq!(report.run.id.as_deref(), Some("devin-x1"));
+        assert!(!report.run.partial);
+        assert_eq!(report.stats.records, 3);
+        assert_eq!(report.stats.malformed.len(), 1);
+        // Only the program name survives — arguments are dropped.
+        let exec = report.records.iter().find(|r| r.kind == "recordedAction").unwrap();
+        assert_eq!(exec.label, "tool cargo");
     }
 
     #[test]

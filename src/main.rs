@@ -67,6 +67,8 @@ const USAGE: &str = "Usage:
   preview-provenance import codex <run.jsonl>
   preview-provenance import opencode export <session.json>
   preview-provenance import opencode run <run.jsonl>
+  preview-provenance import claudecode <transcript.jsonl>
+  preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json]
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
