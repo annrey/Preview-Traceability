@@ -311,9 +311,10 @@ fn assignment_at(s: &str, pos: usize) -> bool {
 /// Advance past an assignment that starts at `pos` (key, separator,
 /// value); the caller has already confirmed `assignment_at(pos)`.
 /// `enclosing` is the quote of the value this scan runs inside: a
-/// matching byte is its closer unless a later copy exists — then it
-/// may open an inner quoted secret, and the pair is consumed so
-/// nothing escapes (`foo=" tail` vs `foo="leak"`).
+/// matching byte is its closer when what follows reads as prose, and
+/// an inner opener when it looks like another quoted secret — so
+/// `token="abc=" tail` keeps the tail while `password="leak"` stays
+/// hidden (`foo=" tail` vs `foo="leak"`).
 fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
     let bytes = s.as_bytes();
     let mut j = pos;
@@ -339,7 +340,24 @@ fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
     } else if bytes[j] != enclosing {
         true
     } else {
-        s[j + 1..].bytes().any(|b| b == enclosing)
+        // A byte matching the enclosing quote could close this value or
+        // open an inner quoted secret. It closes when the text after it
+        // reads as prose — whitespace, end of text, or a fresh `key=`/
+        // `key:` assignment (`msg="ok"`) — and opens an inner quote
+        // otherwise (`"leak"`/`"leak`), so secrets can't slip through.
+        match s[j + 1..].chars().next() {
+            None => false,
+            Some(c) if c.is_whitespace() => false,
+            Some(_) => {
+                let mut k = j + 1;
+                while k < bytes.len()
+                    && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'-'))
+                {
+                    k += 1;
+                }
+                !(k < bytes.len() && matches!(bytes[k], b'=' | b':'))
+            }
+        }
     };
     if is_opener {
         let q = bytes[j];
@@ -1661,10 +1679,25 @@ mod tests {
             redact("token=\"abc=\" tail"),
             "token=\"[redacted]\" tail"
         );
-        // A long unbroken run inside quotes is still redacted whole.
+        // A token's closing quote followed by a `key=` pair is prose,
+        // not an inner secret: `msg="ok"` survives.
         assert_eq!(
-            redact(&format!("token=\"{}\" tail", "a".repeat(4000))),
-            "token=\"[redacted]\" tail"
+            redact("token=\"abc=\"msg=\"ok\""),
+            "token=\"[redacted]\"msg=\"ok\""
+        );
+        // A nested same-quoted credential cut off by end of text is
+        // still hidden — `leak` cannot slip out after the quote.
+        assert_eq!(redact("token=\"x password=\"leak"), "token=\"[redacted]");
+        // A long unbroken run inside quotes is still redacted whole,
+        // and in linear time: the byte-wise key-boundary gate keeps
+        // assignment probing off the quadratic path.
+        let big = format!("token=\"{}\" tail", "a".repeat(256 * 1024));
+        let start = std::time::Instant::now();
+        assert_eq!(redact(&big), "token=\"[redacted]\" tail");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "redact() took {:?} — assignment_at is rescanning the run",
+            start.elapsed()
         );
     }
 
