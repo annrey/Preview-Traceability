@@ -37,7 +37,7 @@ Index lists or searches a selected snapshot without opening source files.
 Review validates a local finding against a bundle and reports explicit links.";
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Bundle {
     schema_version: u64,
     versions: Vec<Version>,
@@ -147,7 +147,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Version {
     id: String,
     label: String,
@@ -157,7 +157,6 @@ struct Version {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Node {
     id: String,
     label: String,
@@ -242,7 +241,6 @@ enum NodeStatus {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Edge {
     from: String,
     to: String,

@@ -56,7 +56,7 @@ A bundle edge may carry an optional `inferred` flag for a relationship an import
 
 A bundle node may carry two controlled channels for importers, agents, and later adapters. `pluginData` is a bounded key/value map for adapter metadata such as adapter identity or locator regions: keys must be namespaced (`name.subkey`, ≤64 chars), values are single-line text (≤500 chars), at most 50 entries. `codeLinks` is a bounded list (≤10) of structured source anchors `{path, symbol, language?, revision?}` — the canonical source-anchor form; `source` remains a free-text legacy hint for adapters that cannot express structure, and consumers should prefer `codeLinks` when both are present. Order carries no priority, so the Inspector preserves bundle order for display only and diffs compare the set. Both are read-only display data: they render in the Inspector but are never echoed into `review` output or exported findings, so adapter bookkeeping cannot masquerade as evidence.
 
-Unknown node and edge fields are rejected at validation; an `inferred` origin flag stays on an edge after a reviewer confirms it (`confirmation.state: "confirmed"`) to preserve where the link came from.
+Unknown node, edge, version, and bundle fields are tolerated and passed through the raw `inspect`/`path` views, so older and newer adapters keep exchanging bundles across schema increments; findings, `codeLinks`, and `confirmation` objects do reject unknown fields. An `inferred` origin flag stays on an edge after a reviewer confirms it (`confirmation.state: "confirmed"`) to preserve where the link came from.
 
 ### Distinguish identical presentation labels without changing the artifact
 
