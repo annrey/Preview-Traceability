@@ -147,6 +147,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Version {
     id: String,
     label: String,
@@ -253,6 +254,10 @@ struct Edge {
     /// its origin). Absent means the declared link stands as authored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirmation: Option<Confirmation>,
+    /// Optional importer/reviewer annotation on the link itself.
+    /// Accepted and validated, never echoed into review output.
+    #[serde(default, skip_serializing)]
+    note: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -330,6 +335,8 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
     }
 
     let mut version_ids = HashSet::new();
+    let version_ids_all: HashSet<&str> =
+        bundle.versions.iter().map(|v| v.id.as_str()).collect();
     for version in &bundle.versions {
         if version.id.trim().is_empty() || version.label.trim().is_empty() {
             return Err("version id and label must be nonempty".into());
@@ -419,6 +426,11 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
                     version.id, edge.relation, edge.from, edge.to
                 ));
             }
+            if let Some(note) = &edge.note {
+                if !single_line_text(note, 500) {
+                    return Err(format!("version {} edge {index} note must be 1 to 500 characters on one line", version.id));
+                }
+            }
             if let Some(confirmation) = &edge.confirmation {
                 for (field, value, max) in [
                     ("note", confirmation.note.as_deref(), 500),
@@ -428,6 +440,11 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
                         if !single_line_text(text, max) {
                             return Err(format!("version {} edge {index} confirmation.{field} must be 1 to {max} characters on one line", version.id));
                         }
+                    }
+                }
+                if let Some(since) = &confirmation.since_version {
+                    if !version_ids_all.contains(since.as_str()) {
+                        return Err(format!("version {} edge {index} confirmation.sinceVersion is not a snapshot in this bundle: {since}", version.id));
                     }
                 }
             }
@@ -626,7 +643,13 @@ fn review<'a>(
         version
             .nodes
             .iter()
-            .any(|node| node.id == id && matches!(node.kind, NodeKind::Action | NodeKind::Evidence))
+            .any(|node| {
+            node.id == id
+                && matches!(
+                    node.kind,
+                    NodeKind::Action | NodeKind::Evidence | NodeKind::Session | NodeKind::Agent
+                )
+        })
     };
     let linked_record_ids: BTreeSet<_> = outgoing_edges
         .iter()
