@@ -4,4 +4,4 @@
 {"type":"summary","summary":"Edited the submit label","leafUuid":"u3"}
 {"type":"system","subtype":"init","content":"starting"}
 not valid json at all
-{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done, note token=sk-live9999abcdef"}]},"sessionId":"cc_1","uuid":"u4","isApiErrorMessage":true}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done, note token=sk-live9999abcdef"}]},"sessionId":"cc_1","uuid":"u4"}

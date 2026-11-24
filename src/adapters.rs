@@ -517,7 +517,9 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
         native: native.clone_ids(),
         artifact,
         line,
-        raw: if salt.is_empty() { raw.to_owned() } else { salt.to_owned() },
+        // The raw event text always feeds the id hash — salt only
+        // disambiguates records carved from the same line.
+        raw: raw.to_owned(),
         salt: salt.to_owned(),
     };
     match item_type {
@@ -704,7 +706,9 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
         native: native.clone_ids(),
         artifact,
         line,
-        raw: if salt.is_empty() { raw.to_owned() } else { salt.to_owned() },
+        // The raw event text always feeds the id hash — salt only
+        // disambiguates records carved from the same line.
+        raw: raw.to_owned(),
         salt: salt.to_owned(),
     };
     match part_type {
@@ -884,7 +888,9 @@ fn claudecode_entry_record(
         },
         artifact,
         line,
-        raw: if salt.is_empty() { raw.to_owned() } else { salt.to_owned() },
+        // The raw event text always feeds the id hash — salt only
+        // disambiguates records carved from the same line.
+        raw: raw.to_owned(),
         salt: salt.to_owned(),
     };
     let message = match entry.get("message") {
@@ -1567,7 +1573,7 @@ mod tests {
         let report = report("claudecode", "claudecode-transcript.jsonl", None);
         assert_eq!(report.provider, "claudecode");
         assert_eq!(report.run.id.as_deref(), Some("cc_1"));
-        assert!(report.run.partial, "api-error flag marks the run partial");
+        assert!(report.run.partial, "the failed tool call marks the run partial");
         assert_eq!(report.stats.records, 6);
         assert_eq!(report.stats.malformed.len(), 1);
         // Edit becomes an artifact link; Bash stays an action; tool args are gone.
@@ -1616,12 +1622,61 @@ mod tests {
     fn devin_import_jsonl() {
         let report = report("devin", "devin-events.jsonl", None);
         assert_eq!(report.run.id.as_deref(), Some("devin-x1"));
-        assert!(!report.run.partial);
-        assert_eq!(report.stats.records, 3);
+        // The failed write is the only partial source in this fixture.
+        assert!(report.run.partial);
+        assert_eq!(report.stats.records, 4);
         assert_eq!(report.stats.malformed.len(), 1);
         // Only the program name survives — arguments are dropped.
-        let exec = report.records.iter().find(|r| r.kind == "recordedAction").unwrap();
-        assert_eq!(exec.label, "tool cargo");
+        let exec = report.records.iter().find(|r| r.label == "tool cargo").unwrap();
+        assert_eq!(exec.kind, "recordedAction");
+        assert!(report.records.iter().any(|r| r.label == "edit src/Bad.rs · failed"));
+    }
+
+    #[test]
+    fn claudecode_api_error_marks_partial() {
+        let mut sink = Sink::new();
+        parse_claudecode(
+            "{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"message\":{\"role\":\"assistant\",\"content\":\"x\"}}",
+            &mut sink,
+        );
+        assert!(sink.partial);
+    }
+
+    #[test]
+    fn identical_devin_events_get_distinct_ids() {
+        // Same raw text, same document line — only the index salt
+        // separates the two records.
+        let mut sink = Sink::new();
+        parse_devin(
+            "{\"events\":[{\"type\":\"user_message\",\"text\":\"hi\"},{\"type\":\"user_message\",\"text\":\"hi\"}]}",
+            &mut sink,
+        );
+        let ids: Vec<_> = sink
+            .drafts
+            .iter()
+            .map(|d| record_id("session-events", d.line, &d.raw, &d.salt))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn identical_claudecode_blocks_get_distinct_ids() {
+        let mut sink = Sink::new();
+        let entry = serde_json::json!({
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "same"}, {"type": "text", "text": "same"}]}
+        });
+        let raw = entry.to_string();
+        claudecode_entry_record(&entry, 1, &raw, &std::collections::HashSet::new(), &mut sink);
+        let ids: Vec<_> = sink
+            .drafts
+            .iter()
+            .map(|d| record_id("transcript-jsonl", d.line, &d.raw, &d.salt))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
     }
 
     #[test]
