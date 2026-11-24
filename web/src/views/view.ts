@@ -1,4 +1,5 @@
 import { nodeCaption } from '../graph';
+import { mermaidTargetIndex } from '../mermaid';
 import { esc } from '../inspector';
 import { state } from '../state';
 import { wireAssembly } from './assembly';
@@ -75,21 +76,27 @@ export async function renderView() {
       const result = await mermaid.render(`flow${gen}`, chart);
       if (gen !== ui.generation) return;
       diagram.innerHTML = result.svg;
+      const renderedLabels = targets.map(n => safeLabel(nodeCaption(n)));
+      let boundCount = 0;
       diagram.querySelectorAll<SVGGElement>('g.node').forEach(el => {
-        const m = el.id.match(/flowchart-n(\d+)-/);
-        if (m && targets[+m[1]]) {
-          el.dataset.node = targets[+m[1]].id;
-          el.setAttribute('tabindex', '0');
-          el.setAttribute('role', 'button');
-          el.setAttribute('aria-label', nodeCaption(targets[+m[1]]));
-          el.onkeydown = e => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              choose(el.dataset.node!, true);
-            }
-          };
-        }
+        const i = mermaidTargetIndex(el.id, el.textContent, renderedLabels);
+        if (i === null) return;
+        boundCount++;
+        const nodeId = targets[i].id;
+        el.dataset.node = nodeId;
+        el.setAttribute('tabindex', '0');
+        el.setAttribute('role', 'button');
+        el.setAttribute('aria-label', nodeCaption(targets[i]));
+        el.onkeydown = e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            choose(nodeId, true);
+          }
+        };
       });
+      if (boundCount === 0 && targets.length > 0) {
+        console.warn('Mermaid node binding failed: no rendered node matched a target.');
+      }
     } catch {
       diagram.innerHTML = '<p class="muted">Mermaid renderer unavailable. The stable-ID flow remains usable below.</p>' + targets.map(n => `<button type="button" data-node="${esc(n.id)}">${esc(nodeCaption(n))}<small>${esc(n.id)}</small></button><span>↓</span>`).join('');
     }
