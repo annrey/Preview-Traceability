@@ -194,6 +194,10 @@ struct Draft {
     /// Extra hash input so several records from one event line
     /// (e.g. a multi-file patch) still get distinct deterministic ids.
     salt: String,
+    /// The rec-id the original importer release would have minted, when
+    /// the scheme changed since (salt-in-place-of-raw, uncapped raw);
+    /// sidecars written against it still resolve through this alias.
+    legacy_id: Option<String>,
 }
 
 struct Sink {
@@ -499,6 +503,7 @@ fn redact(input: &str) -> String {
 // --- codex `exec --json` JSONL --------------------------------------------
 
 fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Option<&str>, sink: &mut Sink) {
+    let compacted = compact_raw(raw);
     let native = NativeIds {
         session_id: session.map(str::to_owned),
         turn_id: Some(format!("turn-{turn}")),
@@ -521,8 +526,9 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
         // disambiguates records carved from the same line. The text is
         // capped so a single giant event (a multi-thousand-file patch)
         // cannot multiply memory per record.
-        raw: compact_raw(raw),
+        raw: compacted.clone(),
         salt: salt.to_owned(),
+        legacy_id: legacy_id("exec-jsonl", line, raw, salt),
     };
     match item_type {
         "reasoning" | "agent_message" | "todo_list" => {
@@ -681,7 +687,8 @@ fn parse_codex_exec(input: &str, sink: &mut Sink) {
 
 // --- opencode --------------------------------------------------------------
 
-fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &str, sink: &mut Sink) {
+fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &str, format: &'static str, sink: &mut Sink) {
+    let compacted = compact_raw(raw);
     let role = message
         .and_then(|m| m.get("info"))
         .and_then(|i| str_field(i, "role"));
@@ -712,8 +719,9 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
         // disambiguates records carved from the same line. The text is
         // capped so a single giant event (a multi-thousand-file patch)
         // cannot multiply memory per record.
-        raw: compact_raw(raw),
+        raw: compacted.clone(),
         salt: salt.to_owned(),
+        legacy_id: legacy_id(format, line, raw, salt),
     };
     match part_type {
         "text" => {
@@ -823,7 +831,7 @@ fn parse_opencode_export(input: &str, sink: &mut Sink) -> Result<(), ImportError
                 })
                 .unwrap_or(0);
             let raw = part.to_string();
-            opencode_part_record(&part, Some(message), part_line, &raw, sink);
+            opencode_part_record(&part, Some(message), part_line, &raw, "session-export", sink);
         }
     }
     Ok(())
@@ -851,7 +859,7 @@ fn parse_opencode_run(input: &str, sink: &mut Sink) {
             "step_start" | "step_finish" | "reasoning" | "file" => {}
             "text" | "tool_use" | "tool_call" | "patch" => {
                 if let Some(part) = event.get("part") {
-                    opencode_part_record(part, None, line, raw, sink);
+                    opencode_part_record(part, None, line, raw, "run-jsonl", sink);
                 }
             }
             "error" => sink.partial = true,
@@ -869,6 +877,7 @@ fn claudecode_entry_record(
     failed_calls: &std::collections::HashSet<String>,
     sink: &mut Sink,
 ) {
+    let compacted = compact_raw(raw);
     let native = NativeIds {
         session_id: str_field(entry, "sessionId").map(str::to_owned),
         message_id: str_field(entry, "uuid").map(str::to_owned),
@@ -896,8 +905,9 @@ fn claudecode_entry_record(
         // disambiguates records carved from the same line. The text is
         // capped so a single giant event (a multi-thousand-file patch)
         // cannot multiply memory per record.
-        raw: compact_raw(raw),
+        raw: compacted.clone(),
         salt: salt.to_owned(),
+        legacy_id: legacy_id("transcript-jsonl", line, raw, salt),
     };
     let message = match entry.get("message") {
         Some(m) => m,
@@ -1048,6 +1058,7 @@ fn parse_claudecode(input: &str, sink: &mut Sink) {
 // --- devin session events ----------------------------------------------------
 
 fn devin_event_record(event: &Value, line: u64, raw: &str, salt: &str, sink: &mut Sink) {
+    let compacted = compact_raw(raw);
     if sink.run_id.is_none() {
         sink.run_id = ["session_id", "sessionId", "session", "devin_id"]
             .iter()
@@ -1069,8 +1080,9 @@ fn devin_event_record(event: &Value, line: u64, raw: &str, salt: &str, sink: &mu
         native: native.clone_ids(),
         artifact,
         line,
-        raw: raw.to_owned(),
+        raw: compacted.clone(),
         salt: salt.to_owned(),
+        legacy_id: legacy_id("session-events", line, raw, salt),
     };
     let status = first_text(event, &["status", "state"]);
     let failed = matches!(status.as_str(), "error" | "failed");
@@ -1268,10 +1280,13 @@ fn load_sidecar(path: &Path) -> Result<HashMap<String, String>, ImportError> {
     Ok(sidecar.map)
 }
 
-/// A sidecar key matches a record id (`rec:…`), a source line (`line:N`),
-/// or any retained native id (item/message/part/call id, as-is).
-fn mapped_object<'a>(map: &'a HashMap<String, String>, record_id: &str, line: u64, native: &NativeIds) -> Option<&'a str> {
-    map.get(record_id)
+/// A sidecar key matches a record id (`rec:…`, tried in order so a
+/// per-record alias still outranks broader line/native keys), a source
+/// line (`line:N`), or any retained native id.
+fn mapped_object<'a>(map: &'a HashMap<String, String>, record_ids: &[String], line: u64, native: &NativeIds) -> Option<&'a str> {
+    record_ids
+        .iter()
+        .find_map(|id| map.get(id))
         .or_else(|| map.get(&format!("line:{line}")))
         .or_else(|| native.values().find_map(|id| map.get(id)))
         .map(String::as_str)
@@ -1287,9 +1302,27 @@ fn compact_raw(raw: &str) -> String {
     if total <= MAX_RAW_CHARS {
         return raw.to_owned();
     }
-    let mut out: String = raw.chars().take(MAX_RAW_CHARS).collect();
-    out.push_str(&format!("\u{2026}+{}", total - MAX_RAW_CHARS));
-    out
+    let prefix: String = raw.chars().take(MAX_RAW_CHARS).collect();
+    let tail = &raw[prefix.len()..];
+    let tail_hex: String = Sha256::digest(tail.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{prefix}\u{2026}+{}:{tail_hex}", total - MAX_RAW_CHARS)
+}
+
+/// The rec-id scheme changed once: salted records first hashed the salt
+/// in place of the raw text, and raw text is now capped. Compute the id
+/// the original release would have minted so old sidecars still resolve.
+fn legacy_id(format: &str, line: u64, raw: &str, salt: &str) -> Option<String> {
+    if !salt.is_empty() {
+        Some(record_id(format, line, salt, salt))
+    } else if raw.chars().count() > MAX_RAW_CHARS {
+        Some(record_id(format, line, raw, ""))
+    } else {
+        None
+    }
 }
 
 fn record_id(format: &str, line: u64, raw: &str, salt: &str) -> String {
@@ -1350,14 +1383,13 @@ pub(super) fn import(
         .into_iter()
         .map(|draft| {
             let id = record_id(format.name(), draft.line, &draft.raw, &draft.salt);
-            let mut object_id = mapped_object(&map, &id, draft.line, &draft.native).map(str::to_owned);
-            if object_id.is_none() && !draft.salt.is_empty() {
-                // The first release hashed the salt in place of the raw
-                // text for salted records; honor sidecars written against
-                // those original rec ids.
-                let legacy = record_id(format.name(), draft.line, &draft.salt, &draft.salt);
-                object_id = map.get(&legacy).map(String::as_str).map(str::to_owned);
+            // Per-record keys (current id first, then the original
+            // release's alias) outrank line/native keys.
+            let mut record_ids = vec![id.clone()];
+            if let Some(legacy) = &draft.legacy_id {
+                record_ids.push(legacy.clone());
             }
+            let object_id = mapped_object(&map, &record_ids, draft.line, &draft.native).map(str::to_owned);
             if object_id.is_none() {
                 unmapped.push(id.clone());
             }
@@ -1737,12 +1769,41 @@ mod tests {
     }
 
     #[test]
+    fn legacy_record_ids_still_resolve_and_outrank_line_keys() {
+        // A sidecar written against the original salt-as-raw rec id.
+        let legacy = record_id("session-events", 5, "e0", "e0");
+        let map = HashMap::from([
+            (legacy.clone(), "obj-record".to_string()),
+            ("line:5".to_string(), "obj-line".to_string()),
+        ]);
+        let ids = vec!["rec:new".to_string(), legacy];
+        assert_eq!(
+            mapped_object(&map, &ids, 5, &NativeIds::default()),
+            Some("obj-record")
+        );
+    }
+
+    #[test]
+    fn truncated_raw_keeps_tail_content_in_the_id() {
+        let a = compact_raw(&format!("{}A", "x".repeat(5000)));
+        let b = compact_raw(&format!("{}B", "x".repeat(5000)));
+        assert_ne!(a, b);
+        // Truncated unsalted records still mint their original id.
+        let raw = "x".repeat(5000);
+        assert_eq!(
+            legacy_id("fmt", 1, &raw, ""),
+            Some(record_id("fmt", 1, &raw, ""))
+        );
+        assert_eq!(legacy_id("fmt", 1, "short", ""), None);
+    }
+
+    #[test]
     fn same_path_patches_get_distinct_ids() {
         let mut sink = Sink::new();
         for id in ["prt_1", "prt_2"] {
             let part = serde_json::json!({"id": id, "type": "patch", "files": [{"path": "src/a.rs"}]});
             let raw = part.to_string();
-            opencode_part_record(&part, None, 0, &raw, &mut sink);
+            opencode_part_record(&part, None, 0, &raw, "opencode-export", &mut sink);
         }
         let ids: Vec<_> = sink
             .drafts
