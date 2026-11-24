@@ -65,6 +65,12 @@ test('inferred edges stay opt-in and never implied by relation type',()=>{
   assert.equal(isInferredEdge({from:'a',to:'b',type:'affects',inferred:true}),true);
 });
 
+test('evidence trace excludes inferred links while retaining direct links',()=>{
+  const edges=[{from:'a',to:'b',type:'supportedBy'}, {from:'b',to:'c',type:'recordedIn',inferred:true}, {from:'d',to:'a',type:'affects',inferred:true}];
+  assert.deepEqual([...trace(edges,'a','evidence')],['a','b']);
+  assert.deepEqual([...trace(edges,'c','evidence',true)],['c']);
+});
+
 test('version diff reports added, removed and changed objects by stable id',()=>{
   const node=(id,extra={})=>({id,label:id,kind:'target',...extra});
   const v1={id:'v1',label:'One',nodes:[node('a'),node('b'),node('c',{label:'Old C'})],edges:[{from:'a',to:'b',type:'calls'},{from:'b',to:'c',type:'calls'}]};
