@@ -111,9 +111,10 @@ impl NativeIds {
             && self.call_id.is_none()
     }
 
+    /// Per-record ids only — `session_id` is left out because a
+    /// sidecar key on it maps the whole run and must rank last.
     fn values(&self) -> impl Iterator<Item = &str> {
         [
-            self.session_id.as_deref(),
             self.turn_id.as_deref(),
             self.item_id.as_deref(),
             self.message_id.as_deref(),
@@ -1280,23 +1281,23 @@ fn load_sidecar(path: &Path) -> Result<HashMap<String, String>, ImportError> {
     Ok(sidecar.map)
 }
 
-/// A sidecar key matches a record id, a retained native id, a legacy
-/// record-id alias, or a source line (`line:N`) — in that order. The
-/// legacy alias ranks below native ids because it only encodes
-/// line+item+path: two runs can mint the same one, and a shared
-/// sidecar's native key is more precise about which run it means.
+/// A sidecar key matches the current record id, a per-record native
+/// id, the original release's record-id alias, a `line:N` position
+/// override, then the run-wide session id — in that order. Record-
+/// identifying keys outrank position keys, which outrank the session
+/// default.
 fn mapped_object<'a>(
     map: &'a HashMap<String, String>,
-    record_ids: &[String],
-    line: u64,
+    record_id: &str,
     native: &NativeIds,
+    legacy: Option<&str>,
+    line: u64,
 ) -> Option<&'a str> {
-    record_ids
-        .first()
-        .and_then(|id| map.get(id))
+    map.get(record_id)
         .or_else(|| native.values().find_map(|id| map.get(id)))
-        .or_else(|| record_ids.iter().skip(1).find_map(|id| map.get(id)))
+        .or_else(|| legacy.and_then(|id| map.get(id)))
         .or_else(|| map.get(&format!("line:{line}")))
+        .or_else(|| native.session_id.as_deref().and_then(|id| map.get(id)))
         .map(String::as_str)
 }
 
@@ -1391,13 +1392,9 @@ pub(super) fn import(
         .into_iter()
         .map(|draft| {
             let id = record_id(format.name(), draft.line, &draft.raw, &draft.salt);
-            // Per-record keys (current id first, then the original
-            // release's alias) outrank line/native keys.
-            let mut record_ids = vec![id.clone()];
-            if let Some(legacy) = &draft.legacy_id {
-                record_ids.push(legacy.clone());
-            }
-            let object_id = mapped_object(&map, &record_ids, draft.line, &draft.native).map(str::to_owned);
+            // Per-record keys (current id, native ids, then the original
+            // release's alias) outrank line: and session-level keys.
+            let object_id = mapped_object(&map, &id, &draft.native, draft.legacy_id.as_deref(), draft.line).map(str::to_owned);
             if object_id.is_none() {
                 unmapped.push(id.clone());
             }
@@ -1784,10 +1781,22 @@ mod tests {
             (legacy.clone(), "obj-record".to_string()),
             ("line:5".to_string(), "obj-line".to_string()),
         ]);
-        let ids = vec!["rec:new".to_string(), legacy];
         assert_eq!(
-            mapped_object(&map, &ids, 5, &NativeIds::default()),
+            mapped_object(&map, "rec:new", &NativeIds::default(), Some(&legacy), 5),
             Some("obj-record")
+        );
+        // A line override still beats the run-wide session default.
+        let map = HashMap::from([
+            ("line:5".to_string(), "obj-line".to_string()),
+            ("devin-x1".to_string(), "obj-session".to_string()),
+        ]);
+        let native = NativeIds {
+            session_id: Some("devin-x1".into()),
+            ..NativeIds::default()
+        };
+        assert_eq!(
+            mapped_object(&map, "rec:none", &native, None, 5),
+            Some("obj-line")
         );
     }
 
