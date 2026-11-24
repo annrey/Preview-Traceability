@@ -87,4 +87,4 @@ Cosmetic only; no action required.
 
 ## Confirmed non-issues
 
-Checked during the review and verified safe: all `innerHTML` interpolation passes through `esc()`; Mermaid runs at `securityLevel: 'strict'`; the server binds loopback with GET-only routes; `png_dimensions` enforces canonical padded Base64 and validates IHDR against declared dimensions without decoding pixels; `source_label` strips control characters before display; review output omits `source` and any unknown fields by design.
+Checked during the review and verified safe: all `innerHTML` interpolation passes through `esc()`; Mermaid runs at `securityLevel: 'strict'`; the server binds loopback with GET-only routes; `png_dimensions` enforces canonical padded Base64 and validates IHDR against declared dimensions without decoding pixels; `source_label` strips control characters before display; review output omits `source`, `pluginData`, `codeLinks`, and any unknown fields by design.
