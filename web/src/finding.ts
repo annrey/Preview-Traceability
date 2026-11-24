@@ -3,6 +3,8 @@ export type FindingAnchor = {
   objectId: string;
   runId?: string;
   candidateId?: string;
+  /** Hex SHA-256 of the bundle bytes the finding was exported against. */
+  bundleSha256?: string;
 };
 
 export type FindingInput = {
@@ -32,11 +34,22 @@ function checkedId(value: string, label: string): string {
   return value;
 }
 
+export async function bundleSha256Hex(data: BufferSource): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function createFinding(anchor: FindingAnchor, input: FindingInput): Finding {
   const normalized: FindingAnchor = {
     snapshotId: checkedId(anchor.snapshotId, 'Snapshot ID'),
     objectId: checkedId(anchor.objectId, 'Object ID'),
   };
+  if (anchor.bundleSha256 !== undefined) {
+    if (!/^[0-9a-f]{64}$/.test(anchor.bundleSha256)) {
+      throw new Error('Bundle SHA-256 must be 64 lowercase hex characters.');
+    }
+    normalized.bundleSha256 = anchor.bundleSha256;
+  }
   if (anchor.runId !== undefined) normalized.runId = checkedId(anchor.runId, 'Run ID');
   if (anchor.candidateId !== undefined) {
     if (!normalized.runId) throw new Error('A candidate requires a run ID.');

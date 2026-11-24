@@ -4,7 +4,8 @@
     "snapshotId": "v2",
     "objectId": "target:cta",
     "runId": "local-run-001",
-    "candidateId": "A"
+    "candidateId": "A",
+    "bundleSha256": "db70adaec7de616ec746413e62c0f543c2326b18bc7419bfde785c3306411d36"
   },
   "title": "Evaluate the visibility of the rejected placement",
   "reproduction": "Open v2 and select Auto-assemble. Inspect candidate A in Runtime observations.",

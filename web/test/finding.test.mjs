@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFinding } from '../src/finding.ts';
+import { createHash } from 'node:crypto';
+import { bundleSha256Hex, createFinding } from '../src/finding.ts';
 
 const anchor = { snapshotId: 'v2', objectId: 'target:cta', runId: 'local-run-001', candidateId: 'A' };
 const input = { title: ' Check overlap clarity ', reproduction: 'Run Auto-assemble.', expected: 'Show the rejection reason.', actual: 'The result needs review.' };
@@ -32,4 +33,13 @@ test('rejects blank and oversized fields, counting Unicode code points', () => {
 test('does not silently change the stable object ID', () => {
   const existing = {...anchor, objectId:' target:cta '};
   assert.equal(createFinding(existing,input).anchor.objectId,existing.objectId);
+});
+
+test('binds the finding to the exact bundle bytes via SHA-256', async () => {
+  const bytes = new TextEncoder().encode('{"schemaVersion":1,"versions":[]}');
+  const hex = await bundleSha256Hex(bytes);
+  assert.equal(hex, createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(createFinding({...anchor, bundleSha256: hex}, input).anchor.bundleSha256, hex);
+  assert.throws(() => createFinding({...anchor, bundleSha256: 'XYZ'}, input), /Bundle SHA-256/);
+  assert.throws(() => createFinding({...anchor, bundleSha256: hex.toUpperCase()}, input), /Bundle SHA-256/);
 });

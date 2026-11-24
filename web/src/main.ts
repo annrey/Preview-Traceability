@@ -3,7 +3,7 @@ import { loadProjectIndex } from './project-index';
 import { loadImpact } from './impact';
 import { explicitNodeLinks, resolveCanvasIntent, type CanvasTool } from './canvas';
 import { hotspotPercent, readCapture } from './capture';
-import { createFinding, type FindingAnchor, type FindingInput } from './finding';
+import { bundleSha256Hex, createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
 import { displayContextLabel, diffVersions, edgeColor, edgeGroup, group, isInferredEdge, isRecord, neighborhood, nodeCaption, nodeColor, trace, type Edge, type GraphFilter, type Node, type Version } from './graph';
 import type { CameraPreset, Scene3DController } from './scene3d';
@@ -17,6 +17,7 @@ type InspectorTab = 'overview' | 'links' | 'finding';
 const esc = (s: unknown = '') => (typeof s === 'string' ? s : '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 let bundle: Bundle;
+let bundleSha256: string | undefined;
 let version: BundleVersion;
 let selected = '';
 let pathResult: PathResult | null = null;
@@ -274,6 +275,7 @@ function renderFinding() {
       draft.input[key] = (form.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement).value;
     }
     const anchor: FindingAnchor = { snapshotId, objectId: node.id };
+    if (bundleSha256) anchor.bundleSha256 = bundleSha256;
     if (run && draft.runId === run.id) {
       anchor.runId = run.id;
       if (draft.candidateId) anchor.candidateId = draft.candidateId;
@@ -1167,7 +1169,11 @@ async function init() {
   try {
     const response = await fetch('/api/bundle', { headers: { Accept: 'application/json' } });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const loaded: Bundle = await response.json();
+    // Hash the raw bytes before parsing so the exported finding binds to the
+    // exact bundle file a receiver will validate against.
+    const text = await response.text();
+    const loaded: Bundle = JSON.parse(text);
+    bundleSha256 = await bundleSha256Hex(new TextEncoder().encode(text)).catch(() => undefined);
     if (loaded?.schemaVersion !== 1 || !Array.isArray(loaded.versions) || !loaded.versions.length) {
       throw new Error('Expected schemaVersion 1 with nonempty versions');
     }
