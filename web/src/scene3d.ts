@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { edgeColor, edgeGroup, group, nodeCaption, nodeColor, type Edge, type Node } from './graph';
+import { nodeCaption, nodeColor, type Edge, type Node } from './graph';
+import { CARD_SIZE, computeSceneLayout, type Vec3 } from './scene3dLayout';
 
 export type CameraPreset = 'hero' | 'top' | 'focus' | 'reset';
 
@@ -17,38 +18,133 @@ export type Scene3DController = {
   dispose: () => void;
 };
 
-const LAYERS = [
-  { title: 'Surface', color: '#67ddc8', elevation: 0.55 },
-  { title: 'Logic & design', color: '#8f88ff', elevation: 0.0 },
-  { title: 'Development evidence', color: '#f4bb6d', elevation: -0.55 },
-] as const;
+function toVec3(v: Vec3): THREE.Vector3 {
+  return new THREE.Vector3(v.x, v.y, v.z);
+}
 
-function createRoundedBoxGeometry(width: number, height: number, depth: number, radius: number): THREE.ExtrudeGeometry {
-  const shape = new THREE.Shape();
-  const hw = width / 2;
-  const hd = depth / 2;
-  const r = Math.min(radius, hw, hd);
-  shape.moveTo(-hw + r, -hd);
-  shape.lineTo(hw - r, -hd);
-  shape.quadraticCurveTo(hw, -hd, hw, -hd + r);
-  shape.lineTo(hw, hd - r);
-  shape.quadraticCurveTo(hw, hd, hw - r, hd);
-  shape.lineTo(-hw + r, hd);
-  shape.quadraticCurveTo(-hw, hd, -hw, hd - r);
-  shape.lineTo(-hw, -hd + r);
-  shape.quadraticCurveTo(-hw, -hd, -hw + r, -hd);
+function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] {
+  const words = text.split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
 
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: height,
-    bevelEnabled: true,
-    bevelSegments: 3,
-    steps: 1,
-    bevelSize: 0.045,
-    bevelThickness: 0.045,
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth || !current) {
+      current = candidate;
+    } else if (lines.length < maxLines - 1) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = `${current} ${words.slice(i).join(' ')}`;
+      break;
+    }
+  }
+  if (current) lines.push(current);
+
+  const lastIdx = lines.length - 1;
+  if (lastIdx >= 0 && ctx.measureText(lines[lastIdx]).width > maxWidth) {
+    let trimmed = lines[lastIdx];
+    while (trimmed.length > 1 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
+      trimmed = trimmed.slice(0, -1);
+    }
+    lines[lastIdx] = `${trimmed}…`;
+  }
+  return lines;
+}
+
+function createCardTexture(
+  node: Node,
+  accent: string,
+  isSelected: boolean,
+  isMissing: boolean,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const w = 512;
+  const h = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Editorial dark blueprint card fill
+  ctx.fillStyle = isMissing
+    ? 'rgba(32, 16, 20, 0.92)'
+    : isSelected
+      ? '#132234'
+      : '#0e1623';
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle top highlight wash for selected focal card
+  if (isSelected) {
+    const grad = ctx.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, 'rgba(103, 221, 200, 0.14)');
+    grad.addColorStop(1, 'rgba(103, 221, 200, 0.02)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Left semantic accent stripe
+  ctx.fillStyle = accent;
+  ctx.fillRect(0, 0, 12, h);
+
+  // Hairline border (dashed for missing status)
+  ctx.save();
+  ctx.strokeStyle = isSelected ? accent : isMissing ? '#ea786f' : 'rgba(220, 236, 255, 0.22)';
+  ctx.lineWidth = isSelected ? 4 : 2;
+  if (isMissing) ctx.setLineDash([12, 8]);
+  ctx.strokeRect(2, 2, w - 4, h - 4);
+  ctx.restore();
+
+  // Kind eyebrow
+  ctx.font = '600 22px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+  ctx.fillStyle = accent;
+  ctx.textBaseline = 'top';
+  ctx.fillText(node.kind.toUpperCase(), 30, 24);
+
+  // Optional [MISSING] semantic badge
+  if (isMissing) {
+    ctx.font = '700 18px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+    const badgeText = 'MISSING';
+    const bw = ctx.measureText(badgeText).width + 20;
+    const bx = w - bw - 22;
+    ctx.fillStyle = 'rgba(234, 120, 111, 0.22)';
+    ctx.fillRect(bx, 20, bw, 30);
+    ctx.strokeStyle = '#ea786f';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx, 20, bw, 30);
+    ctx.fillStyle = '#ffaba3';
+    ctx.fillText(badgeText, bx + 10, 25);
+  }
+
+  // Crisp title text (up to 2 lines)
+  ctx.font = '600 32px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillStyle = '#edf4fb';
+  const caption = nodeCaption(node);
+  const lines = wrapText(ctx, caption, w - 54, 2);
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, 30, 68 + idx * 42);
   });
-  geo.rotateX(-Math.PI / 2);
-  geo.center();
-  return geo;
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = Math.min(8, maxAnisotropy);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function createPlaneBorder(width: number, height: number, color: string, opacity: number): THREE.LineLoop {
+  const hw = width / 2;
+  const hh = height / 2;
+  const pts = [
+    new THREE.Vector3(-hw, -hh, 0),
+    new THREE.Vector3(hw, -hh, 0),
+    new THREE.Vector3(hw, hh, 0),
+    new THREE.Vector3(-hw, hh, 0),
+  ];
+  const geo = new THREE.BufferGeometry().setFromPoints(pts);
+  const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity });
+  return new THREE.LineLoop(geo, mat);
 }
 
 export function mountScene3D(
@@ -63,19 +159,19 @@ export function mountScene3D(
   labelLayer.setAttribute('aria-hidden', 'true');
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2('#090d14', 0.019);
+  scene.fog = new THREE.FogExp2('#090d14', 0.013);
 
-  const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 180);
-  camera.position.set(8.5, 6.2, 11.5);
+  const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 200);
+  camera.position.set(8.5, 4.2, 12.5);
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.domElement.setAttribute('aria-label', 'Interactive 3D classified relationship graph');
+  renderer.toneMappingExposure = 1.08;
+  renderer.domElement.setAttribute('aria-label', 'Interactive 3D logic relationship graph');
   mount.append(renderer.domElement, labelLayer);
+
+  const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -83,69 +179,55 @@ export function mountScene3D(
   controls.rotateSpeed = 0.72;
   controls.zoomSpeed = 0.85;
   controls.panSpeed = 0.75;
-  controls.maxPolarAngle = Math.PI * 0.485;
-  controls.minPolarAngle = 0.18;
-  controls.minDistance = 4.2;
-  controls.maxDistance = 34;
+  controls.maxPolarAngle = Math.PI * 0.72;
+  controls.minPolarAngle = 0.14;
+  controls.minDistance = 3.8;
+  controls.maxDistance = 38;
 
-  // 3-point studio lighting + hemisphere fill for crisp 3D shading
-  const hemi = new THREE.HemisphereLight('#b8d6f5', '#101824', 0.85);
-  scene.add(hemi);
-
-  const keyLight = new THREE.DirectionalLight('#f4f9ff', 1.45);
-  keyLight.position.set(8, 15, 11);
-  keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(1024, 1024);
-  keyLight.shadow.camera.near = 2;
-  keyLight.shadow.camera.far = 42;
-  const shadowSpan = 13;
-  keyLight.shadow.camera.left = -shadowSpan;
-  keyLight.shadow.camera.right = shadowSpan;
-  keyLight.shadow.camera.top = shadowSpan;
-  keyLight.shadow.camera.bottom = -shadowSpan;
-  keyLight.shadow.bias = -0.0005;
-  scene.add(keyLight);
-
-  const rimLight = new THREE.DirectionalLight('#67ddc8', 0.7);
-  rimLight.position.set(-11, 7, -10);
-  scene.add(rimLight);
-
-  const warmFill = new THREE.PointLight('#f4bb6d', 0.5, 32, 1.5);
-  warmFill.position.set(9, 4, -6);
-  scene.add(warmFill);
-
-  // Subtle architectural ground grid + shadow catcher
-  const grid = new THREE.GridHelper(36, 36, '#1f3045', '#131d2b');
-  grid.position.y = -1.45;
+  // Subtle architectural floor reference grid far below the upright Z-planes
+  const grid = new THREE.GridHelper(32, 32, '#1d2d42', '#111a27');
+  grid.position.y = -4.2;
   const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
   gridMats.forEach(mat => {
     mat.transparent = true;
-    mat.opacity = 0.42;
+    mat.opacity = 0.34;
   });
   scene.add(grid);
-
-  const shadowFloorGeo = new THREE.PlaneGeometry(42, 42);
-  const shadowFloorMat = new THREE.ShadowMaterial({ opacity: 0.28 });
-  const shadowFloor = new THREE.Mesh(shadowFloorGeo, shadowFloorMat);
-  shadowFloor.rotation.x = -Math.PI / 2;
-  shadowFloor.position.y = -1.44;
-  shadowFloor.receiveShadow = true;
-  scene.add(shadowFloor);
 
   const graphGroup = new THREE.Group();
   scene.add(graphGroup);
 
-  const nodeGeo = createRoundedBoxGeometry(0.98, 0.34, 0.72, 0.12);
-  const ringGeo = new THREE.TorusGeometry(0.68, 0.028, 12, 40);
-  ringGeo.rotateX(Math.PI / 2);
-  const coneGeo = new THREE.ConeGeometry(0.085, 0.24, 12);
+  const cardGeo = new THREE.BoxGeometry(CARD_SIZE.width, CARD_SIZE.height, CARD_SIZE.thickness);
+  const coneGeo = new THREE.ConeGeometry(0.062, 0.20, 10);
+  const dotGeo = new THREE.SphereGeometry(0.042, 8, 8);
 
   type Disposable = { dispose: () => void };
   let resources: Disposable[] = [];
   let pickables: THREE.Mesh[] = [];
-  let nodeMeshes = new Map<string, THREE.Mesh>();
+
+  type NodeVisual = {
+    mesh: THREE.Mesh;
+    faceMat: THREE.MeshBasicMaterial;
+    backMat: THREE.MeshBasicMaterial;
+    sideMat: THREE.MeshBasicMaterial;
+    frameMat: THREE.LineBasicMaterial;
+    baseZ: number;
+  };
+  let nodeVisuals = new Map<string, NodeVisual>();
   let nodePositions = new Map<string, THREE.Vector3>();
-  let adjacentIds = new Set<string>();
+
+  type EdgeVisual = {
+    from: string;
+    to: string;
+    type: string;
+    lineMat: THREE.Material & { opacity: number };
+    arrowMat: THREE.MeshBasicMaterial;
+    dotMat: THREE.MeshBasicMaterial;
+    labelEl: HTMLDivElement;
+  };
+  let edgeVisuals: EdgeVisual[] = [];
+
+  let currentEdges: Edge[] = [];
   let currentSelected = '';
   let hoveredId = '';
   let hasInitialFit = false;
@@ -154,8 +236,9 @@ export function mountScene3D(
   type ProjectedLabel = {
     el: HTMLDivElement;
     worldPos: THREE.Vector3;
-    kind: 'node' | 'layer' | 'edge';
-    nodeId?: string;
+    kind: 'layer' | 'edge';
+    edgeFrom?: string;
+    edgeTo?: string;
     priority: number;
   };
   let labels: ProjectedLabel[] = [];
@@ -186,16 +269,18 @@ export function mountScene3D(
   const computeGraphBounds = () => {
     const box = new THREE.Box3();
     if (nodePositions.size > 0) {
-      nodePositions.forEach(pos => box.expandByPoint(pos));
-      box.expandByScalar(1.9);
+      nodePositions.forEach(pos => {
+        box.expandByPoint(new THREE.Vector3(pos.x - CARD_SIZE.width * 0.65, pos.y - CARD_SIZE.height * 0.8, pos.z - 0.6));
+        box.expandByPoint(new THREE.Vector3(pos.x + CARD_SIZE.width * 0.65, pos.y + CARD_SIZE.height * 0.8, pos.z + 0.6));
+      });
     } else {
-      box.setFromCenterAndSize(new THREE.Vector3(0, 0, 0), new THREE.Vector3(10, 3, 6));
+      box.setFromCenterAndSize(new THREE.Vector3(0, 0, 0), new THREE.Vector3(8, 4, 10));
     }
     const center = new THREE.Vector3();
     const size = new THREE.Vector3();
     box.getCenter(center);
     box.getSize(size);
-    const radius = Math.max(3.6, size.length() * 0.5);
+    const radius = Math.max(4.4, size.length() * 0.5);
     return { center, radius };
   };
 
@@ -204,8 +289,8 @@ export function mountScene3D(
     const aspect = Math.max(0.35, camera.aspect);
     const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * aspect);
     const limitingFov = Math.min(vFovRad, hFovRad);
-    const fitDist = (radius / Math.sin(limitingFov / 2)) * (aspect < 1 ? 1.05 : 0.84);
-    return THREE.MathUtils.clamp(fitDist, 7.5, 30);
+    const fitDist = (radius / Math.sin(limitingFov / 2)) * (aspect < 1 ? 1.06 : 0.88);
+    return THREE.MathUtils.clamp(fitDist, 8.2, 34);
   };
 
   const frameCamera = (preset: CameraPreset, animate: boolean) => {
@@ -216,14 +301,15 @@ export function mountScene3D(
     const pos = new THREE.Vector3();
 
     if (preset === 'top') {
-      pos.set(center.x, center.y + dist * 1.15, center.z + dist * 0.22);
+      // Overhead plan view showing Z-axis depth separation between Surface, Logic, and Evidence
+      pos.set(center.x, center.y + dist * 1.14, center.z + dist * 0.2);
     } else if (preset === 'focus' && currentSelected && nodePositions.has(currentSelected)) {
       const nodePos = nodePositions.get(currentSelected)!;
       target.copy(nodePos);
-      pos.set(nodePos.x + 3.4, nodePos.y + 3.1, nodePos.z + 5.2);
+      pos.set(nodePos.x + 2.5, nodePos.y + 1.05, nodePos.z + 4.8);
     } else {
-      // Hero low-angle 3/4 perspective showcasing depth across stepped decks
-      pos.set(center.x + dist * 0.42, center.y + dist * 0.44, center.z + dist * 0.86);
+      // 3/4 exploded axonometric angle: Surface plane in front-left, Logic & Evidence receding along -Z
+      pos.set(center.x + dist * 0.58, center.y + dist * 0.24, center.z + dist * 0.78);
     }
 
     if (animate) {
@@ -242,7 +328,7 @@ export function mountScene3D(
     const dist = computeFitDistance(radius);
     const dir = camera.position.clone().sub(controls.target);
     if (dir.lengthSq() < 1e-6) {
-      dir.set(0.42, 0.44, 0.86);
+      dir.set(0.58, 0.24, 0.78);
     }
     dir.normalize();
     const pos = center.clone().addScaledVector(dir, dist);
@@ -262,225 +348,248 @@ export function mountScene3D(
     resources.forEach(r => r.dispose());
     resources = [];
     pickables = [];
-    nodeMeshes.clear();
+    nodeVisuals.clear();
     nodePositions.clear();
+    edgeVisuals = [];
     labelLayer.replaceChildren();
     labels = [];
   };
 
-  const updateHoverVisuals = () => {
-    nodeMeshes.forEach((mesh, id) => {
-      const mat = mesh.material as THREE.MeshStandardMaterial;
+  const updateFocusVisuals = () => {
+    const activeId = hoveredId || currentSelected;
+    const activeAdjacent = new Set<string>();
+    if (activeId) {
+      currentEdges.forEach(e => {
+        if (e.from === activeId) activeAdjacent.add(e.to);
+        if (e.to === activeId) activeAdjacent.add(e.from);
+      });
+    }
+
+    nodeVisuals.forEach((visual, id) => {
       const isSelected = id === currentSelected;
       const isHovered = id === hoveredId;
-      const isAdjacent = adjacentIds.has(id);
-      mat.emissiveIntensity = isSelected ? 0.52 : isHovered ? 0.38 : isAdjacent ? 0.16 : 0.08;
-      mat.opacity = isSelected || isHovered || isAdjacent || !currentSelected ? 1 : 0.72;
-      const targetScale = isSelected ? 1.16 : isHovered ? 1.08 : 1;
-      mesh.scale.setScalar(targetScale);
+      const isAdjacent = activeAdjacent.has(id);
+      const isEmphasized = !activeId || isSelected || isHovered || isAdjacent;
+
+      visual.faceMat.opacity = isSelected || isHovered ? 1 : isAdjacent ? 0.94 : !activeId ? 0.95 : 0.3;
+      visual.backMat.opacity = visual.faceMat.opacity * 0.92;
+      visual.sideMat.opacity = visual.faceMat.opacity;
+      visual.frameMat.opacity = isSelected ? 1 : isHovered ? 0.92 : isAdjacent ? 0.65 : !activeId ? 0.45 : 0.16;
+
+      const zLift = isSelected ? 0.22 : isHovered ? 0.12 : 0;
+      visual.mesh.position.z = visual.baseZ + zLift;
+      const scale = isSelected ? 1.06 : isHovered ? 1.03 : 1;
+      visual.mesh.scale.set(scale, scale, 1);
+      if (isEmphasized) visual.mesh.renderOrder = 2;
+      else visual.mesh.renderOrder = 1;
     });
-    labels.forEach(item => {
-      if (item.kind !== 'node' || !item.nodeId) return;
-      const isSelected = item.nodeId === currentSelected;
-      const isHovered = item.nodeId === hoveredId;
-      const isAdjacent = adjacentIds.has(item.nodeId);
-      item.el.classList.toggle('is-selected', isSelected);
-      item.el.classList.toggle('is-hovered', isHovered);
-      item.el.classList.toggle('is-adjacent', isAdjacent && !isSelected);
-      item.el.classList.toggle('is-dim', !isSelected && !isHovered && !isAdjacent && !!currentSelected);
-      item.priority = isSelected ? 3 : isHovered ? 2.5 : isAdjacent ? 2 : 1;
+
+    edgeVisuals.forEach(ev => {
+      const touchesActive = !!activeId && (ev.from === activeId || ev.to === activeId);
+      ev.lineMat.opacity = touchesActive ? 0.95 : !activeId ? 0.42 : 0.14;
+      ev.arrowMat.opacity = touchesActive ? 0.98 : !activeId ? 0.52 : 0.18;
+      ev.dotMat.opacity = touchesActive ? 0.95 : !activeId ? 0.45 : 0.15;
+      ev.labelEl.hidden = !touchesActive;
     });
+
     requestRender();
   };
 
   const rebuild = ({ nodes, edges }: GraphSlice, selectedId: string, cameraMode: RebuildCameraMode = 'none') => {
     clearGraph();
     currentSelected = selectedId;
-    adjacentIds = new Set<string>();
-    edges.forEach(e => {
-      if (e.from === selectedId) adjacentIds.add(e.to);
-      if (e.to === selectedId) adjacentIds.add(e.from);
-    });
+    currentEdges = edges;
 
-    const layerSpacingX = 4.6;
-    const nodeSpacingZ = 1.68;
+    const layout = computeSceneLayout(nodes, edges);
 
-    LAYERS.forEach((layerCfg, layerIdx) => {
-      const members = nodes.filter(n => group(n) === layerIdx);
-      const x = (layerIdx - 1) * layerSpacingX;
-      const y = layerCfg.elevation;
-      const deckDepth = Math.max(3.6, members.length * nodeSpacingZ + 1.5);
-      const deckWidth = 3.5;
+    // Adjust subtle floor reference grid beneath tallest plane
+    const maxPlaneHeight = Math.max(...layout.planes.map(p => p.height), 3.2);
+    grid.position.y = -(maxPlaneHeight / 2) - 1.15;
 
-      // Translucent elevated 3D glass deck
-      const deckGeo = new THREE.BoxGeometry(deckWidth, 0.12, deckDepth);
-      const deckMat = new THREE.MeshStandardMaterial({
-        color: layerCfg.color,
-        roughness: 0.38,
-        metalness: 0.15,
+    // 1. Render upright translucent blueprint Z-planes
+    layout.planes.forEach(plane => {
+      const { spec, width, height, center, nodeCount } = plane;
+
+      const planeGeo = new THREE.PlaneGeometry(width, height);
+      const planeMat = new THREE.MeshBasicMaterial({
+        color: spec.color,
         transparent: true,
-        opacity: members.length ? 0.14 : 0.06,
+        opacity: nodeCount ? 0.045 : 0.02,
+        side: THREE.DoubleSide,
+        depthWrite: false,
       });
-      const deck = new THREE.Mesh(deckGeo, deckMat);
-      deck.position.set(x, y - 0.34, 0);
-      deck.receiveShadow = true;
-      resources.push(deckGeo, deckMat);
-      graphGroup.add(deck);
+      const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+      planeMesh.position.set(center.x, center.y, center.z - 0.04);
+      resources.push(planeGeo, planeMat);
+      graphGroup.add(planeMesh);
 
-      // Glowing crisp deck rim
-      const edgesGeo = new THREE.EdgesGeometry(deckGeo);
-      const edgesMat = new THREE.LineBasicMaterial({
-        color: layerCfg.color,
-        transparent: true,
-        opacity: members.length ? 0.45 : 0.16,
-      });
-      const rim = new THREE.LineSegments(edgesGeo, edgesMat);
-      rim.position.copy(deck.position);
-      resources.push(edgesGeo, edgesMat);
-      graphGroup.add(rim);
+      const border = createPlaneBorder(width, height, spec.color, nodeCount ? 0.36 : 0.14);
+      border.position.set(center.x, center.y, center.z - 0.035);
+      resources.push(border.geometry, border.material as THREE.Material);
+      graphGroup.add(border);
 
-      // Layer label anchored to front-center of the deck
+      // Plane header label projected at top-left of upright plane
       const layerEl = document.createElement('div');
       layerEl.className = 'scene-layer-label';
-      layerEl.style.setProperty('--layer-accent', layerCfg.color);
-      layerEl.textContent = layerCfg.title;
+      layerEl.style.setProperty('--layer-accent', spec.color);
+      layerEl.textContent = `0${spec.index + 1} ${spec.title} (${nodeCount})`;
       labelLayer.append(layerEl);
       labels.push({
         el: layerEl,
-        worldPos: new THREE.Vector3(x, y - 0.22, deckDepth / 2 + 0.36),
+        worldPos: new THREE.Vector3(center.x - width / 2 + 0.12, center.y + height / 2 + 0.24, center.z),
         kind: 'layer',
-        priority: 0.5,
-      });
-
-      members.forEach((node, idx) => {
-        const z = (idx - (members.length - 1) / 2) * nodeSpacingZ;
-        const isSelected = node.id === selectedId;
-        const pos = new THREE.Vector3(x, y + (isSelected ? 0.12 : 0), z);
-        nodePositions.set(node.id, pos);
-
-        const accent = nodeColor(node);
-        const mat = new THREE.MeshStandardMaterial({
-          color: accent,
-          emissive: accent,
-          emissiveIntensity: isSelected ? 0.52 : 0.14,
-          roughness: 0.28,
-          metalness: 0.22,
-          transparent: true,
-          opacity: 1,
-        });
-        const mesh = new THREE.Mesh(nodeGeo, mat);
-        mesh.position.copy(pos);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        mesh.userData.id = node.id;
-        resources.push(mat);
-        graphGroup.add(mesh);
-        pickables.push(mesh);
-        nodeMeshes.set(node.id, mesh);
-
-        // Selection beacon ring beneath selected node
-        if (isSelected) {
-          const ringMat = new THREE.MeshBasicMaterial({
-            color: accent,
-            transparent: true,
-            opacity: 0.85,
-          });
-          const ring = new THREE.Mesh(ringGeo, ringMat);
-          ring.position.set(x, y - 0.24, z);
-          resources.push(ringMat);
-          graphGroup.add(ring);
-        }
-
-        // Crisp HTML projected label
-        const el = document.createElement('div');
-        el.className = 'scene-node-label';
-        el.style.setProperty('--node-accent', accent);
-        const kindSpan = document.createElement('span');
-        kindSpan.className = 'scene-node-kind';
-        kindSpan.textContent = node.kind;
-        const titleSpan = document.createElement('span');
-        titleSpan.className = 'scene-node-title';
-        titleSpan.textContent = nodeCaption(node);
-        el.append(kindSpan, titleSpan);
-        labelLayer.append(el);
-        labels.push({
-          el,
-          worldPos: new THREE.Vector3(pos.x, pos.y + 0.42, pos.z),
-          kind: 'node',
-          nodeId: node.id,
-          priority: isSelected ? 3 : 1,
-        });
+        priority: 0.6,
       });
     });
 
-    // Smooth 3D Bezier curved connections with tangent-aligned arrowheads
-    edges.forEach((edge, idx) => {
-      const a = nodePositions.get(edge.from);
-      const b = nodePositions.get(edge.to);
-      if (!a || !b) return;
+    // 2. Render thin floating 3D logic cards
+    layout.nodes.forEach(item => {
+      const { node, position } = item;
+      const isSelected = node.id === selectedId;
+      const isMissing = node.status === 'missing';
+      const accent = nodeColor(node);
+      const pos = toVec3(position);
+      nodePositions.set(node.id, pos);
 
-      const color = edgeColor(edge);
-      const touchesSelected = edge.from === selectedId || edge.to === selectedId;
-      const isEvidence = edgeGroup(edge) === 'evidence';
-      const selfLoop = edge.from === edge.to;
-
-      const start = a.clone();
-      const end = b.clone();
-      const dist = start.distanceTo(end);
-      const mid = start.clone().lerp(end, 0.5);
-      const lift = selfLoop ? 1.15 : Math.min(2.1, 0.55 + dist * 0.16 + (idx % 3) * 0.22);
-      const lateral = selfLoop ? 0.85 : ((idx % 3) - 1) * 0.22;
-      const ctrl = mid.add(new THREE.Vector3(selfLoop ? 0.75 : 0, lift, lateral));
-
-      const curve = new THREE.QuadraticBezierCurve3(start, ctrl, end);
-      const radius = touchesSelected ? 0.032 : 0.02;
-      const tubeGeo = new THREE.TubeGeometry(curve, 24, radius, 8, false);
-      const tubeMat = new THREE.MeshStandardMaterial({
-        color,
-        emissive: color,
-        emissiveIntensity: touchesSelected ? 0.65 : 0.2,
-        roughness: 0.4,
+      const tex = createCardTexture(node, accent, isSelected, isMissing, maxAnisotropy);
+      const faceMat = new THREE.MeshBasicMaterial({
+        map: tex,
         transparent: true,
-        opacity: touchesSelected ? 0.92 : isEvidence ? 0.48 : 0.4,
+        opacity: 1,
       });
-      const tube = new THREE.Mesh(tubeGeo, tubeMat);
-      resources.push(tubeGeo, tubeMat);
-      graphGroup.add(tube);
+      const backMat = new THREE.MeshBasicMaterial({
+        color: isSelected ? '#132234' : '#0c1420',
+        transparent: true,
+        opacity: 0.92,
+      });
+      const sideMat = new THREE.MeshBasicMaterial({
+        color: accent,
+        transparent: true,
+        opacity: 0.55,
+      });
 
-      // Arrowhead near target end
-      const tArrow = selfLoop ? 0.82 : Math.max(0.55, 1 - 0.58 / Math.max(1.2, dist));
+      // BoxGeometry material order: +X, -X, +Y, -Y, +Z (front), -Z (back)
+      const materials = [sideMat, sideMat, sideMat, sideMat, faceMat, backMat];
+      const mesh = new THREE.Mesh(cardGeo, materials);
+      mesh.position.copy(pos);
+      mesh.userData.id = node.id;
+
+      // Crisp hairline focus frame mounted directly to the card
+      const frame = createPlaneBorder(
+        CARD_SIZE.width + 0.08,
+        CARD_SIZE.height + 0.08,
+        accent,
+        isSelected ? 1 : 0.45,
+      );
+      frame.position.z = CARD_SIZE.thickness / 2 + 0.008;
+      mesh.add(frame);
+
+      resources.push(tex, faceMat, backMat, sideMat, frame.geometry, frame.material as THREE.Material);
+      graphGroup.add(mesh);
+      pickables.push(mesh);
+      nodeVisuals.set(node.id, {
+        mesh,
+        faceMat,
+        backMat,
+        sideMat,
+        frameMat: frame.material as THREE.LineBasicMaterial,
+        baseZ: pos.z,
+      });
+    });
+
+    // 3. Render 3D schematic edges (solid logic, dashed evidence, dotted other)
+    layout.edges.forEach(item => {
+      const curve = new THREE.CubicBezierCurve3(
+        toVec3(item.start),
+        toVec3(item.c1),
+        toVec3(item.c2),
+        toVec3(item.end),
+      );
+
+      let lineMat: THREE.Material & { opacity: number };
+
+      if (item.style === 'solid') {
+        const tubeGeo = new THREE.TubeGeometry(curve, 28, 0.017, 6, false);
+        const mat = new THREE.MeshBasicMaterial({
+          color: item.color,
+          transparent: true,
+          opacity: 0.42,
+        });
+        const tube = new THREE.Mesh(tubeGeo, mat);
+        resources.push(tubeGeo, mat);
+        graphGroup.add(tube);
+        lineMat = mat;
+      } else {
+        const points = curve.getPoints(36);
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
+        const mat = new THREE.LineDashedMaterial({
+          color: item.color,
+          dashSize: item.style === 'dashed' ? 0.24 : 0.08,
+          gapSize: 0.14,
+          transparent: true,
+          opacity: 0.42,
+        });
+        const line = new THREE.Line(lineGeo, mat);
+        line.computeLineDistances();
+        resources.push(lineGeo, mat);
+        graphGroup.add(line);
+        lineMat = mat;
+      }
+
+      // Origin anchor dot
+      const dotMat = new THREE.MeshBasicMaterial({
+        color: item.color,
+        transparent: true,
+        opacity: 0.45,
+      });
+      const dot = new THREE.Mesh(dotGeo, dotMat);
+      dot.position.copy(curve.getPoint(0.02));
+      resources.push(dotMat);
+      graphGroup.add(dot);
+
+      // Directional arrowhead strictly following recorded from -> to direction
+      const tArrow = item.selfLoop ? 0.88 : 0.86;
       const arrowPos = curve.getPoint(tArrow);
       const tangent = curve.getTangent(tArrow).normalize();
-      const arrowMat = new THREE.MeshStandardMaterial({
-        color,
-        emissive: color,
-        emissiveIntensity: touchesSelected ? 0.7 : 0.25,
+      const arrowMat = new THREE.MeshBasicMaterial({
+        color: item.color,
         transparent: true,
-        opacity: touchesSelected ? 0.95 : 0.55,
+        opacity: 0.52,
       });
       const arrow = new THREE.Mesh(coneGeo, arrowMat);
       arrow.position.copy(arrowPos);
       arrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tangent);
-      arrow.scale.setScalar(touchesSelected ? 1.05 : 0.82);
       resources.push(arrowMat);
       graphGroup.add(arrow);
 
-      if (touchesSelected) {
-        const edgeEl = document.createElement('div');
-        edgeEl.className = 'scene-edge-label';
-        edgeEl.style.setProperty('--edge-accent', color);
-        edgeEl.textContent = edge.type;
-        labelLayer.append(edgeEl);
-        labels.push({
-          el: edgeEl,
-          worldPos: curve.getPoint(0.5).add(new THREE.Vector3(0, 0.14, 0)),
-          kind: 'edge',
-          priority: 1.6,
-        });
-      }
+      // Exact edge.type label (shown when edge touches selected or hovered node)
+      const edgeEl = document.createElement('div');
+      edgeEl.className = 'scene-edge-label';
+      edgeEl.style.setProperty('--edge-accent', item.color);
+      edgeEl.textContent = item.edge.type;
+      edgeEl.hidden = true;
+      labelLayer.append(edgeEl);
+      labels.push({
+        el: edgeEl,
+        worldPos: curve.getPoint(0.5).add(new THREE.Vector3(0, 0.14, 0)),
+        kind: 'edge',
+        edgeFrom: item.edge.from,
+        edgeTo: item.edge.to,
+        priority: 1.8,
+      });
+
+      edgeVisuals.push({
+        from: item.edge.from,
+        to: item.edge.to,
+        type: item.edge.type,
+        lineMat,
+        arrowMat,
+        dotMat,
+        labelEl: edgeEl,
+      });
     });
 
-    updateHoverVisuals();
+    updateFocusVisuals();
 
     if (!hasInitialFit) {
       hasInitialFit = true;
@@ -491,7 +600,7 @@ export function mountScene3D(
       const { center } = computeGraphBounds();
       const targetPos = nodePositions.get(selectedId)!.clone().lerp(center, 0.35);
       const offset = camera.position.clone().sub(controls.target);
-      const clampedDist = THREE.MathUtils.clamp(offset.length(), 10.5, 16.5);
+      const clampedDist = THREE.MathUtils.clamp(offset.length(), 9.0, 18.0);
       offset.setLength(clampedDist);
       startCameraAnim(targetPos.clone().add(offset), targetPos, 460);
     }
@@ -524,7 +633,7 @@ export function mountScene3D(
     if (hitId !== hoveredId) {
       hoveredId = hitId;
       renderer.domElement.style.cursor = hoveredId ? 'pointer' : 'grab';
-      updateHoverVisuals();
+      updateFocusVisuals();
     }
   };
   const onPointerUp = (e: PointerEvent) => {
@@ -536,7 +645,7 @@ export function mountScene3D(
     if (hoveredId) {
       hoveredId = '';
       renderer.domElement.style.cursor = 'grab';
-      updateHoverVisuals();
+      updateFocusVisuals();
     }
   };
 
@@ -546,7 +655,7 @@ export function mountScene3D(
   renderer.domElement.addEventListener('pointerup', onPointerUp);
   renderer.domElement.addEventListener('pointerleave', onPointerLeave);
 
-  // Project 3D coordinates to crisp 2D HTML overlay with collision avoidance
+  // Project plane headers and active edge type badges to crisp 2D HTML overlay
   const projVec = new THREE.Vector3();
   const updateLabels = () => {
     const w = mount.clientWidth;
@@ -557,6 +666,8 @@ export function mountScene3D(
     const sorted = [...labels].sort((a, b) => b.priority - a.priority);
 
     for (const item of sorted) {
+      if (item.el.hidden) continue;
+
       projVec.copy(item.worldPos).project(camera);
       const behind = projVec.z > 1 || projVec.z < -1;
       const x = (projVec.x * 0.5 + 0.5) * w;
@@ -568,29 +679,28 @@ export function mountScene3D(
       }
 
       const dist = camera.position.distanceTo(item.worldPos);
-      const depthScale = THREE.MathUtils.clamp(12 / Math.max(6, dist), 0.78, 1.06);
+      const depthScale = THREE.MathUtils.clamp(13 / Math.max(6, dist), 0.8, 1.04);
 
-      // Prevent non-selected node/edge labels from piling on top of higher-priority labels
-      const boxW = item.kind === 'layer' ? 120 : item.kind === 'edge' ? 92 : 148;
-      const boxH = item.kind === 'layer' ? 24 : item.kind === 'edge' ? 20 : 34;
+      const boxW = item.kind === 'layer' ? 150 : 94;
+      const boxH = item.kind === 'layer' ? 22 : 20;
       let occluded = false;
-      if (item.priority < 2.5) {
+      if (item.kind === 'edge') {
         for (const box of placed) {
-          if (Math.abs(x - box.x) < (boxW + box.w) * 0.42 && Math.abs(y - box.y) < (boxH + box.h) * 0.48) {
+          if (Math.abs(x - box.x) < (boxW + box.w) * 0.44 && Math.abs(y - box.y) < (boxH + box.h) * 0.48) {
             occluded = true;
             break;
           }
         }
       }
 
-      if (occluded && item.kind !== 'layer') {
+      if (occluded) {
         item.el.style.opacity = '0';
         continue;
       }
 
       placed.push({ x, y, w: boxW, h: boxH });
       item.el.style.opacity = '';
-      item.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%) scale(${depthScale.toFixed(3)})`;
+      item.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(${item.kind === 'layer' ? '0%' : '-50%'}, -100%) scale(${depthScale.toFixed(3)})`;
     }
   };
 
@@ -646,16 +756,17 @@ export function mountScene3D(
     renderer.setSize(width, height);
     requestRender();
   };
+
   const ro = new ResizeObserver(resize);
   ro.observe(mount);
   resize();
 
   return {
     rebuild,
-    setPreset: (preset: CameraPreset) => frameCamera(preset, true),
+    setPreset: preset => frameCamera(preset, true),
     dispose: () => {
       disposed = true;
-      if (rafId) cancelAnimationFrame(rafId);
+      cancelAnimationFrame(rafId);
       ro.disconnect();
       controls.removeEventListener('start', cancelCameraAnim);
       controls.removeEventListener('change', onControlsChange);
@@ -665,15 +776,12 @@ export function mountScene3D(
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       clearGraph();
-      nodeGeo.dispose();
-      ringGeo.dispose();
+      cardGeo.dispose();
       coneGeo.dispose();
-      shadowFloorGeo.dispose();
-      shadowFloorMat.dispose();
+      dotGeo.dispose();
       grid.geometry.dispose();
       gridMats.forEach(m => m.dispose());
       renderer.dispose();
-      mount.replaceChildren();
     },
   };
 }
