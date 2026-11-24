@@ -323,11 +323,20 @@ enum QuoteRole {
 /// Decide the role of the `enclosing` quote byte at `j` inside a
 /// quoted credential value: a `key="`-shaped pair or a spaced
 /// `word "quoted"` phrase after it is prose unless the word is a
-/// credential; a matching quote later means it could pair; without
-/// one, whitespace/punctuation/end of text is prose and anything else
-/// may be secret.
+/// credential; sentence punctuation followed by a boundary is prose;
+/// a matching quote later means the byte could pair; and without one,
+/// whitespace/end of text is prose while anything else may be secret.
 fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
+    const PUNCT: &[u8] = b".!?,;)}]";
     let bytes = s.as_bytes();
+    // A quote right after `=`/`:` (spaces allowed) opens a value, it
+    // cannot be the enclosing closer — `password="leak " tail` must
+    // not read `leak "x"` as prose quoting.
+    let mut p = j;
+    while p > 0 && matches!(bytes[p - 1], b' ' | b'\t') {
+        p -= 1;
+    }
+    let preceded_by_sep = p > 0 && matches!(bytes[p - 1], b'=' | b':');
     let mut k = j + 1;
     while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
         k += 1;
@@ -343,6 +352,7 @@ fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
         k += 1;
     }
     if key_end > key_start && k < bytes.len() {
+        let cred = CREDENTIAL_KEYS.contains(&s[key_start..key_end].to_ascii_lowercase().as_str());
         if matches!(bytes[k], b'=' | b':') {
             // `key=`/`key:` followed by a quote: a prose pair unless
             // the key is itself a credential, whose pair is hidden
@@ -352,23 +362,28 @@ fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
                 k += 1;
             }
             if k < bytes.len() && matches!(bytes[k], b'"' | b'\'') {
-                let key = s[key_start..key_end].to_ascii_lowercase();
-                return if CREDENTIAL_KEYS.contains(&key.as_str()) {
-                    QuoteRole::Nested(key_start)
-                } else {
-                    QuoteRole::Closer
-                };
+                return if cred { QuoteRole::Nested(key_start) } else { QuoteRole::Closer };
             }
-        } else if k > key_end && matches!(bytes[k], b'"' | b'\'') {
+        } else if !preceded_by_sep && k > key_end && matches!(bytes[k], b'"' | b'\'') {
             // `word "quoted"` (with a space) is prose quoting for
             // ordinary words; a bare credential name still starts a
             // pair that must be hidden.
-            let key = s[key_start..key_end].to_ascii_lowercase();
-            return if CREDENTIAL_KEYS.contains(&key.as_str()) {
-                QuoteRole::Nested(key_start)
-            } else {
-                QuoteRole::Closer
-            };
+            return if cred { QuoteRole::Nested(key_start) } else { QuoteRole::Closer };
+        }
+    }
+    // Sentence/clause punctuation is prose when a boundary follows —
+    // whitespace, more punctuation, or the end of text. Stuck to other
+    // content it may be secret (`.env`, `,leak`), so it still pairs.
+    if let Some(c) = s[j + 1..].chars().next() {
+        if PUNCT.contains(&(c as u8)) && c.is_ascii() {
+            match s[j + 1 + c.len_utf8()..].chars().next() {
+                None => return QuoteRole::Closer,
+                Some(n) if n.is_whitespace() => return QuoteRole::Closer,
+                Some(n) if n.is_ascii() && PUNCT.contains(&(n as u8)) => {
+                    return QuoteRole::Closer;
+                }
+                Some(_) => {}
+            }
         }
     }
     if j < last {
@@ -377,19 +392,7 @@ fn quote_role(s: &str, j: usize, last: usize) -> QuoteRole {
     }
     match s[j + 1..].chars().next() {
         None => QuoteRole::Closer,
-        Some(c) if c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}') => {
-            QuoteRole::Closer
-        }
-        // Sentence-final punctuation is prose when whitespace or the
-        // end of text follows; stuck to more content it may be secret
-        // (`.env`), so it pairs.
-        Some(c) if matches!(c, '.' | '!' | '?') => {
-            match s[j + 1 + c.len_utf8()..].chars().next() {
-                None => QuoteRole::Closer,
-                Some(n) if n.is_whitespace() => QuoteRole::Closer,
-                Some(_) => QuoteRole::Pair(s.len()),
-            }
-        }
+        Some(c) if c.is_whitespace() => QuoteRole::Closer,
         Some(_) => QuoteRole::Pair(s.len()),
     }
 }
@@ -448,10 +451,15 @@ fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
             }
             if b != enclosing {
                 // An other-type quote can't close the value; consume
-                // the pair when it closes, and when it never closes
-                // hide to the end rather than let a quote inside the
-                // secret end redaction early.
-                j = pair_end(s, j).unwrap_or(s.len());
+                // the pair when it closes. When it never closes, a
+                // lone apostrophe is prose (it's, don't) — but a lone
+                // double-quote inside a single-quoted value may open
+                // a truncated secret, so it hides to the end.
+                j = match pair_end(s, j) {
+                    Some(end) => end,
+                    None if b == b'\'' => j + 1,
+                    None => s.len(),
+                };
                 continue;
             }
             match quote_role(s, j, last) {
@@ -1816,6 +1824,22 @@ mod tests {
         assert_eq!(
             redact("token=\"scope=read\" and \"later\""),
             "token=\"[redacted]\" and \"later\""
+        );
+        assert_eq!(
+            redact("token=\"scope=read\". Server says \"retry\" now"),
+            "token=\"[redacted]\". Server says \"retry\" now"
+        );
+        // A quote right after '=' opens a value, so a spaced word
+        // plus quote after it is still secret, not prose quoting.
+        assert_eq!(
+            redact("token=\"x password=\"leak \" tail\""),
+            "token=\"[redacted]\""
+        );
+        // A lone apostrophe inside a double-quoted value is prose;
+        // the closer and everything after it survive.
+        assert_eq!(
+            redact("token=\"it's fine\" more"),
+            "token=\"[redacted]\" more"
         );
         // … but sentence-final punctuation stuck to content may be a
         // secret, so it still pairs and hides.
