@@ -1,0 +1,81 @@
+// Inspector detail panel — pure derivation and markup for the selected
+// object's detail card and its incoming/outgoing link lists. main.ts owns
+// the DOM writes and event wiring.
+
+import { candidates, edgeStateLabel, isRecord, nodeCaption, nodeColor, sourceLabel, trace, type Edge, type Node, type Version } from './graph';
+import { explicitNodeLinks } from './canvas';
+
+export const esc = (s: unknown = '') => (typeof s === 'string' ? s : '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+export type DetailView = {
+  node: Node;
+  caption: string;
+  evidenceSelection: boolean;
+  sourceHint: string;
+  records: Node[];
+  missing: boolean;
+  links: Node[];
+  recordContext: Node[];
+  dependencies: Node[];
+  candidates: Node[];
+  incoming: Edge[];
+  outgoing: Edge[];
+  byId: Map<string, Node>;
+};
+
+export function detailView(version: Version, selected: string): DetailView | null {
+  const node = version.nodes.find(n => n.id === selected);
+  if (!node) return null;
+  const evidenceSelection = isRecord(node);
+  // One locator rule across the workbench — the same predicate the
+  // Rust index and path query apply.
+  const sourceHint = sourceLabel(node) ?? '';
+  const evidencePath = trace(version.edges, node.id, 'evidence', evidenceSelection);
+  const logicPath = trace(version.edges, node.id, 'logic');
+  const records = evidenceSelection ? [node] : version.nodes.filter(n => n.id !== node.id && isRecord(n) && evidencePath.has(n.id));
+  const hasContent = (n: Node) => n.status !== 'missing' && typeof n.content === 'string' && !!n.content.trim();
+  const missing = node.status === 'missing' || records.length === 0 || !records.some(hasContent) || records.some(n => n.status === 'missing' || (n.kind === 'evidence' && !hasContent(n)));
+  const links = version.nodes.filter(n => n.id !== node.id && evidencePath.has(n.id) && (evidenceSelection ? !isRecord(n) : n.kind === 'decision'));
+  const contextPath = evidenceSelection ? trace(version.edges, node.id, 'evidence') : new Map<string, number>();
+  const recordContext = version.nodes.filter(n => n.id !== node.id && isRecord(n) && (contextPath.has(n.id) || evidencePath.has(n.id)));
+  const dependencies = version.nodes.filter(n => n.id !== node.id && logicPath.has(n.id));
+  const candidateIds = evidenceSelection ? new Set<string>() : candidates(version.edges, logicPath, 'logic');
+  const { incoming, outgoing } = explicitNodeLinks(version, node.id);
+  return {
+    node, caption: nodeCaption(node), evidenceSelection, sourceHint, records, missing, links,
+    recordContext, dependencies,
+    candidates: version.nodes.filter(n => candidateIds.has(n.id)),
+    incoming, outgoing,
+    byId: new Map(version.nodes.map(item => [item.id, item])),
+  };
+}
+
+export function detailMarkup(view: DetailView, nodeButton: (n: Node) => string, pinned: (id: string) => boolean): string {
+  const { node, evidenceSelection, sourceHint, records, missing, links, recordContext, dependencies, candidates } = view;
+  return `
+    <p class="description">${esc(node.description || 'No description provided for this node.')}</p>
+    ${!evidenceSelection && sourceHint ? `<p class="source">Source: ${esc(sourceHint)}</p>` : ''}
+    ${node.codeLinks?.length ? `<div class="channel-block"><h3>Code links</h3>${node.codeLinks.map(l => `<div class="channel-row"><code>${esc(l.path)} :: ${esc(l.symbol)}</code>${l.language || l.revision ? ` <small>${esc([l.language, l.revision ? `rev ${l.revision}` : ''].filter(Boolean).join(' · '))}</small>` : ''}</div>`).join('')}</div>` : ''}
+    ${node.pluginData && Object.keys(node.pluginData).length ? `<div class="channel-block"><h3>Adapter data</h3>${Object.entries(node.pluginData).map(([key, value]) => `<div class="channel-row"><code>${esc(key)}=${esc(value)}</code></div>`).join('')}</div>` : ''}
+    <div class="status ${missing ? 'warning' : ''}">${missing ? '◌ Evidence gap detected' : '✓ Supporting records available'}<small>${missing ? 'Missing records are not inferred or fabricated.' : 'Linked records are not independently verified.'}</small></div>
+    <h3>${evidenceSelection ? 'Selected development record' : 'Supporting evidence'}</h3>
+    ${records.map(n => `<article class="record ${n.status === 'missing' ? 'missing' : ''}"><button type="button" class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(sourceLabel(n) ?? 'SOURCE NOT PROVIDED')}</div><p>${esc(n.content || n.description || 'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('') || '<div class="empty-inline">No development records reachable from this node.</div>'}
+    <h3>${evidenceSelection ? 'Affected targets · reverse trace' : 'Decision path'}</h3>
+    <div class="path">${links.map(nodeButton).join('') || '<p class="muted">No linked records in this snapshot.</p>'}</div>
+    ${evidenceSelection && recordContext.length ? `<h3>Linked development records</h3><div class="path">${recordContext.map(nodeButton).join('')}</div>` : ''}
+    ${!evidenceSelection ? `<h3>Logical dependencies</h3><div class="path">${dependencies.map(nodeButton).join('') || '<p class="muted">No linked dependencies in this snapshot.</p>'}</div>` : ''}
+    ${candidates.length ? `<h3>Candidate links · unconfirmed</h3><p class="muted">Only an inferred, unresolved, or stale link exists — not counted as dependencies.</p><div class="path">${candidates.map(nodeButton).join('')}</div>` : ''}
+    ${pinned(node.id) ? '<p class="local-pin-reference"><strong>Local pin.</strong> Kept in this page only. Not a graph link or development evidence.</p>' : ''}
+  `;
+}
+
+export function linksMarkup(view: DetailView): string {
+  const linkButton = (id: string, type: string) => `<button type="button" data-node="${esc(id)}">
+    <span class="node-btn-label">${esc(nodeCaption(view.byId.get(id) ?? { label: id }))}</span><span class="node-btn-kind">${esc(type)}</span></button>`;
+  return `
+    <h3>Incoming links (${view.incoming.length})</h3>
+    <div class="path">${view.incoming.map(edge => linkButton(edge.from, `${edge.type}${edgeStateLabel(edge)}`)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
+    <h3>Outgoing links (${view.outgoing.length})</h3>
+    <div class="path">${view.outgoing.map(edge => linkButton(edge.to, `${edge.type}${edgeStateLabel(edge)}`)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
+  `;
+}

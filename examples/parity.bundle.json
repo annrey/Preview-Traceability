@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "versions": [
+    {
+      "id": "parity-v1",
+      "label": "Parity fixture",
+      "capturedAt": "2026-01-01T00:00:00Z",
+      "nodes": [
+        {"id": "target:orders", "kind": "target", "label": "Orders review"},
+        {"id": "target:checkout", "kind": "target", "label": "Checkout review"},
+        {"id": "component:gateway", "kind": "component", "label": "Gateway", "codeLinks": [{"path": "src/gateway.ts", "symbol": "route"}]},
+        {"id": "service:pricing", "kind": "service", "label": "Pricing", "source": "src/pricing.rs :: price"},
+        {"id": "service:legacy", "kind": "service", "label": "Legacy", "source": "src/legacy.rs\nmultiline not a locator"},
+        {"id": "decision:queue", "kind": "decision", "label": "Queue decision", "contextLabel": "order review queue"},
+        {"id": "evidence:audit", "kind": "evidence", "label": "Audit record", "content": "Audit trail excerpt."}
+      ],
+      "edges": [
+        {"from": "target:orders", "to": "service:pricing", "type": "calls"},
+        {"from": "component:gateway", "to": "target:orders", "type": "dependsOn"},
+        {"from": "service:legacy", "to": "service:pricing", "type": "calls", "inferred": true},
+        {"from": "target:checkout", "to": "target:orders", "type": "calls", "confirmation": {"state": "unresolved", "note": "asserted by importer", "sinceVersion": "parity-v1"}},
+        {"from": "decision:queue", "to": "evidence:audit", "type": "documentedBy"},
+        {"from": "evidence:audit", "to": "target:orders", "type": "affects"}
+      ]
+    }
+  ]
+}

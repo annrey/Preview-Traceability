@@ -1,0 +1,21 @@
+{
+  "info": {"id": "ses_abcd1234", "title": "Label update"},
+  "messages": [
+    {
+      "info": {"id": "msg_u1", "role": "user", "sessionID": "ses_abcd1234"},
+      "parts": [
+        {"id": "prt_u1", "type": "text", "sessionID": "ses_abcd1234", "text": "Change the submit label to Review"}
+      ]
+    },
+    {
+      "info": {"id": "msg_a1", "role": "assistant", "sessionID": "ses_abcd1234"},
+      "parts": [
+        {"id": "prt_a1", "type": "text", "sessionID": "ses_abcd1234", "text": "I will edit src/Submit.tsx"},
+        {"id": "prt_t1", "type": "tool", "callID": "call_1", "tool": "edit", "sessionID": "ses_abcd1234", "state": {"status": "completed", "input": {"filePath": "src/Submit.tsx"}}},
+        {"id": "prt_f1", "type": "patch", "sessionID": "ses_abcd1234", "path": "src/Submit.tsx"},
+        {"id": "prt_w1", "type": "widget", "sessionID": "ses_abcd1234"},
+        {"id": "prt_t2", "type": "tool", "callID": "call_2", "tool": "bash", "sessionID": "ses_abcd1234", "state": {"status": "error", "input": {"command": "npm test"}, "output": "API key sk-live1234567890abcdef leaked"}}
+      ]
+    }
+  ]
+}

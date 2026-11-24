@@ -1,0 +1,13 @@
+{"type":"thread.started","thread_id":"thr_9f8e7d6c5b"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"reasoning","text":"Thinking"}}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"Plan: inspect the label component, change the text, run tests."}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I will update the submit label in /Users/alice/app/Submit.tsx using token=sk-live9876543210fedcba"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"rg -n 'Submit' src/","aggregated_output":"src/Submit.tsx:12","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"file_change","changes":[{"path":"src/Submit.tsx","kind":"update"},{"path":"src/Submit.test.tsx","kind":"add"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"npm test -- Submit","aggregated_output":"token=ghp_abcdefghij0123456789SECRET","exit_code":1,"status":"failed"}}
+this is not json
+{"type":"item.future_event","item":{"id":"item_5","type":"hologram"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"an item without an id"}}
+{"type":"turn.completed"}
+{"type":"error","message":"stream interrupted"}

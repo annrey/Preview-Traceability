@@ -54,8 +54,10 @@ means "has a pointer", never "verified".
 `path` used to re-parse the raw bundle JSON; the HTTP handlers used the
 validated `Bundle` struct. Both now deserialize once into `Bundle`
 (`serde_json::from_slice`), so the CLI and `/api/path` apply identical
-validation and relation semantics. `tests/path-cli-http.mjs` pins the
-parity.
+validation and relation semantics. `tests/cli-http-parity.mjs` pins the
+parity — one fixture (`examples/parity.bundle.json`) exercises `path`,
+`impact`, and `index` through the CLI, the HTTP API, and the TypeScript
+traversal and locator rules.
 
 ## Structured edge identity in diffs
 
