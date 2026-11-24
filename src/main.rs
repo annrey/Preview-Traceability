@@ -12,6 +12,7 @@ use axum::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
 
 mod capture;
@@ -70,6 +71,10 @@ struct FindingAnchor {
         skip_serializing_if = "Option::is_none"
     )]
     candidate_id: Option<Option<String>>,
+    /// Hex-encoded SHA-256 of the bundle file the finding was exported
+    /// against. Absent (or explicit null) leaves the bundle unconfirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bundle_sha256: Option<String>,
 }
 
 // Preserve the existing wire distinction between an omitted field and explicit null.
@@ -89,8 +94,22 @@ struct ReviewReport<'a> {
     incoming_edges: Vec<&'a Edge>,
     outgoing_edges: Vec<&'a Edge>,
     linked_record_ids: BTreeSet<&'a str>,
+    /// Record IDs reachable only through importer-asserted (inferred)
+    /// edges. They are related, but the relationship is not confirmed.
+    unconfirmed_record_ids: BTreeSet<&'a str>,
     link_status: LinkStatus,
+    bundle_verification: BundleVerification,
     scope: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum BundleVerification {
+    /// The finding carries a SHA-256 that matches the loaded bundle bytes.
+    Verified,
+    /// The finding carries no digest; identical snapshot/object IDs do not
+    /// prove this is the bundle it was exported from.
+    LegacyUnverified,
 }
 
 #[derive(Serialize)]
@@ -104,6 +123,7 @@ enum LinkStatus {
 enum ReviewError {
     InvalidFinding(String),
     AnchorNotFound(String),
+    BundleMismatch { expected: String, actual: String },
 }
 
 impl fmt::Display for ReviewError {
@@ -113,8 +133,17 @@ impl fmt::Display for ReviewError {
             Self::AnchorNotFound(reason) => {
                 write!(f, "anchor not found in selected bundle: {reason}")
             }
+            Self::BundleMismatch { expected, actual } => write!(
+                f,
+                "finding was exported against a different bundle \
+                 (expected sha256 {expected}, got {actual})"
+            ),
         }
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Deserialize)]
@@ -499,7 +528,11 @@ fn inspect(bundle: &Value, version_id: &str, object_id: &str) -> Result<Value, S
     }))
 }
 
-fn review<'a>(bundle: &'a Bundle, finding_bytes: &[u8]) -> Result<ReviewReport<'a>, ReviewError> {
+fn review<'a>(
+    bundle: &'a Bundle,
+    bundle_bytes: &[u8],
+    finding_bytes: &[u8],
+) -> Result<ReviewReport<'a>, ReviewError> {
     let finding: Finding = serde_json::from_slice(finding_bytes).map_err(|e| {
         ReviewError::InvalidFinding(format!(
             "finding does not match the schema (line {}, column {})",
@@ -538,6 +571,28 @@ fn review<'a>(bundle: &'a Bundle, finding_bytes: &[u8]) -> Result<ReviewReport<'
             )));
         }
     }
+    if let Some(hash) = anchor.bundle_sha256.as_deref() {
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ReviewError::InvalidFinding(
+                "anchor.bundleSha256 must be 64 hex characters".into(),
+            ));
+        }
+    }
+    // Verify the handoff bundle before resolving the anchor: identical
+    // snapshot/object IDs in a substituted bundle must not produce a report.
+    let bundle_verification = match anchor.bundle_sha256.as_deref() {
+        Some(expected) => {
+            let actual = sha256_hex(bundle_bytes);
+            if !expected.eq_ignore_ascii_case(&actual) {
+                return Err(ReviewError::BundleMismatch {
+                    expected: expected.to_owned(),
+                    actual,
+                });
+            }
+            BundleVerification::Verified
+        }
+        None => BundleVerification::LegacyUnverified,
+    };
 
     let version = bundle
         .versions
@@ -566,6 +621,12 @@ fn review<'a>(bundle: &'a Bundle, finding_bytes: &[u8]) -> Result<ReviewReport<'
         .iter()
         .filter(|edge| edge.from == object.id)
         .collect();
+    let is_record = |id: &str| {
+        version
+            .nodes
+            .iter()
+            .any(|node| node.id == id && matches!(node.kind, NodeKind::Action | NodeKind::Evidence))
+    };
     let linked_record_ids: BTreeSet<_> = outgoing_edges
         .iter()
         .filter(|edge| {
@@ -582,11 +643,25 @@ fn review<'a>(bundle: &'a Bundle, finding_bytes: &[u8]) -> Result<ReviewReport<'
                 .filter(|edge| !edge.inferred && matches!(edge.relation, Relation::Affects))
                 .map(|edge| edge.from.as_str()),
         )
-        .filter(|id| {
-            version.nodes.iter().any(|node| {
-                node.id == *id && matches!(node.kind, NodeKind::Action | NodeKind::Evidence)
-            })
+        .filter(|id| is_record(id))
+        .collect();
+    let unconfirmed_record_ids: BTreeSet<_> = outgoing_edges
+        .iter()
+        .filter(|edge| {
+            edge.inferred
+                && matches!(
+                    edge.relation,
+                    Relation::DocumentedBy | Relation::SupportedBy
+                )
         })
+        .map(|edge| edge.to.as_str())
+        .chain(
+            incoming_edges
+                .iter()
+                .filter(|edge| edge.inferred && matches!(edge.relation, Relation::Affects))
+                .map(|edge| edge.from.as_str()),
+        )
+        .filter(|id| is_record(id) && !linked_record_ids.contains(id))
         .collect();
     let link_status = if linked_record_ids.is_empty() {
         LinkStatus::NoDirectLinks
@@ -601,7 +676,9 @@ fn review<'a>(bundle: &'a Bundle, finding_bytes: &[u8]) -> Result<ReviewReport<'
         incoming_edges,
         outgoing_edges,
         linked_record_ids,
+        unconfirmed_record_ids,
         link_status,
+        bundle_verification,
         scope: "Explicit direct bundle links only; runtime, source authenticity and causality are not verified.",
     })
 }
@@ -664,7 +741,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         (Some("review"), [_, bundle_path, finding_path]) => {
-            let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(bundle_path))?)?;
+            let bundle_bytes = read_bundle(Path::new(bundle_path))?;
+            let bundle: Bundle = serde_json::from_slice(&bundle_bytes)?;
             let finding_path = Path::new(finding_path);
             let bytes = fs::read(finding_path).map_err(|e| {
                 io::Error::new(
@@ -672,7 +750,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     format!("could not read {}: {e}", finding_path.display()),
                 )
             })?;
-            let report = review(&bundle, &bytes).map_err(|e| {
+            let report = review(&bundle, &bundle_bytes, &bytes).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("{}: {e}", finding_path.display()),
@@ -719,7 +797,7 @@ async fn serve(
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect, review, validate, ReviewError};
+    use super::{inspect, review, sha256_hex, validate, ReviewError};
 
     #[test]
     fn validates_display_text_and_finding_anchor_ids() {
@@ -773,7 +851,7 @@ mod tests {
             validate(&bytes).unwrap();
             let bundle = serde_json::from_slice(&bytes).unwrap();
             let report = serde_json::to_value(
-                review(&bundle, &serde_json::to_vec(&finding).unwrap()).unwrap(),
+                review(&bundle, &bytes, &serde_json::to_vec(&finding).unwrap()).unwrap(),
             )
             .unwrap();
             let object = &report["object"];
@@ -814,19 +892,22 @@ mod tests {
                 {"from":"a","to":"s","type":"recordedIn"}
             ]
         }]});
-        validate(&serde_json::to_vec(&bundle).unwrap()).unwrap();
-        let bundle: super::Bundle = serde_json::from_value(bundle).unwrap();
+        let bundle_bytes = serde_json::to_vec(&bundle).unwrap();
+        validate(&bundle_bytes).unwrap();
+        let bundle: super::Bundle = serde_json::from_slice(&bundle_bytes).unwrap();
         let finding = serde_json::json!({
             "schemaVersion":1,
             "anchor":{"snapshotId":"v1","objectId":"c","runId":"run:1","candidateId":"candidate:1"},
             "title":"A finding","reproduction":"Click once","expected":"Accept","actual":"Reject"
         });
         let review_finding =
-            |value: &serde_json::Value| review(&bundle, &serde_json::to_vec(value).unwrap());
+            |value: &serde_json::Value| review(&bundle, &bundle_bytes, &serde_json::to_vec(value).unwrap());
         let result = serde_json::to_value(review_finding(&finding).unwrap()).unwrap();
         assert_eq!(result["finding"], finding);
         assert_eq!(result["linkedRecordIds"], serde_json::json!(["a", "e"]));
+        assert_eq!(result["unconfirmedRecordIds"], serde_json::json!(["i"]));
         assert_eq!(result["linkStatus"], "directLinksFound");
+        assert_eq!(result["bundleVerification"], "legacyUnverified");
         assert_eq!(result["outgoingEdges"].as_array().unwrap().len(), 4);
         assert_eq!(result["outgoingEdges"][2]["inferred"], true);
         assert_eq!(result["incomingEdges"][1]["inferred"], true);
@@ -840,6 +921,7 @@ mod tests {
         inferred_only["anchor"]["objectId"] = "i".into();
         let result = serde_json::to_value(review_finding(&inferred_only).unwrap()).unwrap();
         assert_eq!(result["linkedRecordIds"], serde_json::json!([]));
+        assert_eq!(result["unconfirmedRecordIds"], serde_json::json!([]));
         assert_eq!(result["linkStatus"], "noDirectLinks");
 
         let mut no_links = finding.clone();
@@ -885,6 +967,74 @@ mod tests {
                 .unwrap()
                 .to_string()
                 .contains("private-metadata"));
+        }
+    }
+
+    #[test]
+    fn review_binds_finding_to_the_exported_bundle_bytes() {
+        let bundle_json = serde_json::json!({"schemaVersion":1,"versions":[{
+            "id":"v1","label":"Review","nodes":[
+                {"id":"c","label":"Component","kind":"component"},
+                {"id":"e","label":"Evidence","kind":"evidence"}
+            ],"edges":[{"from":"c","to":"e","type":"supportedBy"}]
+        }]});
+        let bytes = serde_json::to_vec(&bundle_json).unwrap();
+        validate(&bytes).unwrap();
+        let bundle: super::Bundle = serde_json::from_slice(&bytes).unwrap();
+        let mut finding = serde_json::json!({
+            "schemaVersion":1,
+            "anchor":{"snapshotId":"v1","objectId":"c","bundleSha256":sha256_hex(&bytes)},
+            "title":"A finding","reproduction":"Click once","expected":"Accept","actual":"Reject"
+        });
+        let review_finding = |bundle_bytes: &[u8], value: &serde_json::Value| {
+            review(&bundle, bundle_bytes, &serde_json::to_vec(value).unwrap())
+        };
+
+        // Same snapshot and object IDs, but one appended space: the hash
+        // proves this is not the bundle the finding was exported from.
+        let mut swapped = bytes.clone();
+        swapped.push(b' ');
+        assert!(matches!(
+            review_finding(&swapped, &finding),
+            Err(ReviewError::BundleMismatch { .. })
+        ));
+
+        let report =
+            serde_json::to_value(review_finding(&bytes, &finding).unwrap()).unwrap();
+        assert_eq!(report["bundleVerification"], "verified");
+        assert_eq!(report["linkedRecordIds"], serde_json::json!(["e"]));
+
+        for hash in ["xyz", &"a".repeat(63)] {
+            finding["anchor"]["bundleSha256"] = (*hash).into();
+            assert!(matches!(
+                review_finding(&bytes, &finding),
+                Err(ReviewError::InvalidFinding(_))
+            ));
+        }
+        // Uppercase hex is still the same digest.
+        finding["anchor"]["bundleSha256"] = sha256_hex(&bytes).to_uppercase().into();
+        let report =
+            serde_json::to_value(review_finding(&bytes, &finding).unwrap()).unwrap();
+        assert_eq!(report["bundleVerification"], "verified");
+
+        finding["anchor"]["bundleSha256"] = sha256_hex(b"other").into();
+        assert!(matches!(
+            review_finding(&bytes, &finding),
+            Err(ReviewError::BundleMismatch { .. })
+        ));
+
+        // Explicit null and a missing field both mark a legacy finding that
+        // predates bundle hashing; its anchor still resolves.
+        finding["anchor"].as_object_mut().unwrap().remove("bundleSha256");
+        for value in [finding.clone(), {
+            let mut f = finding.clone();
+            f["anchor"]["bundleSha256"] = serde_json::Value::Null;
+            f
+        }] {
+            let report =
+                serde_json::to_value(review_finding(&bytes, &value).unwrap()).unwrap();
+            assert_eq!(report["bundleVerification"], "legacyUnverified");
+            assert_eq!(report["linkStatus"], "directLinksFound");
         }
     }
 

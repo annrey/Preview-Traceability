@@ -1,0 +1,3 @@
+# Findings bind to bundle bytes via SHA-256; pin LF so a core.autocrlf
+# checkout does not change the digest of the checked-in fixtures.
+examples/*.json text eol=lf
