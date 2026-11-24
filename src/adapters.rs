@@ -1280,15 +1280,23 @@ fn load_sidecar(path: &Path) -> Result<HashMap<String, String>, ImportError> {
     Ok(sidecar.map)
 }
 
-/// A sidecar key matches a record id (`rec:…`, tried in order so a
-/// per-record alias still outranks broader line/native keys), a source
-/// line (`line:N`), or any retained native id.
-fn mapped_object<'a>(map: &'a HashMap<String, String>, record_ids: &[String], line: u64, native: &NativeIds) -> Option<&'a str> {
+/// A sidecar key matches a record id, a retained native id, a legacy
+/// record-id alias, or a source line (`line:N`) — in that order. The
+/// legacy alias ranks below native ids because it only encodes
+/// line+item+path: two runs can mint the same one, and a shared
+/// sidecar's native key is more precise about which run it means.
+fn mapped_object<'a>(
+    map: &'a HashMap<String, String>,
+    record_ids: &[String],
+    line: u64,
+    native: &NativeIds,
+) -> Option<&'a str> {
     record_ids
-        .iter()
-        .find_map(|id| map.get(id))
-        .or_else(|| map.get(&format!("line:{line}")))
+        .first()
+        .and_then(|id| map.get(id))
         .or_else(|| native.values().find_map(|id| map.get(id)))
+        .or_else(|| record_ids.iter().skip(1).find_map(|id| map.get(id)))
+        .or_else(|| map.get(&format!("line:{line}")))
         .map(String::as_str)
 }
 
