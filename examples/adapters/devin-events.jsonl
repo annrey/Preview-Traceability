@@ -1,0 +1,5 @@
+{"type":"message","role":"user","text":"Inspect the canvas","session":"devin-x1"}
+{"type":"exec","command":"cargo test --quiet","status":"completed","session":"devin-x1"}
+{"type":"write","file":"web/src/main.ts","session":"devin-x1"}
+{"type":"write","file":"src/Bad.rs","status":"failed","session":"devin-x1"}
+garbage line

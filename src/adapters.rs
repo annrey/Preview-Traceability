@@ -111,9 +111,10 @@ impl NativeIds {
             && self.call_id.is_none()
     }
 
+    /// Per-record ids only — `session_id` is left out because a
+    /// sidecar key on it maps the whole run and must rank last.
     fn values(&self) -> impl Iterator<Item = &str> {
         [
-            self.session_id.as_deref(),
             self.turn_id.as_deref(),
             self.item_id.as_deref(),
             self.message_id.as_deref(),
@@ -157,6 +158,8 @@ enum InputFormat {
     CodexExec,
     OpenCodeExport,
     OpenCodeRun,
+    ClaudeCode,
+    Devin,
 }
 
 impl InputFormat {
@@ -165,13 +168,17 @@ impl InputFormat {
             Self::CodexExec => "exec-jsonl",
             Self::OpenCodeExport => "session-export",
             Self::OpenCodeRun => "run-jsonl",
+            Self::ClaudeCode => "transcript-jsonl",
+            Self::Devin => "session-events",
         }
     }
 
     fn provider(self) -> &'static str {
         match self {
             Self::CodexExec => "codex",
-            _ => "opencode",
+            Self::OpenCodeExport | Self::OpenCodeRun => "opencode",
+            Self::ClaudeCode => "claudecode",
+            Self::Devin => "devin",
         }
     }
 }
@@ -188,6 +195,10 @@ struct Draft {
     /// Extra hash input so several records from one event line
     /// (e.g. a multi-file patch) still get distinct deterministic ids.
     salt: String,
+    /// The rec-id the original importer release would have minted, when
+    /// the scheme changed since (salt-in-place-of-raw, uncapped raw);
+    /// sidecars written against it still resolve through this alias.
+    legacy_id: Option<String>,
 }
 
 struct Sink {
@@ -493,6 +504,7 @@ fn redact(input: &str) -> String {
 // --- codex `exec --json` JSONL --------------------------------------------
 
 fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Option<&str>, sink: &mut Sink) {
+    let compacted = compact_raw(raw);
     let native = NativeIds {
         session_id: session.map(str::to_owned),
         turn_id: Some(format!("turn-{turn}")),
@@ -511,8 +523,13 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
         native: native.clone_ids(),
         artifact,
         line,
-        raw: if salt.is_empty() { raw.to_owned() } else { salt.to_owned() },
+        // The raw event text always feeds the id hash — salt only
+        // disambiguates records carved from the same line. The text is
+        // capped so a single giant event (a multi-thousand-file patch)
+        // cannot multiply memory per record.
+        raw: compacted.clone(),
         salt: salt.to_owned(),
+        legacy_id: legacy_id("exec-jsonl", line, raw, salt),
     };
     match item_type {
         "reasoning" | "agent_message" | "todo_list" => {
@@ -671,7 +688,8 @@ fn parse_codex_exec(input: &str, sink: &mut Sink) {
 
 // --- opencode --------------------------------------------------------------
 
-fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &str, sink: &mut Sink) {
+fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &str, format: &'static str, sink: &mut Sink) {
+    let compacted = compact_raw(raw);
     let role = message
         .and_then(|m| m.get("info"))
         .and_then(|i| str_field(i, "role"));
@@ -698,8 +716,13 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
         native: native.clone_ids(),
         artifact,
         line,
-        raw: if salt.is_empty() { raw.to_owned() } else { salt.to_owned() },
+        // The raw event text always feeds the id hash — salt only
+        // disambiguates records carved from the same line. The text is
+        // capped so a single giant event (a multi-thousand-file patch)
+        // cannot multiply memory per record.
+        raw: compacted.clone(),
         salt: salt.to_owned(),
+        legacy_id: legacy_id(format, line, raw, salt),
     };
     match part_type {
         "text" => {
@@ -809,7 +832,7 @@ fn parse_opencode_export(input: &str, sink: &mut Sink) -> Result<(), ImportError
                 })
                 .unwrap_or(0);
             let raw = part.to_string();
-            opencode_part_record(&part, Some(message), part_line, &raw, sink);
+            opencode_part_record(&part, Some(message), part_line, &raw, "session-export", sink);
         }
     }
     Ok(())
@@ -837,12 +860,392 @@ fn parse_opencode_run(input: &str, sink: &mut Sink) {
             "step_start" | "step_finish" | "reasoning" | "file" => {}
             "text" | "tool_use" | "tool_call" | "patch" => {
                 if let Some(part) = event.get("part") {
-                    opencode_part_record(part, None, line, raw, sink);
+                    opencode_part_record(part, None, line, raw, "run-jsonl", sink);
                 }
             }
             "error" => sink.partial = true,
             _ => sink.unknown_events += 1,
         }
+    }
+}
+
+// --- claude code transcript JSONL ------------------------------------------
+
+fn claudecode_entry_record(
+    entry: &Value,
+    line: u64,
+    raw: &str,
+    failed_calls: &std::collections::HashSet<String>,
+    sink: &mut Sink,
+) {
+    let compacted = compact_raw(raw);
+    let native = NativeIds {
+        session_id: str_field(entry, "sessionId").map(str::to_owned),
+        message_id: str_field(entry, "uuid").map(str::to_owned),
+        ..NativeIds::default()
+    };
+    if entry
+        .get("isApiErrorMessage")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        sink.partial = true;
+    }
+    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact, extra: NativeIds, salt: &str| Draft {
+        kind,
+        label: label(&label_text),
+        excerpt: excerpt(&excerpt_text),
+        native: NativeIds {
+            session_id: native.session_id.clone(),
+            message_id: native.message_id.clone(),
+            ..extra
+        },
+        artifact,
+        line,
+        // The raw event text always feeds the id hash — salt only
+        // disambiguates records carved from the same line. The text is
+        // capped so a single giant event (a multi-thousand-file patch)
+        // cannot multiply memory per record.
+        raw: compacted.clone(),
+        salt: salt.to_owned(),
+        legacy_id: legacy_id("transcript-jsonl", line, raw, salt),
+    };
+    let message = match entry.get("message") {
+        Some(m) => m,
+        None => {
+            // Known envelope rows without a message payload.
+            match str_field(entry, "type").unwrap_or_default() {
+                "summary" | "system" | "file-history-snapshot" | "queue-operation" | "progress" => {}
+                _ => sink.unknown_events += 1,
+            }
+            return;
+        }
+    };
+    let role = str_field(message, "role").unwrap_or_default();
+    match message.get("content") {
+        Some(Value::String(text)) => {
+            let who = if role == "user" { "human instruction" } else { role };
+            sink.push(draft(
+                "proposal",
+                format!("{who}: {}", text.lines().next().unwrap_or_default()),
+                text.clone(),
+                None,
+                NativeIds::default(),
+                "",
+            ));
+        }
+        Some(Value::Array(blocks)) => {
+            for (index, block) in blocks.iter().enumerate() {
+                // Several blocks on one line need a salt to mint
+                // distinct rec ids.
+                let salt = format!("b{index}");
+                match str_field(block, "type").unwrap_or_default() {
+                    "text" => {
+                        let text = first_text(block, &["text"]);
+                        let who = if role == "user" { "human instruction" } else { role };
+                        sink.push(draft(
+                            "proposal",
+                            format!("{who}: {}", text.lines().next().unwrap_or_default()),
+                            text,
+                            None,
+                            NativeIds::default(),
+                            &salt,
+                        ));
+                    }
+                    "tool_use" | "tool_call" => {
+                        let tool = first_text(block, &["name", "tool"]);
+                        let call_id = str_field(block, "id");
+                        // Edit/Write tool calls carry the touched path in
+                        // input.file_path — arguments stay out of the report,
+                        // only the artifact link is kept.
+                        let file_path = block
+                            .get("input")
+                            .and_then(|i| {
+                                ["file_path", "filePath", "path", "notebook_path"]
+                                    .iter()
+                                    .find_map(|k| str_field(i, k))
+                            });
+                        let failed = call_id.is_some_and(|id| failed_calls.contains(id));
+                        if failed {
+                            sink.partial = true;
+                        }
+                        let native_extra = NativeIds {
+                            call_id: call_id.map(str::to_owned),
+                            ..NativeIds::default()
+                        };
+                        if matches!(tool.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
+                            && file_path.is_some()
+                            && !failed
+                        {
+                            let path = file_path.unwrap().to_owned();
+                            sink.push(draft(
+                                "observedArtifactChange",
+                                format!("changed {path}"),
+                                format!("{tool} {path}"),
+                                Some(ArtifactRef {
+                                    path: redact(&path),
+                                    revision: None,
+                                }),
+                                native_extra,
+                                &salt,
+                            ));
+                        } else {
+                            // Omit tool arguments and output; keep the tool name only.
+                            let suffix = if failed { " · failed" } else { "" };
+                            sink.push(draft(
+                                "recordedAction",
+                                format!("tool {tool}{suffix}"),
+                                format!("{tool}{suffix}"),
+                                None,
+                                native_extra,
+                                &salt,
+                            ));
+                        }
+                    }
+                    // Tool output belongs to the transcript, not the report.
+                    "tool_result" | "thinking" | "redacted_thinking" => {}
+                    _ => sink.unknown_events += 1,
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_claudecode(input: &str, sink: &mut Sink) {
+    // A tool_use's failure only surfaces in a later entry's tool_result,
+    // so collect the failed call ids in a first pass.
+    let mut failed_calls = std::collections::HashSet::new();
+    for raw in input.lines() {
+        if let Ok(entry) = serde_json::from_str::<Value>(raw.trim()) {
+            let blocks = entry
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array);
+            for block in blocks.into_iter().flatten() {
+                let errored = block
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if str_field(block, "type") == Some("tool_result") && errored {
+                    if let Some(id) = str_field(block, "tool_use_id") {
+                        failed_calls.insert(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    for (index, raw) in input.lines().enumerate() {
+        let line = index as u64 + 1;
+        sink.lines = line;
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(raw) else {
+            sink.malformed.push(MalformedLine {
+                line,
+                error: "not a JSON object".into(),
+            });
+            continue;
+        };
+        if sink.run_id.is_none() {
+            sink.run_id = str_field(&entry, "sessionId").map(str::to_owned);
+        }
+        claudecode_entry_record(&entry, line, raw, &failed_calls, sink);
+    }
+}
+
+// --- devin session events ----------------------------------------------------
+
+fn devin_event_record(event: &Value, line: u64, raw: &str, salt: &str, sink: &mut Sink) {
+    let compacted = compact_raw(raw);
+    if sink.run_id.is_none() {
+        sink.run_id = ["session_id", "sessionId", "session", "devin_id"]
+            .iter()
+            .find_map(|k| str_field(event, k))
+            .map(str::to_owned);
+    }
+    let native = NativeIds {
+        session_id: sink.run_id.clone(),
+        message_id: ["message_id", "event_id", "id"]
+            .iter()
+            .find_map(|k| str_field(event, k))
+            .map(str::to_owned),
+        ..NativeIds::default()
+    };
+    let draft = |kind: &'static str, label_text: String, excerpt_text: String, artifact| Draft {
+        kind,
+        label: label(&label_text),
+        excerpt: excerpt(&excerpt_text),
+        native: native.clone_ids(),
+        artifact,
+        line,
+        raw: compacted.clone(),
+        salt: salt.to_owned(),
+        legacy_id: legacy_id("session-events", line, raw, salt),
+    };
+    let status = first_text(event, &["status", "state"]);
+    let failed = matches!(status.as_str(), "error" | "failed");
+    if failed {
+        sink.partial = true;
+    }
+    let ty = str_field(event, "type")
+        .or_else(|| str_field(event, "kind"))
+        .unwrap_or_default();
+    match ty {
+        "message" | "user_message" | "assistant_message" | "devin_message" | "user_input" => {
+            let text = first_text(event, &["text", "content", "message", "body", "prompt"]);
+            let role = first_text(event, &["role", "source", "author"]);
+            // The event type also carries authorship: user_message /
+            // user_input mean a human wrote it without needing a role.
+            let who = if matches!(role.as_str(), "user" | "human")
+                || matches!(ty, "user_message" | "user_input")
+            {
+                "human instruction"
+            } else {
+                "message"
+            };
+            sink.push(draft(
+                "proposal",
+                format!("{who}: {}", text.lines().next().unwrap_or_default()),
+                text,
+                None,
+            ));
+        }
+        "tool_call" | "tool_use" | "tool" | "command" | "exec" => {
+            // Only the tool/program name — never arguments or output.
+            let command = first_text(event, &["command"]);
+            let name = first_text(event, &["tool", "name", "tool_name"]);
+            let display = if !name.is_empty() {
+                name
+            } else if !command.is_empty() {
+                // Skip leading KEY=value shell assignments so a
+                // `TOKEN=secret cargo test` prefix cannot leak.
+                command
+                    .split_whitespace()
+                    .skip_while(|word| {
+                        let Some((key, _)) = word.split_once('=') else {
+                            return false;
+                        };
+                        let mut chars = key.chars();
+                        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                    })
+                    .next()
+                    .unwrap_or("")
+                    .to_owned()
+            } else {
+                "tool".to_owned()
+            };
+            let suffix = if failed { " · failed" } else { "" };
+            sink.push(draft(
+                "recordedAction",
+                format!("tool {display}{suffix}"),
+                format!("{display} · status {status}{suffix}"),
+                None,
+            ));
+        }
+        "file_edit" | "file_write" | "edit" | "write" | "patch" => {
+            let path = first_text(event, &["path", "file_path", "filePath", "file"]);
+            if failed {
+                // A failed write proves nothing about the file.
+                sink.push(draft(
+                    "recordedAction",
+                    format!("edit {path} · failed"),
+                    format!("edit {path} · failed"),
+                    None,
+                ));
+            } else {
+                sink.push(draft(
+                    "observedArtifactChange",
+                    format!("changed {path}"),
+                    format!("changed {path}"),
+                    Some(ArtifactRef {
+                        path: redact(&path),
+                        revision: ["commit", "sha", "revision"]
+                            .iter()
+                            .find_map(|k| str_field(event, k))
+                            .map(str::to_owned),
+                    }),
+                ));
+            }
+        }
+        "error" | "failure" => {
+            sink.partial = true;
+            sink.push(draft(
+                "recordedAction",
+                "error".into(),
+                first_text(event, &["message", "error", "reason"]),
+                None,
+            ));
+        }
+        // Session lifecycle noise we recognize but do not record.
+        "status" | "lifecycle" | "todo" | "knowledge" | "secret" | "shell_output" => {}
+        _ => sink.unknown_events += 1,
+    }
+}
+
+fn parse_devin(input: &str, sink: &mut Sink) {
+    // A Devin export may be a single JSON document with an events /
+    // messages array, or JSONL where each line is one event.
+    if let Ok(doc) = serde_json::from_str::<Value>(input) {
+        let events = doc
+            .get("events")
+            .or_else(|| doc.get("messages"))
+            .and_then(Value::as_array);
+        if let Some(events) = events {
+            sink.lines = 1;
+            sink.run_id = ["id", "session_id", "sessionId", "devin_id"]
+                .iter()
+                .find_map(|k| str_field(&doc, k))
+                .map(str::to_owned);
+            // Events appear in array order, so a cursor keeps the source
+            // line monotonic; a bare `"<id>"` search could land on a
+            // mention inside another event instead of the event itself.
+            let mut search_from = 0usize;
+            for (index, event) in events.iter().enumerate() {
+                let event_line = ["event_id", "id", "message_id"]
+                    .iter()
+                    .find_map(|k| {
+                        str_field(event, k).and_then(|id| {
+                            input
+                                .lines()
+                                .skip(search_from)
+                                .position(|l| {
+                                    l.contains(&format!("\"{k}\": \"{id}\""))
+                                        || l.contains(&format!("\"{k}\":\"{id}\""))
+                                })
+                                .map(|p| p + search_from)
+                        })
+                    })
+                    .map(|p| {
+                        search_from = p;
+                        p as u64 + 1
+                    })
+                    .unwrap_or(search_from as u64 + 1);
+                let raw = event.to_string();
+                let salt = format!("e{index}");
+                devin_event_record(event, event_line, &raw, &salt, sink);
+            }
+            return;
+        }
+    }
+    for (index, raw) in input.lines().enumerate() {
+        let line = index as u64 + 1;
+        sink.lines = line;
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(raw) else {
+            sink.malformed.push(MalformedLine {
+                line,
+                error: "not a JSON object".into(),
+            });
+            continue;
+        };
+        devin_event_record(&event, line, raw, "", sink);
     }
 }
 
@@ -878,13 +1281,60 @@ fn load_sidecar(path: &Path) -> Result<HashMap<String, String>, ImportError> {
     Ok(sidecar.map)
 }
 
-/// A sidecar key matches a record id (`rec:…`), a source line (`line:N`),
-/// or any retained native id (item/message/part/call id, as-is).
-fn mapped_object<'a>(map: &'a HashMap<String, String>, record_id: &str, line: u64, native: &NativeIds) -> Option<&'a str> {
+/// A sidecar key resolves by specificity: the current record id,
+/// per-record native ids, the original full-raw alias (still
+/// identifies the record), a `line:N` position override, the run-wide
+/// session id, and finally the original salted alias — it only
+/// encodes line+item+path, so a shared sidecar's coincidental match
+/// must not outrank keys that name the run or its records.
+fn mapped_object<'a>(
+    map: &'a HashMap<String, String>,
+    record_id: &str,
+    native: &NativeIds,
+    unsalted_legacy: Option<&str>,
+    salted_legacy: Option<&str>,
+    line: u64,
+) -> Option<&'a str> {
     map.get(record_id)
-        .or_else(|| map.get(&format!("line:{line}")))
         .or_else(|| native.values().find_map(|id| map.get(id)))
+        .or_else(|| unsalted_legacy.and_then(|id| map.get(id)))
+        .or_else(|| map.get(&format!("line:{line}")))
+        .or_else(|| native.session_id.as_deref().and_then(|id| map.get(id)))
+        .or_else(|| salted_legacy.and_then(|id| map.get(id)))
         .map(String::as_str)
+}
+
+/// The raw text retained for hashing is capped so records carved from
+/// one huge event (a patch touching thousands of files) stay bounded in
+/// memory. A truncated raw keeps its remaining length in the hash input,
+/// so two different events cannot share a prefix-truncated identity.
+const MAX_RAW_CHARS: usize = 4 * 1024;
+fn compact_raw(raw: &str) -> String {
+    let total = raw.chars().count();
+    if total <= MAX_RAW_CHARS {
+        return raw.to_owned();
+    }
+    let prefix: String = raw.chars().take(MAX_RAW_CHARS).collect();
+    let tail = &raw[prefix.len()..];
+    let tail_hex: String = Sha256::digest(tail.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{prefix}\u{2026}+{}:{tail_hex}", total - MAX_RAW_CHARS)
+}
+
+/// The rec-id scheme changed once: salted records first hashed the salt
+/// in place of the raw text, and raw text is now capped. Compute the id
+/// the original release would have minted so old sidecars still resolve.
+fn legacy_id(format: &str, line: u64, raw: &str, salt: &str) -> Option<String> {
+    if !salt.is_empty() {
+        Some(record_id(format, line, salt, salt))
+    } else if raw.chars().count() > MAX_RAW_CHARS {
+        Some(record_id(format, line, raw, ""))
+    } else {
+        None
+    }
 }
 
 fn record_id(format: &str, line: u64, raw: &str, salt: &str) -> String {
@@ -915,9 +1365,11 @@ pub(super) fn import(
         "codex" => InputFormat::CodexExec,
         "opencode-export" => InputFormat::OpenCodeExport,
         "opencode-run" => InputFormat::OpenCodeRun,
+        "claudecode" => InputFormat::ClaudeCode,
+        "devin" => InputFormat::Devin,
         _ => {
             return Err(fail(format!(
-                "unknown import format {format_name:?}; expected codex, opencode-export, or opencode-run"
+                "unknown import format {format_name:?}; expected codex, opencode-export, opencode-run, claudecode, or devin"
             )))
         }
     };
@@ -933,6 +1385,8 @@ pub(super) fn import(
         InputFormat::CodexExec => parse_codex_exec(&input, &mut sink),
         InputFormat::OpenCodeExport => parse_opencode_export(&input, &mut sink)?,
         InputFormat::OpenCodeRun => parse_opencode_run(&input, &mut sink),
+        InputFormat::ClaudeCode => parse_claudecode(&input, &mut sink),
+        InputFormat::Devin => parse_devin(&input, &mut sink),
     }
 
     let mut unmapped = Vec::new();
@@ -941,7 +1395,15 @@ pub(super) fn import(
         .into_iter()
         .map(|draft| {
             let id = record_id(format.name(), draft.line, &draft.raw, &draft.salt);
-            let object_id = mapped_object(&map, &id, draft.line, &draft.native).map(str::to_owned);
+            // The legacy alias splits by kind: the full-raw one still
+            // identifies the record; the salted one only encodes
+            // line+item+path and ranks below run-scoped keys.
+            let (unsalted, salted) = if draft.salt.is_empty() {
+                (draft.legacy_id.as_deref(), None)
+            } else {
+                (None, draft.legacy_id.as_deref())
+            };
+            let object_id = mapped_object(&map, &id, &draft.native, unsalted, salted, draft.line).map(str::to_owned);
             if object_id.is_none() {
                 unmapped.push(id.clone());
             }
@@ -1004,12 +1466,14 @@ pub(super) fn run(args: &[std::ffi::OsString]) -> Result<(), ImportError> {
     }
     let (format, file) = match positional.as_slice() {
         [provider, file] if provider == "codex" => ("codex", file.as_str()),
+        [provider, file] if provider == "claudecode" => ("claudecode", file.as_str()),
+        [provider, file] if provider == "devin" => ("devin", file.as_str()),
         [provider, format, file] if provider == "opencode" && (format == "export" || format == "run") => {
             (if format == &"export" { "opencode-export" } else { "opencode-run" }, file.as_str())
         }
         _ => {
             return Err(fail(
-                "usage: import codex <run.jsonl> | import opencode export <session.json> | import opencode run <run.jsonl> [--map sidecar.json]",
+                "usage: import codex <run.jsonl> | import opencode export <session.json> | import opencode run <run.jsonl> | import claudecode <transcript.jsonl> | import devin <session.json|session.jsonl> [--map sidecar.json]",
             ))
         }
     };
@@ -1179,12 +1643,230 @@ mod tests {
     }
 
     #[test]
+    fn claudecode_import() {
+        let report = report("claudecode", "claudecode-transcript.jsonl", None);
+        assert_eq!(report.provider, "claudecode");
+        assert_eq!(report.run.id.as_deref(), Some("cc_1"));
+        assert!(report.run.partial, "the failed tool call marks the run partial");
+        assert_eq!(report.stats.records, 6);
+        assert_eq!(report.stats.malformed.len(), 1);
+        // Edit becomes an artifact link; Bash stays an action; tool args are gone.
+        assert!(report.records.iter().any(|r| r.kind == "observedArtifactChange" && r.artifact.as_ref().is_some_and(|a| a.path == "src/Submit.tsx")));
+        assert!(report.records.iter().any(|r| r.kind == "recordedAction" && r.label == "tool Bash"));
+        // A failed Edit (tool_result is_error) is an action, not a change.
+        assert!(report.records.iter().any(|r| r.label == "tool Edit · failed"));
+        assert!(!report.records.iter().any(|r| r.artifact.as_ref().is_some_and(|a| a.path == "src/Other.tsx")));
+        // Multi-block entries mint distinct ids per block.
+        let ids: Vec<_> = report.records.iter().map(|r| r.id.clone()).collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(ids.len(), unique.len());
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("old_string"));
+        assert!(!json.contains("npm test"));
+        assert!(!json.contains("sk-live9999abcdef"));
+        assert!(report.records.iter().all(|r| r.native.session_id.is_some()));
+    }
+
+    #[test]
+    fn devin_import_document() {
+        let report = report("devin", "devin-session.json", None);
+        assert_eq!(report.provider, "devin");
+        assert_eq!(report.run.id.as_deref(), Some("devin-abc123"));
+        assert!(report.run.partial, "error event marks the run partial");
+        assert_eq!(report.stats.records, 6);
+        assert_eq!(report.stats.unknown_events, 1); // mystery
+        assert!(report.records.iter().any(|r| r.kind == "observedArtifactChange" && r.artifact.as_ref().is_some_and(|a| a.path == "src/path_query.rs")));
+        // Authorship comes from the event type — no role field needed.
+        assert!(report.records.iter().any(|r| r.label.contains("human instruction")));
+        // A failed write is an action, not a file change.
+        assert!(report.records.iter().any(|r| r.label == "edit src/Bad.tsx · failed"));
+        assert!(!report.records.iter().any(|r| r.artifact.as_ref().is_some_and(|a| a.path == "src/Bad.tsx")));
+        // Leading KEY=value assignments are skipped for the program name.
+        assert!(report.records.iter().any(|r| r.label == "tool cargo"));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("hunter"), "env assignments must not leak");
+        assert!(report.records.iter().all(|r| r.source.line > 0));
+        // Same-line events still get distinct ids.
+        let ids: Vec<_> = report.records.iter().map(|r| r.id.clone()).collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(ids.len(), unique.len());
+    }
+
+    #[test]
+    fn devin_import_jsonl() {
+        let report = report("devin", "devin-events.jsonl", None);
+        assert_eq!(report.run.id.as_deref(), Some("devin-x1"));
+        // The failed write is the only partial source in this fixture.
+        assert!(report.run.partial);
+        assert_eq!(report.stats.records, 4);
+        assert_eq!(report.stats.malformed.len(), 1);
+        // Only the program name survives — arguments are dropped.
+        let exec = report.records.iter().find(|r| r.label == "tool cargo").unwrap();
+        assert_eq!(exec.kind, "recordedAction");
+        assert!(report.records.iter().any(|r| r.label == "edit src/Bad.rs · failed"));
+    }
+
+    #[test]
+    fn salted_legacy_alias_still_links_through_import() {
+        // The original release hashed the salt in place of the raw for
+        // salted (document-form) records. A sidecar holding only that
+        // alias must still link the record — through the last-resort
+        // fallback, past the session key.
+        // The alias is a literal hash in the fixture sidecar — pinned so
+        // a hash-format change in record_id can never pass silently
+        // while shipped sidecars stop linking.
+        let report = report("devin", "devin-legacy-session.json", Some("devin-legacy-map.json"));
+        assert_eq!(report.records.len(), 1);
+        assert_eq!(report.records[0].object_id.as_deref(), Some("obj-legacy"));
+        assert!(report.unmapped.is_empty());
+    }
+
+    #[test]
+    fn claudecode_api_error_marks_partial() {
+        let mut sink = Sink::new();
+        parse_claudecode(
+            "{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"message\":{\"role\":\"assistant\",\"content\":\"x\"}}",
+            &mut sink,
+        );
+        assert!(sink.partial);
+    }
+
+    #[test]
+    fn identical_devin_events_get_distinct_ids() {
+        // Same raw text, same document line — only the index salt
+        // separates the two records.
+        let mut sink = Sink::new();
+        parse_devin(
+            "{\"events\":[{\"type\":\"user_message\",\"text\":\"hi\"},{\"type\":\"user_message\",\"text\":\"hi\"}]}",
+            &mut sink,
+        );
+        let ids: Vec<_> = sink
+            .drafts
+            .iter()
+            .map(|d| record_id("session-events", d.line, &d.raw, &d.salt))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        // The event text itself feeds the id: same position, new text,
+        // new id.
+        let mut sink = Sink::new();
+        parse_devin(
+            "{\"events\":[{\"type\":\"user_message\",\"text\":\"bye\"},{\"type\":\"user_message\",\"text\":\"hi\"}]}",
+            &mut sink,
+        );
+        let other: Vec<_> = sink
+            .drafts
+            .iter()
+            .map(|d| record_id("session-events", d.line, &d.raw, &d.salt))
+            .collect();
+        assert_ne!(ids[0], other[0]);
+        assert_eq!(ids[1], other[1]);
+    }
+
+    #[test]
+    fn identical_claudecode_blocks_get_distinct_ids() {
+        let mut sink = Sink::new();
+        let entry = serde_json::json!({
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "same"}, {"type": "text", "text": "same"}]}
+        });
+        let raw = entry.to_string();
+        claudecode_entry_record(&entry, 1, &raw, &std::collections::HashSet::new(), &mut sink);
+        let ids: Vec<_> = sink
+            .drafts
+            .iter()
+            .map(|d| record_id("transcript-jsonl", d.line, &d.raw, &d.salt))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        // Different block text at the same position mints a new id.
+        let changed = serde_json::json!({
+            "type": "assistant",
+            "sessionId": "s",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "other"}, {"type": "text", "text": "same"}]}
+        });
+        let changed_raw = changed.to_string();
+        let mut sink = Sink::new();
+        claudecode_entry_record(&changed, 1, &changed_raw, &std::collections::HashSet::new(), &mut sink);
+        let other: Vec<_> = sink
+            .drafts
+            .iter()
+            .map(|d| record_id("transcript-jsonl", d.line, &d.raw, &d.salt))
+            .collect();
+        assert_ne!(ids[0], other[0]);
+    }
+
+    #[test]
+    fn legacy_record_ids_still_resolve_and_outrank_line_keys() {
+        // The uncapped-raw alias still identifies the record, so it
+        // outranks a line: override — same as the current rec id.
+        let legacy = record_id("session-events", 5, &"x".repeat(5000), "");
+        let map = HashMap::from([
+            (legacy.clone(), "obj-record".to_string()),
+            ("line:5".to_string(), "obj-line".to_string()),
+        ]);
+        assert_eq!(
+            mapped_object(&map, "rec:new", &NativeIds::default(), Some(&legacy), None, 5),
+            Some("obj-record")
+        );
+        // A line override still beats the run-wide session default.
+        let map = HashMap::from([
+            ("line:5".to_string(), "obj-line".to_string()),
+            ("devin-x1".to_string(), "obj-session".to_string()),
+        ]);
+        let native = NativeIds {
+            session_id: Some("devin-x1".into()),
+            ..NativeIds::default()
+        };
+        assert_eq!(
+            mapped_object(&map, "rec:none", &native, None, None, 5),
+            Some("obj-line")
+        );
+        // A salted alias (line+item+path) loses to both the line
+        // override and the run-scoped session key, matching how
+        // import() classifies it.
+        let salted = record_id("session-events", 5, "e0", "e0");
+        let map = HashMap::from([
+            (salted.clone(), "obj-alias".to_string()),
+            ("line:5".to_string(), "obj-line".to_string()),
+            ("devin-x1".to_string(), "obj-session".to_string()),
+        ]);
+        assert_eq!(
+            mapped_object(&map, "rec:none", &native, None, Some(&salted), 5),
+            Some("obj-line")
+        );
+        let map = HashMap::from([
+            ("devin-x1".to_string(), "obj-session".to_string()),
+            (salted.clone(), "obj-alias".to_string()),
+        ]);
+        assert_eq!(
+            mapped_object(&map, "rec:none", &native, None, Some(&salted), 5),
+            Some("obj-session")
+        );
+    }
+
+    #[test]
+    fn truncated_raw_keeps_tail_content_in_the_id() {
+        let a = compact_raw(&format!("{}A", "x".repeat(5000)));
+        let b = compact_raw(&format!("{}B", "x".repeat(5000)));
+        assert_ne!(a, b);
+        // Truncated unsalted records still mint their original id.
+        let raw = "x".repeat(5000);
+        assert_eq!(
+            legacy_id("fmt", 1, &raw, ""),
+            Some(record_id("fmt", 1, &raw, ""))
+        );
+        assert_eq!(legacy_id("fmt", 1, "short", ""), None);
+    }
+
+    #[test]
     fn same_path_patches_get_distinct_ids() {
         let mut sink = Sink::new();
         for id in ["prt_1", "prt_2"] {
             let part = serde_json::json!({"id": id, "type": "patch", "files": [{"path": "src/a.rs"}]});
             let raw = part.to_string();
-            opencode_part_record(&part, None, 0, &raw, &mut sink);
+            opencode_part_record(&part, None, 0, &raw, "opencode-export", &mut sink);
         }
         let ids: Vec<_> = sink
             .drafts

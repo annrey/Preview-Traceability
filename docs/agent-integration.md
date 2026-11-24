@@ -1,6 +1,6 @@
-# Codex and OpenCode Integration
+# Agent Transcript Integration
 
-Status: the first milestone is implemented. `preview-provenance import` converts a user-selected agent transcript into a deterministic import report of evidence records. No recorder, live connector, or agent launcher is included — the importer only reads files you point it at.
+Status: implemented for four providers. `preview-provenance import` converts a user-selected agent transcript into a deterministic import report of evidence records. No recorder, live connector, or agent launcher is included — the importer only reads files you point it at.
 
 ## Usage
 
@@ -8,6 +8,8 @@ Status: the first milestone is implemented. `preview-provenance import` converts
 preview-provenance import codex <run.jsonl>              # codex exec --json output
 preview-provenance import opencode export <session.json> # session export --sanitize
 preview-provenance import opencode run <run.jsonl>       # opencode run --format json
+preview-provenance import claudecode <transcript.jsonl>  # ~/.claude/projects/*/*.jsonl transcript
+preview-provenance import devin <session.json|jsonl>     # session events export or JSONL
 preview-provenance import <...> --map sidecar.json       # optional object mapping
 ```
 
@@ -21,6 +23,8 @@ Both adapters produce the same small set of evidence records from files a user e
 | --- | --- | --- |
 | [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode) | A captured `codex exec --json` JSONL stream. Track the documented `thread.started` and relevant `item.*` events, retaining available IDs. Do not assume every event includes a turn ID or the original user prompt. | [Codex App Server](https://learn.chatgpt.com/docs/app-server) for explicit thread/turn/item subscriptions in a future interactive client. |
 | [OpenCode CLI](https://opencode.ai/docs/cli/commands/) | A selected `opencode session export <sessionID> --sanitize` JSON file for an existing session, or JSONL captured from `opencode run --format json` for a new run. Treat them as separate input formats and still preview sanitized exports before use. | A documented SDK or event subscription when live updates prove useful. |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | A transcript JSONL (`~/.claude/projects/<project>/*.jsonl`): `user`/`assistant` entries whose `message.content` blocks carry `text` and `tool_use`. `Edit`/`Write`/`MultiEdit`/`NotebookEdit` calls become artifact links via `input.file_path`; `isApiErrorMessage` marks the run partial. `system`/`summary`/`file-history-snapshot`/`queue-operation`/`progress` envelopes are recognized and skipped. | — |
+| Devin | A session export — either one JSON document with `events`/`messages`, or JSONL of the same event objects. `message`/`user_message` become proposals (user → human instruction), `tool_call`/`exec` actions keep only the tool or program name, `file_edit`/`write`/`patch` become artifact links, `error`/`failure` marks the run partial; `status`/`lifecycle`/`todo`/`knowledge`/`secret`/`shell_output` envelopes are skipped. | — |
 
 Use curated fixtures with versioned input samples. Unrecognized event types should be counted and skipped; malformed lines should be reported with line numbers. Mark partial or failed runs explicitly. The importer should never start or resume an agent itself.
 
