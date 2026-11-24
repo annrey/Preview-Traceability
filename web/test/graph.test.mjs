@@ -119,6 +119,14 @@ test('version diff reports added, removed and changed objects by stable id',()=>
   assert.equal(empty.added.length+empty.removed.length+empty.changed.length+empty.addedEdges.length+empty.removedEdges.length+empty.stateChangedEdges.length,0);
 });
 
+test('explicitly empty channels equal omitted channels in the version diff',()=>{
+  const node=(id,extra={})=>({id,label:id,kind:'target',...extra});
+  const before={id:'v1',label:'One',nodes:[node('a'),node('b',{codeLinks:[],pluginData:{}}),node('c',{codeLinks:[{path:'p',symbol:'s'}]})],edges:[]};
+  const after={id:'v2',label:'Two',nodes:[node('a',{codeLinks:[],pluginData:{}}),node('b'),node('c',{codeLinks:[{path:'q',symbol:'s'}]})],edges:[]};
+  const diff=diffVersions(before,after);
+  assert.deepEqual(diff.changed,['c']);
+});
+
 test('edge identity is structured: ids containing the separator do not collide',()=>{
   const node=(id)=>({id,label:id,kind:'target'});
   const nodes=['a→b','c','a','b→c'].map(node);

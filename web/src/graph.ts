@@ -52,6 +52,12 @@ const stableJson=(v:unknown):string=>{
   return JSON.stringify(v);
 };
 
+// An omitted channel and an explicitly empty one carry the same
+// meaning — normalize both before comparing so exporters that emit
+// `codeLinks: []` or `pluginData: {}` do not manufacture diffs.
+const channelValue=(v:unknown):unknown=>
+  v&&typeof v==='object'&&!Object.keys(v).length?null:v??null;
+
 export type VersionDiff = {added:string[];removed:string[];changed:string[];addedEdges:Edge[];removedEdges:Edge[];stateChangedEdges:{before:Edge;after:Edge}[]};
 
 type NodeDiff = {added:string[];removed:string[];changed:string[]};
@@ -63,8 +69,8 @@ const nodeChanged=(a:Node,b:Node):boolean=>
   a.label!==b.label||a.kind!==b.kind||a.status!==b.status
   ||(a.description??'')!==(b.description??'')
   ||(a.content??'')!==(b.content??'')||(a.source??'')!==(b.source??'')
-  ||stableJson(a.pluginData??null)!==stableJson(b.pluginData??null)
-  ||stableJson(a.codeLinks??null)!==stableJson(b.codeLinks??null)
+  ||stableJson(channelValue(a.pluginData))!==stableJson(channelValue(b.pluginData))
+  ||stableJson(channelValue(a.codeLinks))!==stableJson(channelValue(b.codeLinks))
   ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
 
 function diffNodes(from:Version,to:Version):NodeDiff{
