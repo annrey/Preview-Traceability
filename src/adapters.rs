@@ -1707,6 +1707,31 @@ mod tests {
     }
 
     #[test]
+    fn salted_legacy_alias_still_links_through_import() {
+        // The original release hashed the salt in place of the raw for
+        // salted (document-form) records. A sidecar holding only that
+        // alias must still link the record — through the last-resort
+        // fallback, past the session key.
+        let doc = "{\"id\":\"s1\",\"events\":[{\"id\":\"e1\",\"type\":\"exec\",\"command\":\"cargo\"}]}";
+        // Document-form event index 0 gets salt "e0"; its line is 1.
+        let alias = record_id("session-events", 1, "e0", "e0");
+        let dir = std::env::temp_dir().join(format!("pt-sidecar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("input.json");
+        let map = dir.join("map.json");
+        std::fs::write(&input, doc).unwrap();
+        std::fs::write(
+            &map,
+            format!("{{\"schemaVersion\":1,\"map\":{{\"{alias}\":\"obj-legacy\"}}}}"),
+        )
+        .unwrap();
+        let report = import("devin", &input, Some(&map)).unwrap();
+        assert_eq!(report.records.len(), 1);
+        assert_eq!(report.records[0].object_id.as_deref(), Some("obj-legacy"));
+        assert!(report.unmapped.is_empty());
+    }
+
+    #[test]
     fn claudecode_api_error_marks_partial() {
         let mut sink = Sink::new();
         parse_claudecode(
