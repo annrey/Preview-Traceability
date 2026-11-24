@@ -14,6 +14,10 @@ The first demo is a synthetic auto-assembly prototype. It contains no real conve
 - **Agent-ready handoff.** Findings export as anchored JSON that `review` resolves to a snapshot, object, and linked record IDs for Codex or OpenCode.
 - **Rust-backed queries.** Project Map search and `index` share one snapshot index; `inspect`, `impact`, and `/api/impact` answer directly from the bundle — structural dependents are reported apart from evidence.
 
+| Preview canvas + Inspector | 2D Logic Map | 3D Context |
+|---|---|---|
+| ![The synthetic assembly prototype on the full-screen canvas, with the floating Inspector listing the selected service's supporting evidence](docs/images/workbench-preview.png) | ![The 2D Logic Map: three columns — Surface, Logic & architecture, Provenance & evidence — with solid dependency edges and dashed evidence edges around the selected node](docs/images/logic-map-2d.png) | ![The 3D Context: the same neighborhood as thin schematic cards on Z-depth planes, surface in front and provenance receding](docs/images/context-3d.png) |
+
 ## Run locally
 
 Requires Node.js 22.12+ or a supported newer LTS release, and stable Rust.
@@ -101,6 +105,15 @@ Use **Log a finding** on a selected object or runtime candidate, then download t
 ## Agent boundaries
 
 Rust validates inputs and reports what was linked. The Skill tells Codex or OpenCode how to review, and the Agent judges what the evidence supports. See [Rust, Skill, and Agent](docs/agent-contract.md) for the result contract.
+
+```mermaid
+flowchart LR
+    bundle["bundle.json · snapshots, nodes, edges, captures"] --> server["Rust server · validates, indexes, serves"]
+    server --> web["Canvas workbench · Preview / 2D Logic / 3D Context"]
+    web --> finding["finding.json · anchored report"]
+    finding --> review["review CLI · resolves anchor + linked record IDs"]
+    review --> agent["Codex / OpenCode · judges the evidence"]
+```
 
 ## Tests
 
