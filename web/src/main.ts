@@ -541,6 +541,8 @@ function choose(id: string, openDetails = false) {
   if (changed && mode === 'context') {
     renderRelationships();
     activeCamPreset = 'focus';
+    bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.camPreset === 'focus')));
     scene3D?.rebuild(currentGraph(), selected, 'focus');
   }
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
@@ -569,6 +571,7 @@ function renderDetail() {
   const node = version.nodes.find(n => n.id === selected);
   if (!node) {
     inspectorTriggerLabel.textContent = 'Details';
+    toggleInspectorBtn.setAttribute('aria-label', 'Details');
     inspectorHeader.innerHTML = '<span class="eyebrow">No selection</span><h2>Select an object</h2>';
     detail.innerHTML = '<p class="muted">Select an element on the canvas to inspect its lineage.</p>';
     directLinksMount.innerHTML = '';
@@ -594,6 +597,7 @@ function renderDetail() {
   document.querySelector('#count')!.textContent = String(records.length).padStart(2, '0');
   const caption = nodeCaption(node);
   inspectorTriggerLabel.textContent = caption.length > 20 ? caption.slice(0, 19) + '…' : caption;
+  toggleInspectorBtn.setAttribute('aria-label', `Details · ${inspectorTriggerLabel.textContent}`);
   inspectorHeader.innerHTML = `<span class="eyebrow"><i class="dot" style="background:${nodeColor(node)}"></i>${esc(node.kind)} · ${esc(version.label)}</span><h2>${esc(caption)}</h2><code>${esc(node.id)}</code>`;
 
   detail.innerHTML = `
@@ -767,15 +771,17 @@ function renderLogicMap() {
     pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1);
   });
   const pairSlots = new Map<string, number>();
-  const connections = edges.map((e, i) => {
+  const edgeSpecs = edges.map(e => {
     const a = positions.get(e.from)!;
     const b = positions.get(e.to)!;
     const color = edgeColor(e);
     const pairKey = e.from < e.to ? `${e.from}\u0000${e.to}` : `${e.to}\u0000${e.from}`;
     const slot = pairSlots.get(pairKey) ?? 0;
     pairSlots.set(pairKey, slot + 1);
-    const delta = (slot - ((pairCounts.get(pairKey) ?? 1) - 1) / 2) * 12;
-    const labelJitter = ((i % 3) - 1) * 5;
+    const pairCount = pairCounts.get(pairKey) ?? 1;
+    // Cap total lane span so arrow endpoints stay within the card's ±25 half-height
+    const laneStep = Math.min(12, 44 / Math.max(1, pairCount - 1));
+    const delta = (slot - (pairCount - 1) / 2) * laneStep;
     const sameColumn = a.x === b.x;
     const ax = a.x + (sameColumn ? 92 : Math.sign(b.x - a.x) * 92);
     const bx = b.x + (sameColumn ? 92 : -Math.sign(b.x - a.x) * 92);
@@ -783,10 +789,21 @@ function renderLogicMap() {
     const self = e.from === e.to;
     const ay = a.y + delta + (self ? -8 : 0);
     const by = b.y + delta + (self ? 8 : 0);
-    const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta + labelJitter;
+    const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta;
     const active = e.from === selected || e.to === selected;
-    return `<g class="map-edge ${active ? 'is-active' : ''}"><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity="${active ? '0.92' : '0.45'}" stroke-width="${active ? '1.8' : '1.25'}" ${edgeGroup(e) === 'evidence' ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}</text></g>`;
-  }).join('');
+    return { e, color, active, ax, ay, bx, by, bend, labelX: bend, labelY };
+  });
+  const byLabelX = [...edgeSpecs].sort((s, t) => s.labelX - t.labelX || s.labelY - t.labelY);
+  for (let i = 0; i < byLabelX.length; i++) {
+    const spec = byLabelX[i];
+    for (let j = 0; j < i; j++) {
+      const other = byLabelX[j];
+      if (Math.abs(other.labelX - spec.labelX) < 60 && Math.abs(other.labelY - spec.labelY) < 14) {
+        spec.labelY = Math.max(spec.labelY, other.labelY + 14);
+      }
+    }
+  }
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${s.color}" stroke-opacity="${s.active ? '0.92' : '0.45'}" stroke-width="${s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}</text></g>`).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
   const cards = nodes.map(n => {
@@ -830,6 +847,7 @@ async function renderView() {
   document.querySelector('#mode-badge')!.textContent = isDemo ? 'DEMO' : 'READ-ONLY';
   document.querySelector('#mode-dot')!.classList.toggle('is-demo', isDemo);
 
+  if (mode === 'context') activeCamPreset = 'hero';
   renderFinding();
   renderBottomDock();
 
