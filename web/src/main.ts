@@ -762,7 +762,7 @@ function renderLogicMap() {
     const by = b.y + delta + (self ? 8 : 0);
     const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta;
     const active = e.from === selected || e.to === selected;
-    return `<g class="map-edge ${active ? 'is-active' : ''}"><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity="${active ? '0.92' : '0.45'}" stroke-width="${active ? '1.8' : '1.25'}" ${edgeGroup(e) === 'evidence' || isInferredEdge(e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}${isInferredEdge(e) ? ' · inferred' : ''}</text></g>`;
+    return `<g class="map-edge ${active ? 'is-active' : ''}"><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity="${active ? '0.92' : isInferredEdge(e) ? '0.26' : '0.45'}" stroke-width="${active ? '1.8' : '1.25'}" ${edgeGroup(e) === 'evidence' || isInferredEdge(e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}${isInferredEdge(e) ? ' · inferred' : ''}</text></g>`;
   }).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);

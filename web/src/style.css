@@ -1480,6 +1480,7 @@ code {
 .space-proto-body{overflow:auto;font-size:12px}
 .space-proto-body .artboard-stage{padding:0}
 .space-proto-body .artboard-card,.space-proto-body .mock{border-radius:0;border:0;box-shadow:none}
+.space-proto-body .assembly-board li{min-width:0;flex:1}
 #space-tour-bar{position:absolute;left:50%;bottom:84px;transform:translateX(-50%);z-index:6;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px;max-width:calc(100% - 20px);padding:8px 14px;background:rgba(255,255,255,.8);border:1px solid rgba(20,30,40,.09);border-radius:11px;box-shadow:0 12px 32px rgba(31,44,58,.16);backdrop-filter:blur(14px);font-size:11px;color:#2c3843}
 #space-tour-bar button{background:#fff;color:#4a5865;border:1px solid #dfe4e9;border-radius:7px;padding:4px 10px;font-size:11px}
 #space-tour-bar button:hover{background:#f2f4f7}
