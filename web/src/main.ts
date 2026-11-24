@@ -24,6 +24,7 @@ let canvasTool: CanvasTool = 'use';
 let inspectorOpen = false;
 let inspectorTab: InspectorTab = 'overview';
 let nodesDrawerOpen = false;
+let runtimePopoverOpen = false;
 let scene3D: Scene3DController | undefined;
 
 const canvasPins = new Map<string, Set<string>>();
@@ -65,6 +66,7 @@ app.innerHTML = `
       </div>
 
       <div id="bottom-dock" class="hud-pill hud-bottom-dock" role="toolbar" aria-label="Canvas tools"></div>
+      <section id="runtime-popover" class="runtime-observations runtime-popover" aria-label="Runtime observations" aria-live="polite" hidden></section>
     </div>
 
     <section id="nodes-drawer" class="floating-drawer nodes-drawer" aria-label="Nodes and relationships" hidden>
@@ -102,6 +104,7 @@ app.innerHTML = `
 
 const viewer = document.querySelector<HTMLDivElement>('#viewer')!;
 const bottomDock = document.querySelector<HTMLDivElement>('#bottom-dock')!;
+const runtimePopover = document.querySelector<HTMLElement>('#runtime-popover')!;
 const inspectorEl = document.querySelector<HTMLElement>('#inspector')!;
 const inspectorHeader = document.querySelector<HTMLDivElement>('#inspector-header')!;
 const detail = document.querySelector<HTMLDivElement>('#detail')!;
@@ -150,6 +153,16 @@ function setNodesDrawerOpen(open: boolean) {
   toggleNodesBtn.classList.toggle('active', open);
 }
 
+function setRuntimePopoverOpen(open: boolean) {
+  runtimePopoverOpen = open && canRunAssembly() && (mode === 'logic' || mode === 'context');
+  runtimePopover.hidden = !runtimePopoverOpen;
+  const chip = document.querySelector<HTMLButtonElement>('#dock-runtime-chip');
+  if (chip) {
+    chip.setAttribute('aria-expanded', String(runtimePopoverOpen));
+    chip.classList.toggle('active', runtimePopoverOpen);
+  }
+}
+
 toggleInspectorBtn.onclick = () => setInspectorOpen(!inspectorOpen);
 document.querySelector<HTMLButtonElement>('#close-inspector')!.onclick = () => setInspectorOpen(false);
 toggleNodesBtn.onclick = () => setNodesDrawerOpen(!nodesDrawerOpen);
@@ -167,7 +180,8 @@ window.addEventListener('keydown', e => {
     if (canRunAssembly()) renderAssembly();
     return;
   }
-  if (nodesDrawerOpen) setNodesDrawerOpen(false);
+  if (runtimePopoverOpen) setRuntimePopoverOpen(false);
+  else if (nodesDrawerOpen) setNodesDrawerOpen(false);
   else if (inspectorOpen) setInspectorOpen(false);
 });
 
@@ -287,15 +301,15 @@ function renderAssembly() {
       return `<li class="${isCore ? 'core' : placed ? 'installed' : 'vacant'}"><strong>${isCore ? 'Core' : placed ? `Part ${run!.installed!.id}` : 'Empty'}</strong><code>[${x}, 0]</code></li>`;
     }).join('');
   }
-  if (summary) {
-    summary.innerHTML = `<h3>Runtime observations</h3>
+  const summaryHtml = `<h3>Runtime observations</h3>
       ${run ? `<p><code>${esc(run.id)}</code> <span>${esc(version.label)}</span></p><ol>${run.observations.map(o => `<li><strong>Candidate ${esc(o.candidate.id)}:</strong> ${o.result === 'placed' ? 'Placed' : o.result === 'overlap' ? `Rejected: overlaps the core at ${cellsText(o.overlaps)}` : 'Rejected: no shared edge'} <code>${cellsText(o.candidate.cells)}</code></li>`).join('')}</ol>
       <p><strong>Occupied cells:</strong> <code>${cellsText(run.occupied)}</code></p>` : '<p>No run for this snapshot. Start Auto-assemble in the prototype.</p>'}
       <p class="runtime-disclaimer">Local execution only. Not linked to Codex or archived development evidence.</p>`;
-  }
-  const runtimeChip = document.querySelector<HTMLElement>('#dock-runtime-chip');
+  if (summary) summary.innerHTML = summaryHtml;
+  runtimePopover.innerHTML = summaryHtml;
+  const runtimeChip = document.querySelector<HTMLButtonElement>('#dock-runtime-chip');
   if (runtimeChip) {
-    runtimeChip.textContent = run ? `Run ${run.id} · Part ${run.installed?.id ?? 'none'}` : 'No runtime run';
+    runtimeChip.textContent = run ? `Run ${run.id} · Part ${run.installed?.id ?? 'none'} ▾` : 'Runtime ▾';
     runtimeChip.classList.toggle('has-run', !!run);
   }
   const start = document.querySelector<HTMLButtonElement>('#run-assembly');
@@ -396,7 +410,7 @@ function renderBottomDock() {
         <button type="button" data-cam-preset="reset">Reset</button>
       </div>
     ` : '';
-    const runtimeBadge = canRunAssembly() ? `<span class="hud-sep" aria-hidden="true"></span><span id="dock-runtime-chip" class="dock-chip"></span>` : '';
+    const runtimeBadge = canRunAssembly() ? `<span class="hud-sep" aria-hidden="true"></span><button type="button" id="dock-runtime-chip" class="dock-chip" aria-expanded="${runtimePopoverOpen}" aria-controls="runtime-popover"></button>` : '';
     bottomDock.innerHTML = `
       <label class="dock-select">
         <span>Filter</span>
@@ -424,9 +438,14 @@ function renderBottomDock() {
     bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(btn => {
       btn.onclick = () => scene3D?.setPreset(btn.dataset.camPreset as CameraPreset);
     });
+    const runtimeBtn = bottomDock.querySelector<HTMLButtonElement>('#dock-runtime-chip');
+    if (runtimeBtn) runtimeBtn.onclick = () => setRuntimePopoverOpen(!runtimePopoverOpen);
     renderAssembly();
+    setRuntimePopoverOpen(runtimePopoverOpen);
     return;
   }
+
+  setRuntimePopoverOpen(false);
 
   bottomDock.innerHTML = `
     <div class="dock-legend">
