@@ -1784,8 +1784,9 @@ mod tests {
 
     #[test]
     fn legacy_record_ids_still_resolve_and_outrank_line_keys() {
-        // A sidecar written against the original salt-as-raw rec id.
-        let legacy = record_id("session-events", 5, "e0", "e0");
+        // The uncapped-raw alias still identifies the record, so it
+        // outranks a line: override — same as the current rec id.
+        let legacy = record_id("session-events", 5, &"x".repeat(5000), "");
         let map = HashMap::from([
             (legacy.clone(), "obj-record".to_string()),
             ("line:5".to_string(), "obj-line".to_string()),
@@ -1807,13 +1808,25 @@ mod tests {
             mapped_object(&map, "rec:none", &native, None, None, 5),
             Some("obj-line")
         );
-        // A colliding salted alias loses to the run-scoped session key.
+        // A salted alias (line+item+path) loses to both the line
+        // override and the run-scoped session key, matching how
+        // import() classifies it.
+        let salted = record_id("session-events", 5, "e0", "e0");
         let map = HashMap::from([
+            (salted.clone(), "obj-alias".to_string()),
+            ("line:5".to_string(), "obj-line".to_string()),
             ("devin-x1".to_string(), "obj-session".to_string()),
-            ("rec:legacy".to_string(), "obj-alias".to_string()),
         ]);
         assert_eq!(
-            mapped_object(&map, "rec:none", &native, None, Some("rec:legacy"), 5),
+            mapped_object(&map, "rec:none", &native, None, Some(&salted), 5),
+            Some("obj-line")
+        );
+        let map = HashMap::from([
+            ("devin-x1".to_string(), "obj-session".to_string()),
+            (salted.clone(), "obj-alias".to_string()),
+        ]);
+        assert_eq!(
+            mapped_object(&map, "rec:none", &native, None, Some(&salted), 5),
             Some("obj-session")
         );
     }
