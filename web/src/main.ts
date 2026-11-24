@@ -417,7 +417,7 @@ function renderBottomDock() {
       if (mode === 'logic') renderLogicMap();
       else {
         renderRelationships();
-        scene3D?.rebuild(currentGraph(), selected, false);
+        scene3D?.rebuild(currentGraph(), selected, 'fit');
       }
       choose(selected, false);
     };
@@ -499,7 +499,7 @@ function choose(id: string, openDetails = false) {
   if (changed && mode === 'logic') renderLogicMap();
   if (changed && mode === 'context') {
     renderRelationships();
-    scene3D?.rebuild(currentGraph(), selected, true);
+    scene3D?.rebuild(currentGraph(), selected, 'focus');
   }
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
   if (source && !source.isConnected && focusRegion) {
@@ -875,7 +875,7 @@ async function renderView() {
       if (gen !== generation) return;
       const mount = document.querySelector<HTMLDivElement>('#scene')!;
       scene3D = mountScene3D(mount, id => choose(id, true));
-      scene3D.rebuild(currentGraph(), selected, false);
+      scene3D.rebuild(currentGraph(), selected, 'none');
     } catch {
       if (gen === generation) {
         document.querySelector('#scene')!.innerHTML = '<div class="artboard-stage"><div class="artboard-card empty-card">3D rendering is unavailable in this browser. Open Nodes to inspect relationships.</div></div>';

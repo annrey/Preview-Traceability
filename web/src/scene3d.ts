@@ -9,8 +9,10 @@ export type GraphSlice = {
   edges: Edge[];
 };
 
+export type RebuildCameraMode = 'none' | 'focus' | 'fit';
+
 export type Scene3DController = {
-  rebuild: (graph: GraphSlice, selectedId: string, flyToSelected?: boolean) => void;
+  rebuild: (graph: GraphSlice, selectedId: string, cameraMode?: RebuildCameraMode) => void;
   setPreset: (preset: CameraPreset) => void;
   dispose: () => void;
 };
@@ -198,10 +200,12 @@ export function mountScene3D(
 
   const frameCamera = (preset: CameraPreset, animate: boolean) => {
     const { center, radius } = computeGraphBounds();
-    const fovRad = THREE.MathUtils.degToRad(camera.fov);
-    const aspect = Math.max(0.75, camera.aspect);
-    const fitDist = (radius / Math.sin(fovRad / 2)) * (aspect < 1.15 ? 0.92 : 0.78);
-    const dist = THREE.MathUtils.clamp(fitDist, 7.5, 22);
+    const vFovRad = THREE.MathUtils.degToRad(camera.fov);
+    const aspect = Math.max(0.35, camera.aspect);
+    const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * aspect);
+    const limitingFov = Math.min(vFovRad, hFovRad);
+    const fitDist = (radius / Math.sin(limitingFov / 2)) * (aspect < 1 ? 1.05 : 0.84);
+    const dist = THREE.MathUtils.clamp(fitDist, 7.5, 30);
 
     const target = center.clone();
     const pos = new THREE.Vector3();
@@ -262,7 +266,7 @@ export function mountScene3D(
     });
   };
 
-  const rebuild = ({ nodes, edges }: GraphSlice, selectedId: string, flyToSelected = false) => {
+  const rebuild = ({ nodes, edges }: GraphSlice, selectedId: string, cameraMode: RebuildCameraMode = 'none') => {
     clearGraph();
     currentSelected = selectedId;
     adjacentIds = new Set<string>();
@@ -440,7 +444,9 @@ export function mountScene3D(
     if (!hasInitialFit) {
       hasInitialFit = true;
       frameCamera('hero', false);
-    } else if (flyToSelected && selectedId && nodePositions.has(selectedId)) {
+    } else if (cameraMode === 'fit') {
+      frameCamera('hero', true);
+    } else if (cameraMode === 'focus' && selectedId && nodePositions.has(selectedId)) {
       const { center } = computeGraphBounds();
       const targetPos = nodePositions.get(selectedId)!.clone().lerp(center, 0.35);
       const offset = camera.position.clone().sub(controls.target);
