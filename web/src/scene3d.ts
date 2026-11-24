@@ -199,14 +199,18 @@ export function mountScene3D(
     return { center, radius };
   };
 
-  const frameCamera = (preset: CameraPreset, animate: boolean) => {
-    const { center, radius } = computeGraphBounds();
+  const computeFitDistance = (radius: number) => {
     const vFovRad = THREE.MathUtils.degToRad(camera.fov);
     const aspect = Math.max(0.35, camera.aspect);
     const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * aspect);
     const limitingFov = Math.min(vFovRad, hFovRad);
     const fitDist = (radius / Math.sin(limitingFov / 2)) * (aspect < 1 ? 1.05 : 0.84);
-    const dist = THREE.MathUtils.clamp(fitDist, 7.5, 30);
+    return THREE.MathUtils.clamp(fitDist, 7.5, 30);
+  };
+
+  const frameCamera = (preset: CameraPreset, animate: boolean) => {
+    const { center, radius } = computeGraphBounds();
+    const dist = computeFitDistance(radius);
 
     const target = center.clone();
     const pos = new THREE.Vector3();
@@ -228,6 +232,26 @@ export function mountScene3D(
       cancelCameraAnim();
       camera.position.copy(pos);
       controls.target.copy(target);
+      controls.update();
+      requestRender();
+    }
+  };
+
+  const fitCurrentView = (animate: boolean) => {
+    const { center, radius } = computeGraphBounds();
+    const dist = computeFitDistance(radius);
+    const dir = camera.position.clone().sub(controls.target);
+    if (dir.lengthSq() < 1e-6) {
+      dir.set(0.42, 0.44, 0.86);
+    }
+    dir.normalize();
+    const pos = center.clone().addScaledVector(dir, dist);
+    if (animate) {
+      startCameraAnim(pos, center, 480);
+    } else {
+      cancelCameraAnim();
+      camera.position.copy(pos);
+      controls.target.copy(center);
       controls.update();
       requestRender();
     }
@@ -462,7 +486,7 @@ export function mountScene3D(
       hasInitialFit = true;
       frameCamera('hero', false);
     } else if (cameraMode === 'fit') {
-      frameCamera('hero', true);
+      fitCurrentView(true);
     } else if (cameraMode === 'focus' && selectedId && nodePositions.has(selectedId)) {
       const { center } = computeGraphBounds();
       const targetPos = nodePositions.get(selectedId)!.clone().lerp(center, 0.35);
