@@ -1,6 +1,6 @@
 # Canvas Workbench
 
-Status: first interactive slice. The preview has Use, Select, and Mark tools, object pins, and links in both directions. The optional side-by-side layout, Hand, zoom, and persisted finding readback below remain proposals.
+Status: canvas workbench slice. A Canvas mode shows the mapped prototype and the selected object's logic side by side on one board, with a bottom toolbar holding Use, Select, Mark, and Hand plus zoom controls. Escape returns to Select. Persisted finding readback remains a proposal.
 
 The artifact is the main surface. A reviewer can use the prototype, point at a behavior, or open the logic behind it without learning the source tree first. The project map remains a peer entry for reviewers starting from a rule or module.
 
@@ -31,7 +31,7 @@ There is one active tool at a time. Escape cancels the current unsaved marking g
 
 ## Selection, finding, and evidence
 
-- Preview, 2D logic, 3D context, and Project Map share the selected bundle's snapshot ID and node ID. Selecting a mapped item in one view can highlight it in another. A pin's position is display metadata, not object identity.
+- Preview, 2D logic, 3D space, and Project Map share the selected bundle's snapshot ID and node ID. Selecting a mapped item in one view can highlight it in another. A pin's position is display metadata, not object identity.
 - Inspect the selected object's source hint, dependencies, and development evidence separately. **Find dependents** explains structural reach, not what actually changed. Use an error state when an anchor is unresolved, not a generic evidence gap.
 - Preserve the original observation when reopening a finding. A fresh run may reproduce it but must not be shown as the original run unless the original receipt can be checked.
 - The first canvas adapts the built-in assembly prototype. Do not add an arbitrary embedded app runner, collaboration service, or general-purpose design editor in this increment.
@@ -39,7 +39,7 @@ There is one active tool at a time. Escape cancels the current unsaved marking g
 ## First acceptance pass
 
 1. In Use mode, start the assembly. Switch to Select and click the same button; no second run occurs.
-2. In Mark mode, pin that button and enter a finding. Toggle Preview and Logic: the selection and draft remain on the same object. Both is a future view.
+2. In Mark mode, pin that button and enter a finding. Canvas keeps the prototype and that object's logic side by side; switching Canvas and HTML preview keeps the selection and draft on the same object.
 3. Open the placement rule and find its dependents. Select Auto-assemble in the results and return to the prototype without resetting it.
 4. Repeat with a read-only imported sample. Selecting and marking still work; imported pages do not execute.
 5. Future import check: with the original run unavailable, keep the finding and its reported reference visible while displaying new runs as reproductions.

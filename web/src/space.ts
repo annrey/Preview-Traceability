@@ -1,0 +1,386 @@
+import { edgeColor, group, isInferredEdge, nodeCaption, nodeColor, type Edge, type Node } from './graph';
+
+export type SpaceDiff = {
+  added: Set<string>;
+  removed: Set<string>;
+  changed: Set<string>;
+  addedEdges: Edge[];
+  removedEdges: Edge[];
+  /** Removed objects — rendered as red wireframe ghosts. */
+  ghosts: Node[];
+  /** Surviving objects outside the neighborhood pulled in for diff links — neutral wireframe. */
+  context: Node[];
+} | null;
+
+export type SpaceOptions = {
+  nodes: Node[];
+  edges: Edge[];
+  selected: string;
+  diff: SpaceDiff;
+  onSelect: (id: string) => void;
+};
+
+export type SpaceHandle = {
+  /** Refresh selection, diff and graph data after state changes. */
+  update: (options: SpaceOptions) => void;
+  /** Fly the camera to a node and return its current position, or null. */
+  flyTo: (id: string) => void;
+  positionOf: (id: string) => { x: number; y: number; z: number } | null;
+  dispose: () => void;
+};
+
+type Vec3 = { x: number; y: number; z: number };
+type SimNode = { id: string; node: Node; pos: Vec3; vel: Vec3; fixed?: boolean; ghost: boolean; context: boolean };
+
+const seed = (s: string) => {
+  let h = 2166136261;
+  for (const c of s) { h ^= c.codePointAt(0)!; h = Math.imul(h, 16777619); }
+  return (h >>> 0) / 4294967295;
+};
+
+const LAYER_Y = [2.4, 0, -2.4] as const;
+
+export async function createSpace(mount: HTMLElement, options: SpaceOptions): Promise<SpaceHandle> {
+  const THREE = await import('three');
+  const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#e9edf4');
+  scene.fog = new THREE.Fog('#e9edf4', 26, 85);
+  const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 220);
+  camera.position.set(0, 7, 20);
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  mount.append(renderer.domElement);
+  renderer.domElement.setAttribute('aria-label', 'Force-directed 3D logic space');
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+
+  let resources: { dispose: () => void }[] = [];
+  let raf = 0, alive = true, alpha = 1;
+  const state: { sim: SimNode[]; edges: { e: Edge; a: SimNode; b: SimNode; removed?: boolean; added?: boolean }[] } = { sim: [], edges: [] };
+  const visuals = new Map<string, { mesh: InstanceType<typeof THREE.Mesh>; ring?: InstanceType<typeof THREE.Mesh>; label: InstanceType<typeof THREE.Sprite> }>();
+  const edgeVisuals: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> }[] = [];
+  let particles: InstanceType<typeof THREE.Points> | undefined;
+  let selectedId = '', diff: SpaceDiff = null, frameCount = 0, wasSettled = false;
+  let fly: { id: string; dir: Vec3; t: number } | null = null;
+  let onSelect = options.onSelect;
+
+  // Gently arched tube between endpoints — the "glowing conduit" look.
+  const edgeCurve = (l: { a: SimNode; b: SimNode }) => {
+    const a = new THREE.Vector3(l.a.pos.x, l.a.pos.y, l.a.pos.z), b = new THREE.Vector3(l.b.pos.x, l.b.pos.y, l.b.pos.z);
+    const dir = b.clone().sub(a), len = dir.length() || 0.01;
+    const side = dir.clone().cross(new THREE.Vector3(0, 1, 0));
+    if (side.length() < 0.01) side.set(1, 0, 0);
+    side.normalize().add(new THREE.Vector3(0, 0.3, 0)).normalize();
+    const mid = a.clone().lerp(b, 0.5).addScaledVector(side, len * 0.07);
+    return new THREE.QuadraticBezierCurve3(a, mid, b);
+  };
+
+  const sprite = (text: string, color: string, scale: number) => {
+    const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 96;
+    const ctx = canvas.getContext('2d')!;
+    ctx.font = '32px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const width = Math.min(630, ctx.measureText(text).width + 30);
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect((640 - width) / 2, 18, width, 60, 16); ctx.fill(); }
+    else ctx.fillRect((640 - width) / 2, 18, width, 60);
+    ctx.fillStyle = color; ctx.fillText(text, 320, 48, 610);
+    const texture = new THREE.CanvasTexture(canvas);
+    const mat = new THREE.SpriteMaterial({ map: texture, depthTest: false });
+    const item = new THREE.Sprite(mat); item.scale.set(scale, scale * 0.15, 1);
+    resources.push(texture, mat);
+    return item;
+  };
+
+  // Geometries swapped in during tick are not in `resources`; dispose the
+  // live edge geometry explicitly so rebuilds do not leak them.
+  const disposeEdgeGeometries = () => {
+    for (const v of edgeVisuals) { v.line?.geometry.dispose(); v.tube?.geometry.dispose(); }
+  };
+
+  const syncEdges = () => {
+    state.edges.forEach((l, i) => {
+      const v = edgeVisuals[i]; if (!v) return;
+      const curve = edgeCurve(l);
+      if (v.line) {
+        const pos = v.line.geometry.getAttribute('position') as InstanceType<typeof THREE.BufferAttribute>;
+        pos.setXYZ(0, l.a.pos.x, l.a.pos.y, l.a.pos.z);
+        pos.setXYZ(1, l.b.pos.x, l.b.pos.y, l.b.pos.z);
+        pos.needsUpdate = true;
+        v.line.geometry.computeBoundingSphere();
+        v.line.computeLineDistances();
+      }
+      if (v.tube) {
+        v.tube.geometry.dispose();
+        v.tube.geometry = new THREE.TubeGeometry(curve, 20, 0.05, 8, false);
+      }
+      if (v.cone) {
+        const len = curve.getLength();
+        v.cone.visible = len > 1.5;
+        if (v.cone.visible) {
+          v.cone.position.copy(curve.getPointAt(0.8));
+          v.cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curve.getTangentAt(0.8).normalize());
+        }
+      }
+    });
+  };
+
+  function rebuild(opts: SpaceOptions) {
+    scene.clear();
+    scene.background = new THREE.Color('#e9edf4');
+    disposeEdgeGeometries();
+    resources.forEach(r => r.dispose()); resources = [];
+    visuals.clear(); edgeVisuals.length = 0;
+    particles = undefined;
+
+    // Atmosphere: soft studio lighting plus a slow-drifting particle field.
+    scene.add(new THREE.AmbientLight('#ffffff', 1.15));
+    const key = new THREE.DirectionalLight('#ffffff', 1.4); key.position.set(8, 14, 6); scene.add(key);
+    const fill = new THREE.DirectionalLight('#cdd9ff', 0.55); fill.position.set(-10, -4, -8); scene.add(fill);
+    const dotCanvas = document.createElement('canvas'); dotCanvas.width = dotCanvas.height = 64;
+    const dctx = dotCanvas.getContext('2d')!;
+    const grad = dctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, 'rgba(255,255,255,1)'); grad.addColorStop(0.45, 'rgba(255,255,255,.7)'); grad.addColorStop(1, 'rgba(255,255,255,0)');
+    dctx.fillStyle = grad; dctx.fillRect(0, 0, 64, 64);
+    const dotTexture = new THREE.CanvasTexture(dotCanvas);
+    const pcount = 420, ppos = new Float32Array(pcount * 3), pcol = new Float32Array(pcount * 3);
+    const palette = ['#57cfae', '#8f86ec', '#5fb2e8', '#e8a95c', '#e287a6', '#ffffff'].map(c => new THREE.Color(c));
+    for (let i = 0; i < pcount; i++) {
+      const a = seed('p' + i) * Math.PI * 2, b = Math.acos(2 * seed('p' + i + ':b') - 1), r = 11 + seed('p' + i + ':r') * 40;
+      ppos.set([r * Math.sin(b) * Math.cos(a), r * Math.sin(b) * Math.sin(a) * 0.55, r * Math.cos(b)], i * 3);
+      const c = palette[Math.floor(seed('p' + i + ':c') * palette.length)];
+      pcol.set([c.r, c.g, c.b], i * 3);
+    }
+    const pgeo = new THREE.BufferGeometry();
+    pgeo.setAttribute('position', new THREE.BufferAttribute(ppos, 3));
+    pgeo.setAttribute('color', new THREE.BufferAttribute(pcol, 3));
+    const pmat = new THREE.PointsMaterial({ size: 0.6, map: dotTexture, vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false, sizeAttenuation: true });
+    particles = new THREE.Points(pgeo, pmat);
+    scene.add(particles);
+    resources.push(pgeo, pmat, dotTexture);
+    selectedId = opts.selected; diff = opts.diff; onSelect = opts.onSelect;
+
+    const kept = new Map(state.sim.map(n => [n.id, n]));
+    state.sim = [];
+    for (const node of opts.nodes) {
+      const prev = kept.get(node.id);
+      const pos = prev?.pos ?? (() => {
+        const a = seed(node.id) * Math.PI * 2, b = Math.acos(2 * seed(node.id + ':e') - 1), r = 7 + seed(node.id + ':r') * 5;
+        return { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(node)] * (0.4 + seed(node.id + ':y') * 0.4), z: r * Math.sin(b) * Math.sin(a) };
+      })();
+      state.sim.push({ id: node.id, node, pos: { ...pos }, vel: prev?.vel ?? { x: 0, y: 0, z: 0 }, ghost: false, context: false });
+    }
+    for (const ghost of diff?.ghosts ?? []) {
+      const a = seed(ghost.id) * Math.PI * 2, b = Math.acos(2 * seed(ghost.id + ':e') - 1), r = 8 + seed(ghost.id + ':r') * 4;
+      state.sim.push({ id: ghost.id, node: ghost, pos: { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(ghost)] * 0.5, z: r * Math.sin(b) * Math.sin(a) }, vel: { x: 0, y: 0, z: 0 }, ghost: true, context: false });
+    }
+    for (const ctx of diff?.context ?? []) {
+      const a = seed(ctx.id) * Math.PI * 2, b = Math.acos(2 * seed(ctx.id + ':e') - 1), r = 8 + seed(ctx.id + ':r') * 4;
+      state.sim.push({ id: ctx.id, node: ctx, pos: { x: r * Math.sin(b) * Math.cos(a), y: LAYER_Y[group(ctx)] * 0.5, z: r * Math.sin(b) * Math.sin(a) }, vel: { x: 0, y: 0, z: 0 }, ghost: false, context: true });
+    }
+    const byId = new Map(state.sim.map(n => [n.id, n]));
+    state.edges = [
+      ...opts.edges.map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, added: !!diff?.addedEdges.includes(e) })).filter(l => l.a && l.b),
+      // Added links whose endpoints were pulled in as ghosts/context but which
+      // are not part of the neighborhood edge set must still be drawn.
+      ...(diff?.addedEdges ?? []).filter(e => !opts.edges.includes(e)).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, added: true })).filter(l => l.a && l.b),
+      ...(diff?.removedEdges ?? []).map(e => ({ e, a: byId.get(e.from)!, b: byId.get(e.to)!, removed: true })).filter(l => l.a && l.b),
+    ];
+
+    for (const sn of state.sim) {
+      const n = sn.node;
+      const geo = new THREE.SphereGeometry(0.42, 32, 24);
+      const mat = sn.ghost
+        ? new THREE.MeshBasicMaterial({ color: '#d97f73', wireframe: true, transparent: true, opacity: 0.55 })
+        : sn.context
+          ? new THREE.MeshBasicMaterial({ color: '#8fa4b2', wireframe: true, transparent: true, opacity: 0.4 })
+          : new THREE.MeshPhysicalMaterial({ color: nodeColor(n), roughness: 0.16, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.2, transparent: true, opacity: n.status === 'missing' ? 0.8 : 0.94 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(sn.pos.x, sn.pos.y, sn.pos.z);
+      mesh.userData.id = sn.id;
+      mesh.userData.ghost = sn.ghost || sn.context;
+      resources.push(geo, mat); scene.add(mesh);
+      const label = sprite(nodeCaption(n), sn.ghost ? '#b05f52' : sn.context ? '#62778a' : '#3a4550', 3.4);
+      label.position.y = 0.85;
+      mesh.add(label);
+      let ring: InstanceType<typeof THREE.Mesh> | undefined;
+      if (diff && (diff.added.has(n.id) || diff.changed.has(n.id))) {
+        const rgeo = new THREE.TorusGeometry(0.62, 0.05, 10, 40);
+        const rmat = new THREE.MeshBasicMaterial({ color: diff.added.has(n.id) ? '#7be3a3' : '#f4bb6d' });
+        ring = new THREE.Mesh(rgeo, rmat);
+        mesh.add(ring); resources.push(rgeo, rmat);
+      }
+      visuals.set(sn.id, { mesh, ring, label });
+    }
+    for (const link of state.edges) {
+      const inferred = isInferredEdge(link.e);
+      const curve = edgeCurve(link);
+      const color = link.added ? '#4cc58a' : edgeColor(link.e);
+      const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> } = {};
+      if (link.removed || inferred) {
+        // Dashed cue: removed links and importer-asserted (inferred) links are
+        // not solid conduits — they stay thin dashes.
+        const geo = new THREE.BufferGeometry().setFromPoints([curve.getPointAt(0), curve.getPointAt(1)]);
+        const mat = new THREE.LineDashedMaterial({ color: link.removed ? '#93a4b0' : color, dashSize: 0.3, gapSize: 0.25, transparent: true, opacity: link.removed ? 0.5 : link.added ? 0.7 : 0.45 });
+        const line = new THREE.Line(geo, mat);
+        line.computeLineDistances();
+        resources.push(geo, mat); scene.add(line);
+        visual.line = line;
+      } else {
+        const tgeo = new THREE.TubeGeometry(curve, 20, 0.05, 8, false);
+        const tmat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5, roughness: 0.4, metalness: 0, transparent: true, opacity: link.added ? 0.85 : 0.62 });
+        const tube = new THREE.Mesh(tgeo, tmat);
+        resources.push(tgeo, tmat); scene.add(tube);
+        visual.tube = tube;
+        if (curve.getLength() > 1.5) {
+          const cgeo = new THREE.ConeGeometry(0.12, 0.32, 8);
+          const cmat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8 });
+          const cone = new THREE.Mesh(cgeo, cmat);
+          cone.position.copy(curve.getPointAt(0.8));
+          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curve.getTangentAt(0.8).normalize());
+          resources.push(cgeo, cmat); scene.add(cone);
+          visual.cone = cone;
+        }
+      }
+      edgeVisuals.push(visual);
+    }
+    alpha = 1;
+  }
+
+  function tick() {
+    // Repulsion (O(n^2) — graphs here stay small), springs, centering, weak layer pull.
+    const settled = alpha < 0.005 && !dragged;
+    const k = Math.min(1, alpha);
+    for (let i = 0; !settled && i < state.sim.length; i++) {
+      const a = state.sim[i];
+      if (a.fixed) continue;
+      for (let j = i + 1; j < state.sim.length; j++) {
+        const b = state.sim[j];
+        let dx = a.pos.x - b.pos.x, dy = a.pos.y - b.pos.y, dz = a.pos.z - b.pos.z;
+        let d2 = dx * dx + dy * dy + dz * dz || 0.01;
+        const f = Math.min(1.4, 6.5 / d2) * k;
+        const d = Math.sqrt(d2);
+        a.vel.x += dx / d * f; a.vel.y += dy / d * f; a.vel.z += dz / d * f;
+        b.vel.x -= dx / d * f; b.vel.y -= dy / d * f; b.vel.z -= dz / d * f;
+      }
+      const g = group(a.node);
+      a.vel.y += (LAYER_Y[g] - a.pos.y) * 0.015 * k;
+      a.vel.x -= a.pos.x * 0.006 * k; a.vel.z -= a.pos.z * 0.006 * k;
+    }
+    for (const l of settled ? [] : state.edges) {
+      const rest = 4.2;
+      const dx = l.b.pos.x - l.a.pos.x, dy = l.b.pos.y - l.a.pos.y, dz = l.b.pos.z - l.a.pos.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.01;
+      const f = (d - rest) * 0.02 * k;
+      if (!l.a.fixed) { l.a.vel.x += dx / d * f; l.a.vel.y += dy / d * f; l.a.vel.z += dz / d * f; }
+      if (!l.b.fixed) { l.b.vel.x -= dx / d * f; l.b.vel.y -= dy / d * f; l.b.vel.z -= dz / d * f; }
+    }
+    if (!settled) for (const a of state.sim) {
+      if (a.fixed) continue;
+      a.pos.x += a.vel.x * 0.55; a.pos.y += a.vel.y * 0.55; a.pos.z += a.vel.z * 0.55;
+      a.vel.x *= 0.82; a.vel.y *= 0.82; a.vel.z *= 0.82;
+    }
+    alpha *= 0.994;
+    // Sync visuals
+    for (const sn of state.sim) {
+      const v = visuals.get(sn.id); if (!v) continue;
+      v.mesh.position.set(sn.pos.x, sn.pos.y, sn.pos.z);
+      const want = sn.id === selectedId ? 1.45 : 1;
+      const s = v.mesh.scale.x + (want - v.mesh.scale.x) * 0.2;
+      v.mesh.scale.setScalar(s);
+      if (v.ring) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
+    }
+    if (particles) particles.rotation.y += 0.0006;
+    // Tube geometry is re-uploaded every other frame while the layout
+    // settles, then once more on the final frame, instead of per frame.
+    if (!settled && (frameCount & 1) === 0) syncEdges();
+    if (settled && !wasSettled) syncEdges();
+    wasSettled = settled;
+    frameCount++;
+    // Camera fly
+    if (fly) {
+      const sn = state.sim.find(n => n.id === fly!.id);
+      if (!sn) { fly = null; }
+      else {
+        fly.t = Math.min(1, fly.t + 0.02);
+        const e = 1 - Math.pow(1 - fly.t, 3);
+        const { dir } = fly;
+        controls.target.lerp(new THREE.Vector3(sn.pos.x, sn.pos.y, sn.pos.z), e * 0.2 + 0.06);
+        camera.position.lerp(new THREE.Vector3(sn.pos.x + dir.x * 7, sn.pos.y + dir.y * 7, sn.pos.z + dir.z * 7), e * 0.2 + 0.06);
+        if (fly.t >= 1) fly = null;
+      }
+    }
+    controls.update();
+    renderer.render(scene, camera);
+    if (alive) raf = requestAnimationFrame(tick);
+  }
+
+  // Picking + dragging
+  const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+  let downX = 0, downY = 0, dragged: SimNode | null = null;
+  const toSim = (o: InstanceType<typeof THREE.Object3D>) => state.sim.find(n => n.id === o.userData.id && !n.ghost && !n.context);
+  renderer.domElement.onpointerdown = e => {
+    downX = e.clientX; downY = e.clientY; fly = null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hit = ray.intersectObjects([...visuals.values()].map(v => v.mesh))[0];
+    if (hit) { dragged = toSim(hit.object) ?? null; if (dragged) { dragged.fixed = true; controls.enabled = false; } }
+  };
+  renderer.domElement.onpointermove = e => {
+    if (!dragged) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const t = ray.ray.closestPointToPoint(new THREE.Vector3(dragged.pos.x, dragged.pos.y, dragged.pos.z), new THREE.Vector3());
+    dragged.pos = { x: t.x, y: t.y, z: t.z };
+    dragged.vel = { x: 0, y: 0, z: 0 };
+    alpha = Math.max(alpha, 0.4);
+  };
+  renderer.domElement.onpointerup = e => {
+    const wasDrag = dragged;
+    if (dragged) { dragged.fixed = false; dragged = null; controls.enabled = true; }
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+    if (wasDrag && !wasDrag.ghost) { onSelect(wasDrag.id); return; }
+    const rect = renderer.domElement.getBoundingClientRect();
+    ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hit = ray.intersectObjects([...visuals.values()].map(v => v.mesh))[0];
+    if (hit && !hit.object.userData.ghost) onSelect(hit.object.userData.id);
+  };
+  renderer.domElement.onpointercancel = () => { if (dragged) { dragged.fixed = false; dragged = null; controls.enabled = true; } };
+
+  const resize = () => {
+    const w = mount.clientWidth, h = mount.clientHeight;
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(mount);
+  try {
+    resize();
+    rebuild(options);
+    tick();
+  } catch (error) {
+    ro.disconnect(); renderer.dispose();
+    throw error;
+  }
+
+  return {
+    update(opts) { rebuild(opts); },
+    flyTo(id) {
+      if (!state.sim.some(n => n.id === id)) return;
+      const dir = camera.position.clone().sub(controls.target).normalize();
+      fly = { id, dir: { x: dir.x, y: dir.y, z: dir.z }, t: 0 };
+    },
+    positionOf(id) { const sn = state.sim.find(n => n.id === id); return sn ? { ...sn.pos } : null; },
+    dispose() {
+      alive = false; cancelAnimationFrame(raf); ro.disconnect(); controls.dispose();
+      disposeEdgeGeometries();
+      resources.forEach(r => r.dispose()); renderer.dispose(); renderer.domElement.remove();
+    },
+  };
+}

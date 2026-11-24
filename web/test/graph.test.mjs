@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { nodeCaption, neighborhood, trace } from '../src/graph.ts';
+import { diffVersions, isInferredEdge, nodeCaption, neighborhood, trace } from '../src/graph.ts';
 
 const demo = JSON.parse(readFileSync(new URL('../../examples/demo.bundle.json', import.meta.url), 'utf8'));
 const version = demo.versions.find(({id}) => id === 'v2');
@@ -57,4 +57,24 @@ test('context must be a bounded single line of Unicode scalar values',()=>{
   for(const raw of [null,{},' ','\tQueue','Queue\n','Queue\u2028draft','Queue\u2029draft','\ud800','\u{1F6F6}'.repeat(121)])
     assert.equal(qualify(raw),'Review');
   assert.equal(qualify('\u{1F6F6}'.repeat(120)),'Review · '+'\u{1F6F6}'.repeat(120));
+});
+
+test('inferred edges stay opt-in and never implied by relation type',()=>{
+  assert.equal(isInferredEdge({from:'a',to:'b',type:'dependsOn'}),false);
+  assert.equal(isInferredEdge({from:'a',to:'b',type:'affects'}),false);
+  assert.equal(isInferredEdge({from:'a',to:'b',type:'affects',inferred:true}),true);
+});
+
+test('version diff reports added, removed and changed objects by stable id',()=>{
+  const node=(id,extra={})=>({id,label:id,kind:'target',...extra});
+  const v1={id:'v1',label:'One',nodes:[node('a'),node('b'),node('c',{label:'Old C'})],edges:[{from:'a',to:'b',type:'calls'},{from:'b',to:'c',type:'calls'}]};
+  const v2={id:'v2',label:'Two',nodes:[node('a'),node('c',{label:'New C'}),node('d')],edges:[{from:'a',to:'c',type:'calls'}]};
+  const diff=diffVersions(v1,v2);
+  assert.deepEqual(diff.added,['d']);
+  assert.deepEqual(diff.removed,['b']);
+  assert.deepEqual(diff.changed,['c']);
+  assert.deepEqual(diff.addedEdges,[{from:'a',to:'c',type:'calls'}]);
+  assert.deepEqual(diff.removedEdges,[{from:'a',to:'b',type:'calls'},{from:'b',to:'c',type:'calls'}]);
+  const empty=diffVersions(v2,v2);
+  assert.equal(empty.added.length+empty.removed.length+empty.changed.length+empty.addedEdges.length+empty.removedEdges.length,0);
 });

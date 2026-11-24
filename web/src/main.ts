@@ -5,8 +5,9 @@ import { explicitNodeLinks, resolveCanvasIntent, type CanvasTool } from './canva
 import { hotspotPercent, readCapture } from './capture';
 import { createFinding, type FindingAnchor, type FindingInput } from './finding';
 import { assemble, fixtureCore, isAssemblySnapshot, type AssemblyRun, type Cell } from './assembly';
-import { displayContextLabel, edgeColor, edgeGroup, group, isRecord, neighborhood, nodeCaption, nodeColor, trace, type GraphFilter, type Node, type Version } from './graph';
+import { displayContextLabel, diffVersions, edgeColor, edgeGroup, group, isInferredEdge, isRecord, neighborhood, nodeCaption, nodeColor, trace, type Edge, type GraphFilter, type Node, type Version } from './graph';
 import type { CameraPreset, Scene3DController } from './scene3d';
+import { createSpace, type SpaceDiff, type SpaceHandle, type SpaceOptions } from './space';
 
 type BundleVersion = Version & { capture?: unknown };
 type Bundle = { schemaVersion: number; versions: BundleVersion[] };
@@ -17,7 +18,8 @@ const esc = (s: unknown = '') => (typeof s === 'string' ? s : '').replace(/[&<>"
 let bundle: Bundle;
 let version: BundleVersion;
 let selected = '';
-let mode = 'html';
+let mode = 'space';
+let spaceHandle: SpaceHandle | undefined, spaceCompare = '', tourIndex = -1, tourSteps: { id: string; title: string; detail: string }[] = [], protoObserver: ResizeObserver | undefined;
 let filter: GraphFilter = 'all';
 let previewMode: string | null = null;
 let canvasTool: CanvasTool = 'use';
@@ -48,7 +50,8 @@ app.innerHTML = `
       </div>
 
       <nav class="hud-pill hud-top-center" aria-label="Preview format">
-        <button type="button" data-mode="html" class="active">Preview</button>
+        <button type="button" data-mode="space" class="active">3D Space</button>
+        <button type="button" data-mode="html">Preview</button>
         <button type="button" data-mode="logic">2D Logic</button>
         <button type="button" data-mode="context">3D Context</button>
         <button type="button" data-mode="flow">Flow</button>
@@ -178,7 +181,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-inspector-tab]').forEach(btn
 
 window.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
-  if (mode === 'html' && canvasTool === 'mark') {
+  if ((mode === 'html' || mode === 'space') && canvasTool === 'mark') {
     canvasTool = 'select';
     renderBottomDock();
     if (canRunAssembly()) renderAssembly();
@@ -353,7 +356,7 @@ function wireAssembly() {
 }
 
 function activateCanvas(id?: string, action?: () => void) {
-  if (mode !== 'html') return;
+  if (mode !== 'html' && mode !== 'space') return;
   const intent = resolveCanvasIntent(canvasTool, !!action && canRunAssembly());
   if (intent === 'run') {
     action?.();
@@ -384,7 +387,7 @@ function activateCanvas(id?: string, action?: () => void) {
 }
 
 function renderBottomDock() {
-  if (mode === 'html') {
+  if (mode === 'html' || mode === 'space') {
     setRuntimePopoverOpen(false);
     const runnable = canRunAssembly();
     if (!runnable && canvasTool === 'use') canvasTool = 'select';
@@ -475,16 +478,16 @@ function renderBottomDock() {
   `;
 }
 
-function renderCapture() {
+function renderCapture(mount: HTMLElement = viewer) {
   const capture = readCapture(version.capture, version.nodes);
   if (!capture) {
-    viewer.innerHTML = '<div class="artboard-stage"><div class="artboard-card empty-card">This capture is invalid. No image or hotspots are shown.</div></div>';
+    mount.innerHTML = '<div class="artboard-stage"><div class="artboard-card empty-card">This capture is invalid. No image or hotspots are shown.</div></div>';
     return;
   }
   const nodes = new Map(version.nodes.map(node => [node.id, node]));
   const hotspots = capture.hotspots.map(box => ({ box, node: nodes.get(box.nodeId)! }));
   const contextual = hotspots.filter(({ node }) => displayContextLabel(node.contextLabel));
-  viewer.innerHTML = `<div class="artboard-stage">
+  mount.innerHTML = `<div class="artboard-stage">
     <div class="artboard-card capture-card">
       <p id="capture-status" class="capture-status" role="status">Captured frame · ${capture.hotspots.length ? 'Select a mapped region' : 'No mapped regions'}</p>
       <div id="capture-frame" style="aspect-ratio:${capture.width}/${capture.height}">
@@ -503,13 +506,13 @@ function renderCapture() {
       </div>` : ''}
     </div>
   </div>`;
-  const image = viewer.querySelector<HTMLImageElement>('#capture-image')!;
+  const image = mount.querySelector<HTMLImageElement>('#capture-image')!;
   const showImageError = () => {
     if (!image.isConnected) return;
-    viewer.querySelector<HTMLElement>('#capture-frame')!.hidden = true;
-    const captions = viewer.querySelector<HTMLElement>('#capture-captions');
+    mount.querySelector<HTMLElement>('#capture-frame')!.hidden = true;
+    const captions = mount.querySelector<HTMLElement>('#capture-captions');
     if (captions) captions.hidden = true;
-    viewer.querySelector('#capture-status')!.textContent = 'The stored screenshot could not be decoded. No hotspots are shown.';
+    mount.querySelector('#capture-status')!.textContent = 'The stored screenshot could not be decoded. No hotspots are shown.';
   };
   image.onerror = showImageError;
   if (image.complete && image.naturalWidth === 0) showImageError();
@@ -545,6 +548,11 @@ function choose(id: string, openDetails = false) {
       b.setAttribute('aria-pressed', String(b.dataset.camPreset === 'focus')));
     scene3D?.rebuild(currentGraph(), selected, 'focus');
   }
+  if (changed && mode === 'space') {
+    renderRelationships();
+    spaceHandle?.update(spaceOptions());
+    spaceHandle?.flyTo(selected);
+  }
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
   if (source && !source.isConnected && focusRegion) {
     Array.from(focusRegion.querySelectorAll<HTMLElement | SVGElement>('[data-node]')).find(el => el.dataset.node === id)?.focus();
@@ -556,7 +564,7 @@ function choose(id: string, openDetails = false) {
 
 function wire() {
   document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action])').forEach(el => {
-    el.onclick = () => (mode === 'html' && viewer.contains(el) ? activateCanvas(el.dataset.node) : choose(el.dataset.node!, true));
+    el.onclick = () => ((mode === 'html' || mode === 'space') && viewer.contains(el) ? activateCanvas(el.dataset.node) : choose(el.dataset.node!, true));
   });
 }
 
@@ -615,9 +623,9 @@ function renderDetail() {
 
   directLinksMount.innerHTML = `
     <h3>Incoming links (${incoming.length})</h3>
-    <div class="path">${incoming.map(edge => linkButton(edge.from, edge.type)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
+    <div class="path">${incoming.map(edge => linkButton(edge.from, `${edge.type}${isInferredEdge(edge) ? ' · inferred' : ''}`)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
     <h3>Outgoing links (${outgoing.length})</h3>
-    <div class="path">${outgoing.map(edge => linkButton(edge.to, edge.type)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
+    <div class="path">${outgoing.map(edge => linkButton(edge.to, `${edge.type}${isInferredEdge(edge) ? ' · inferred' : ''}`)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
   `;
   wire();
 }
@@ -752,7 +760,7 @@ function renderRelationships() {
   if (scope) scope.textContent = `${nodes.length} nodes · ${edges.length} edges${limited ? ' · partial' : ''}`;
   const relMount = document.querySelector('#graph-relationships');
   if (relMount) {
-    relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
+    relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${isInferredEdge(e) ? ' · inferred' : ''} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
   }
   wire();
 }
@@ -803,7 +811,7 @@ function renderLogicMap() {
       }
     }
   }
-  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${s.color}" stroke-opacity="${s.active ? '0.92' : '0.45'}" stroke-width="${s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}</text></g>`).join('');
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${s.color}" stroke-opacity="${s.active ? '0.92' : isInferredEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isInferredEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${isInferredEdge(s.e) ? ' · inferred' : ''}</text></g>`).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
   const cards = nodes.map(n => {
@@ -833,6 +841,7 @@ async function renderView() {
   const gen = generation;
   scene3D?.dispose();
   scene3D = undefined;
+  disposeSpace();
   viewer.className = `canvas-stage mode-${mode}`;
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', (b as HTMLElement).dataset.mode === mode));
 
@@ -854,33 +863,9 @@ async function renderView() {
   if (mode === 'html') {
     if (version.capture != null) {
       renderCapture();
-    } else if (canRunAssembly()) {
-      const hero = nodeFor(0);
-      const cta = nodeFor(1);
-      const flow = nodeFor(2);
-      viewer.innerHTML = `<div class="artboard-stage">
-        <div class="artboard-card mock">
-          <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
-          <button type="button" class="hero-anchor canvas-pin-target" data-node="${esc(hero?.id || '')}"><span class="anchor-label">${esc(hero?.id || 'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label || 'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
-          <section class="assembly-workbench" aria-label="Runnable assembly">
-            <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
-            <div class="assembly-actions">
-              <button type="button" class="mock-cta canvas-pin-target" id="run-assembly" data-canvas-action data-node="${esc(cta?.id || '')}">${esc(cta?.label || 'Auto-assemble')}</button>
-              <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
-              <button type="button" class="assembly-control" id="inspect-logic" data-canvas-action data-node="${esc(cta?.id || '')}">Inspect Logic ↗</button>
-            </div>
-            <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
-          </section>
-          <button type="button" class="mock-card canvas-pin-target" data-node="${esc(flow?.id || '')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label || 'Review before you publish')}</strong><span>${version.id === 'v1' ? 'Confirm placement → Check the join' : 'Validate edge contact → Confirm placement'}</span></button>
-          <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
-        </div>
-      </div>`;
-      wireAssembly();
     } else {
-      viewer.innerHTML = `<div class="artboard-stage">
-        <div class="artboard-card mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
-        ${targets.map(target => `<button type="button" class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description || target.id)}</span></button>`).join('')}</div>
-      </div>`;
+      viewer.innerHTML = `<div class="artboard-stage">${artifactCardMarkup()}</div>`;
+      if (canRunAssembly()) wireAssembly();
     }
     renderBottomDock();
   }
@@ -936,6 +921,10 @@ async function renderView() {
     renderLogicMap();
   }
 
+  if (mode === 'space') {
+    await renderSpaceView(gen);
+  }
+
   if (mode === 'context') {
     viewer.innerHTML = '<div id="scene" class="scene-full"></div>';
     renderRelationships();
@@ -970,6 +959,175 @@ document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b => {
     void renderView();
   };
 });
+
+function spaceDiff() {
+  const other = spaceCompare ? bundle.versions.find(v => v.id === spaceCompare && v.id !== version.id) : undefined;
+  if (!other) return null;
+  const d = diffVersions(other, version);
+  const visible = new Set(currentGraph().nodes.map(n => n.id));
+  const addedEdges = d.addedEdges.filter(e => filter === 'all' || edgeGroup(e) === filter);
+  const addedPaths = new Set(addedEdges.map(e => `${e.from}→${e.to}→${e.type}`));
+  // A link whose only change is the inferred flag appears as added+removed on
+  // the same path; keep the new-state link and drop the overlapping old one.
+  const removedEdges = d.removedEdges.filter(e => (filter === 'all' || edgeGroup(e) === filter) && !addedPaths.has(`${e.from}→${e.to}→${e.type}`));
+  const flippedEdges = addedEdges.filter(a => d.removedEdges.some(r => r.from === a.from && r.to === a.to && r.type === a.type));
+  const contextIds = new Set([...removedEdges, ...addedEdges].flatMap(e => [e.from, e.to]));
+  const ghostIds = new Set(d.removed.filter(id => !visible.has(id)));
+  const context = new Set([...contextIds].filter(id => !visible.has(id) && !ghostIds.has(id)));
+  return { other, d, addedEdges, removedEdges, flippedEdges, diff: { added: new Set(d.added), removed: new Set(d.removed), changed: new Set(d.changed), addedEdges, removedEdges, ghosts: other.nodes.filter(n => ghostIds.has(n.id)), context: version.nodes.filter(n => context.has(n.id)) } as SpaceDiff };
+}
+
+function artifactCardMarkup() {
+  const targets = version.nodes.filter(n => n.kind === 'target');
+  if (canRunAssembly()) {
+    const hero = nodeFor(0);
+    const cta = nodeFor(1);
+    const flow = nodeFor(2);
+    return `<div class="artboard-card mock">
+      <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
+      <button type="button" class="hero-anchor canvas-pin-target" data-node="${esc(hero?.id || '')}"><span class="anchor-label">${esc(hero?.id || 'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label || 'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
+      <section class="assembly-workbench" aria-label="Runnable assembly">
+        <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
+        <div class="assembly-actions">
+          <button type="button" class="mock-cta canvas-pin-target" id="run-assembly" data-canvas-action data-node="${esc(cta?.id || '')}">${esc(cta?.label || 'Auto-assemble')}</button>
+          <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
+          <button type="button" class="assembly-control" id="inspect-logic" data-canvas-action data-node="${esc(cta?.id || '')}">Inspect Logic ↗</button>
+        </div>
+        <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
+      </section>
+      <button type="button" class="mock-card canvas-pin-target" data-node="${esc(flow?.id || '')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label || 'Review before you publish')}</strong><span>${version.id === 'v1' ? 'Confirm placement → Check the join' : 'Validate edge contact → Confirm placement'}</span></button>
+      <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
+    </div>`;
+  }
+  return `<div class="artboard-card mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
+    ${targets.map(target => `<button type="button" class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description || target.id)}</span></button>`).join('')}</div>`;
+}
+
+function spaceOptions(): SpaceOptions {
+  const { nodes, edges } = currentGraph();
+  return { nodes, edges, selected, diff: spaceDiff()?.diff ?? null, onSelect: id => activateCanvas(id) };
+}
+
+function updateTourButton() {
+  const btn = viewer.querySelector<HTMLButtonElement>('#space-tour');
+  if (!btn) return;
+  const s = spaceDiff();
+  const count = s ? s.d.added.length + s.d.removed.length + s.d.changed.length + s.addedEdges.length + s.removedEdges.length : 0;
+  btn.hidden = !count;
+  btn.textContent = `Walk through ${count} change${count === 1 ? '' : 's'}`;
+  syncProtoTop();
+}
+
+function syncProtoTop() {
+  const hud = viewer.querySelector<HTMLElement>('.space-hud'), proto = viewer.querySelector<HTMLElement>('.space-proto');
+  if (hud && proto) {
+    const top = hud.offsetTop + hud.offsetHeight + 10;
+    proto.style.top = `${top}px`;
+    proto.style.maxHeight = `calc(100% - ${top + 70}px)`;
+  }
+}
+
+function renderTourStep(dir: number) {
+  tourIndex = Math.min(tourSteps.length - 1, Math.max(0, tourIndex + dir));
+  const step = tourSteps[tourIndex];
+  if (!step) return;
+  const bar = viewer.querySelector<HTMLElement>('#space-tour-bar')!;
+  bar.hidden = false;
+  bar.innerHTML = `<span>${tourIndex + 1}/${tourSteps.length} · <b>${esc(step.title)}</b> — ${esc(step.detail)}</span>
+    <button type="button" data-tour="prev" ${tourIndex === 0 ? 'disabled' : ''}>← Prev</button>
+    <button type="button" data-tour="next" ${tourIndex === tourSteps.length - 1 ? 'disabled' : ''}>Next →</button>
+    <button type="button" data-tour="close">End</button>`;
+  bar.querySelectorAll<HTMLButtonElement>('[data-tour]').forEach(b => b.onclick = () => {
+    if (b.dataset.tour === 'close') { bar.hidden = true; tourIndex = -1; tourSteps = []; return; }
+    renderTourStep(b.dataset.tour === 'next' ? 1 : -1);
+  });
+  if (version.nodes.some(n => n.id === step.id)) choose(step.id);
+  spaceHandle?.flyTo(step.id);
+}
+
+function startTour() {
+  const s = spaceDiff();
+  if (!s) return;
+  const { other, d } = s;
+  const cap = (id: string) => nodeCaption(version.nodes.find(n => n.id === id) ?? other.nodes.find(n => n.id === id) ?? { label: id });
+  const link = (e: Edge) => `${cap(e.from)} → ${cap(e.to)} · ${e.type}${isInferredEdge(e) ? ' · inferred' : ''}`;
+  tourSteps = [
+    ...d.added.map(id => ({ id, title: 'Added', detail: `${cap(id)} is new in ${version.label}.` })),
+    ...d.changed.map(id => ({ id, title: 'Changed', detail: `${cap(id)} differs from ${other.label}.` })),
+    ...d.removed.map(id => ({ id, title: 'Removed', detail: `${cap(id)} existed in ${other.label} only.` })),
+    ...s.addedEdges.filter(e => !s.flippedEdges.includes(e)).map(e => ({ id: e.from, title: 'New link', detail: `${link(e)} is new in ${version.label}.` })),
+    ...s.removedEdges.map(e => ({ id: e.from, title: 'Removed link', detail: `${link(e)} existed in ${other.label} only.` })),
+    ...s.flippedEdges.map(e => ({ id: e.from, title: 'Inference changed', detail: `${link(e)} — ${isInferredEdge(e) ? `confirmed in ${other.label}` : `inferred in ${other.label}`}.` })),
+  ];
+  tourIndex = -1;
+  renderTourStep(1);
+}
+
+async function renderSpaceView(gen: number) {
+  tourIndex = -1; tourSteps = []; protoObserver?.disconnect(); protoObserver = undefined;
+  const others = bundle.versions.filter(v => v.id !== version.id);
+  if (!others.some(v => v.id === spaceCompare)) spaceCompare = '';
+  const targets = version.nodes.filter(n => n.kind === 'target');
+  viewer.innerHTML = `<div class="space-shell">
+    <div id="space-scene"></div>
+    <div class="space-hud">
+      <label>Relationships <select id="graph-filter"><option value="all">All</option><option value="logic">Logic</option><option value="evidence">Development Evidence</option></select></label>
+      <span id="graph-scope"></span>
+      ${others.length ? `<label>Compare with <select id="space-compare"><option value="">Off</option>${others.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('')}</select></label>` : ''}
+      <button type="button" id="space-tour" hidden></button>
+    </div>
+    <section class="space-proto" aria-label="Mapped product prototype">
+      <header class="canvas-frame-head"><span>PRODUCT PROTOTYPE</span><b>${esc(version.label)}</b><button type="button" id="space-proto-toggle" aria-label="Collapse prototype">–</button></header>
+      <div class="space-proto-body"></div>
+    </section>
+    <div id="space-tour-bar" role="status" hidden></div>
+  </div>`;
+  const filterSelect = viewer.querySelector<HTMLSelectElement>('#graph-filter')!;
+  filterSelect.value = filter;
+  const resetTour = () => { tourIndex = -1; tourSteps = []; viewer.querySelector<HTMLElement>('#space-tour-bar')!.hidden = true; };
+  filterSelect.onchange = () => {
+    filter = filterSelect.value as GraphFilter;
+    resetTour();
+    spaceHandle?.update(spaceOptions());
+    updateTourButton();
+    renderRelationships();
+    choose(selected);
+  };
+  const compare = viewer.querySelector<HTMLSelectElement>('#space-compare');
+  if (compare) {
+    compare.value = spaceCompare;
+    compare.onchange = () => { spaceCompare = compare.value; resetTour(); spaceHandle?.update(spaceOptions()); updateTourButton(); renderRelationships(); };
+  }
+  const body = viewer.querySelector<HTMLElement>('.space-proto-body')!;
+  if (version.capture != null) renderCapture(body);
+  else {
+    body.innerHTML = artifactCardMarkup();
+    if (canRunAssembly()) wireAssembly();
+  }
+  renderBottomDock();
+  viewer.querySelector<HTMLButtonElement>('#space-proto-toggle')!.onclick = () => {
+    const proto = viewer.querySelector<HTMLElement>('.space-proto')!;
+    const collapsed = proto.classList.toggle('collapsed');
+    viewer.querySelector<HTMLButtonElement>('#space-proto-toggle')!.textContent = collapsed ? '+' : '–';
+  };
+  viewer.querySelector<HTMLButtonElement>('#space-tour')!.onclick = startTour;
+  updateTourButton();
+  renderRelationships();
+  wire();
+  const mount = viewer.querySelector<HTMLElement>('#space-scene')!;
+  try {
+    const hud = viewer.querySelector<HTMLElement>('.space-hud');
+    if (hud) { protoObserver = new ResizeObserver(syncProtoTop); protoObserver.observe(hud); }
+    const handle = await createSpace(mount, spaceOptions());
+    if (gen !== generation) { handle.dispose(); return; }
+    spaceHandle = handle;
+    if (selected) spaceHandle.flyTo(selected);
+  } catch {
+    if (gen === generation) mount.innerHTML = '<div class="empty">3D rendering is unavailable in this browser. The relationship list and prototype overlay remain usable.</div>';
+  }
+}
+
+const disposeSpace = () => { spaceHandle?.dispose(); spaceHandle = undefined; protoObserver?.disconnect(); protoObserver = undefined; };
 
 document.querySelector<HTMLSelectElement>('#version')!.onchange = e => {
   if (!bundle) return;

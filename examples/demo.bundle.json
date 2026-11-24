@@ -212,7 +212,8 @@
         {
           "from": "target:flow-review",
           "to": "decision:placement",
-          "type": "derivedFrom"
+          "type": "derivedFrom",
+          "inferred": true
         },
         {
           "from": "target:flow-review",
