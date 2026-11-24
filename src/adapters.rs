@@ -296,16 +296,27 @@ fn redact_kv(input: &str) -> String {
             while j < out.len() && matches!(bytes[j], b' ' | b'\t') {
                 j += 1;
             }
-            if j < out.len() && matches!(bytes[j], b'"' | b'\'') {
+            let quote = if j < out.len() && matches!(bytes[j], b'"' | b'\'') {
+                let q = bytes[j];
                 j += 1;
-            }
+                Some(q)
+            } else {
+                None
+            };
             let start = j;
             // Walk whole chars: a byte-level whitespace check would stop
             // mid-codepoint (e.g. at the second byte of 'à') and the
             // replace_range would panic on the non-boundary index.
+            // A quoted value ends at its closing quote — whitespace
+            // inside the quotes is part of the secret, not a boundary.
             while j < out.len() {
                 let c = out[j..].chars().next().unwrap();
-                if matches!(c, '"' | '\'' | ',' | ';' | ')' | '}') || c.is_whitespace() {
+                let end = if let Some(q) = quote {
+                    c == q as char
+                } else {
+                    matches!(c, '"' | '\'' | ',' | ';' | ')' | '}') || c.is_whitespace()
+                };
+                if end {
                     break;
                 }
                 j += c.len_utf8();
@@ -415,6 +426,7 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
         ..NativeIds::default()
     };
     let item_type = str_field(item, "type").unwrap_or_default();
+    let item_key = str_field(item, "id").unwrap_or("");
     // A salted draft is one of several records for one event (a
     // multi-file patch): keep a compact raw so N files do not retain
     // N copies of the whole event for id generation.
@@ -507,7 +519,7 @@ fn codex_item_record(item: &Value, line: u64, raw: &str, turn: u64, session: Opt
                         path: redact(&path),
                         revision: str_field(&change, "revision").map(str::to_owned),
                     }),
-                    &path,
+                    &format!("{item_key}:{path}"),
                 ));
             }
         }
@@ -651,7 +663,10 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
         // A `file` part is an attachment the user shared, not an edit.
         "file" => {}
         "patch" => {
-            // OpenCode lists every patched path under `files`.
+            // OpenCode lists every patched path under `files`. The salt
+            // includes the part id so two patches on the same path and
+            // line still mint distinct rec ids.
+            let part_key = str_field(part, "id").unwrap_or("");
             let paths: Vec<String> = part
                 .get("files")
                 .and_then(Value::as_array)
@@ -673,7 +688,7 @@ fn opencode_part_record(part: &Value, message: Option<&Value>, line: u64, raw: &
                         path: redact(&path),
                         revision: str_field(part, "hash").map(str::to_owned),
                     }),
-                    &path,
+                    &format!("{part_key}:{path}"),
                 ));
             }
         }
@@ -1075,5 +1090,23 @@ mod tests {
             redact("/Users/alice wrote /Users/bob/f.txt"),
             "/Users/… wrote /Users/…/f.txt"
         );
+        // Whitespace inside a quoted value is part of the secret.
+        assert_eq!(redact("token=\"ab\u{a0}cd\""), "token=\"[redacted]\"");
+    }
+
+    #[test]
+    fn same_path_patches_get_distinct_ids() {
+        let mut sink = Sink::new();
+        for id in ["prt_1", "prt_2"] {
+            let part = serde_json::json!({"id": id, "type": "patch", "files": [{"path": "src/a.rs"}]});
+            let raw = part.to_string();
+            opencode_part_record(&part, None, 0, &raw, &mut sink);
+        }
+        let ids: Vec<_> = sink
+            .drafts
+            .iter()
+            .map(|d| record_id("opencode-export", d.line, &d.raw, &d.salt))
+            .collect();
+        assert_ne!(ids[0], ids[1]);
     }
 }
