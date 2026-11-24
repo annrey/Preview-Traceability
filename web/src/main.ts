@@ -528,6 +528,7 @@ function choose(id: string, openDetails = false) {
   if (changed && mode === 'space') {
     renderRelationships();
     spaceHandle?.update(spaceOptions());
+    spaceHandle?.flyTo(selected);
   }
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
   if (source && !source.isConnected && focusRegion) {
@@ -597,9 +598,9 @@ function renderDetail() {
 
   directLinksMount.innerHTML = `
     <h3>Incoming links (${incoming.length})</h3>
-    <div class="path">${incoming.map(edge => linkButton(edge.from, edge.type)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
+    <div class="path">${incoming.map(edge => linkButton(edge.from, `${edge.type}${isInferredEdge(edge) ? ' · inferred' : ''}`)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
     <h3>Outgoing links (${outgoing.length})</h3>
-    <div class="path">${outgoing.map(edge => linkButton(edge.to, edge.type)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
+    <div class="path">${outgoing.map(edge => linkButton(edge.to, `${edge.type}${isInferredEdge(edge) ? ' · inferred' : ''}`)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
   `;
   wire();
 }
@@ -734,7 +735,7 @@ function renderRelationships() {
   if (scope) scope.textContent = `${nodes.length} nodes · ${edges.length} edges${limited ? ' · 2-hop' : ''}`;
   const relMount = document.querySelector('#graph-relationships');
   if (relMount) {
-    relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
+    relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${isInferredEdge(e) ? ' · inferred' : ''} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
   }
   wire();
 }
@@ -761,7 +762,7 @@ function renderLogicMap() {
     const by = b.y + delta + (self ? 8 : 0);
     const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta;
     const active = e.from === selected || e.to === selected;
-    return `<g class="map-edge ${active ? 'is-active' : ''}"><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity="${active ? '0.92' : '0.45'}" stroke-width="${active ? '1.8' : '1.25'}" ${edgeGroup(e) === 'evidence' ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}</text></g>`;
+    return `<g class="map-edge ${active ? 'is-active' : ''}"><title>${esc(e.from)} ${esc(e.type)} ${esc(e.to)}</title><path d="M${ax} ${ay} C${bend} ${ay},${bend} ${by},${bx} ${by}" fill="none" stroke="${color}" stroke-opacity="${active ? '0.92' : '0.45'}" stroke-width="${active ? '1.8' : '1.25'}" ${edgeGroup(e) === 'evidence' || isInferredEdge(e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${bend}" y="${labelY}" text-anchor="middle" fill="${color}">${esc(e.type)}${isInferredEdge(e) ? ' · inferred' : ''}</text></g>`;
   }).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
@@ -813,33 +814,9 @@ async function renderView() {
   if (mode === 'html') {
     if (version.capture != null) {
       renderCapture();
-    } else if (canRunAssembly()) {
-      const hero = nodeFor(0);
-      const cta = nodeFor(1);
-      const flow = nodeFor(2);
-      viewer.innerHTML = `<div class="artboard-stage">
-        <div class="artboard-card mock">
-          <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
-          <button type="button" class="hero-anchor canvas-pin-target" data-node="${esc(hero?.id || '')}"><span class="anchor-label">${esc(hero?.id || 'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label || 'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
-          <section class="assembly-workbench" aria-label="Runnable assembly">
-            <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
-            <div class="assembly-actions">
-              <button type="button" class="mock-cta canvas-pin-target" id="run-assembly" data-canvas-action data-node="${esc(cta?.id || '')}">${esc(cta?.label || 'Auto-assemble')}</button>
-              <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
-              <button type="button" class="assembly-control" id="inspect-logic" data-canvas-action data-node="${esc(cta?.id || '')}">Inspect Logic ↗</button>
-            </div>
-            <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
-          </section>
-          <button type="button" class="mock-card canvas-pin-target" data-node="${esc(flow?.id || '')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label || 'Review before you publish')}</strong><span>${version.id === 'v1' ? 'Confirm placement → Check the join' : 'Validate edge contact → Confirm placement'}</span></button>
-          <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
-        </div>
-      </div>`;
-      wireAssembly();
     } else {
-      viewer.innerHTML = `<div class="artboard-stage">
-        <div class="artboard-card mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
-        ${targets.map(target => `<button type="button" class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description || target.id)}</span></button>`).join('')}</div>
-      </div>`;
+      viewer.innerHTML = `<div class="artboard-stage">${artifactCardMarkup()}</div>`;
+      if (canRunAssembly()) wireAssembly();
     }
     renderBottomDock();
   }
@@ -951,6 +928,32 @@ function spaceDiff() {
   return { other, d, addedEdges, removedEdges, flippedEdges, diff: { added: new Set(d.added), removed: new Set(d.removed), changed: new Set(d.changed), addedEdges, removedEdges, ghosts: other.nodes.filter(n => ghostIds.has(n.id)), context: version.nodes.filter(n => context.has(n.id)) } as SpaceDiff };
 }
 
+function artifactCardMarkup() {
+  const targets = version.nodes.filter(n => n.kind === 'target');
+  if (canRunAssembly()) {
+    const hero = nodeFor(0);
+    const cta = nodeFor(1);
+    const flow = nodeFor(2);
+    return `<div class="artboard-card mock">
+      <div class="mock-nav"><strong>◈ ASSEMBLY LAB</strong><span>Product &nbsp; Journal &nbsp; Company</span></div>
+      <button type="button" class="hero-anchor canvas-pin-target" data-node="${esc(hero?.id || '')}"><span class="anchor-label">${esc(hero?.id || 'unmapped')}</span><span class="pill">LIVE DEMO / SYNTHETIC FIXTURE</span><h2>${esc(hero?.label || 'Assembly workbench')}<span>.</span></h2><p>Fit a new part to the core without moving any installed cell.</p></button>
+      <section class="assembly-workbench" aria-label="Runnable assembly">
+        <ul id="assembly-board" class="assembly-board" aria-label="Installed grid cells"></ul>
+        <div class="assembly-actions">
+          <button type="button" class="mock-cta canvas-pin-target" id="run-assembly" data-canvas-action data-node="${esc(cta?.id || '')}">${esc(cta?.label || 'Auto-assemble')}</button>
+          <button type="button" class="assembly-control" id="reset-assembly">Reset</button>
+          <button type="button" class="assembly-control" id="inspect-logic" data-canvas-action data-node="${esc(cta?.id || '')}">Inspect Logic ↗</button>
+        </div>
+        <section id="runtime-observations" class="runtime-observations" aria-label="Runtime observations" aria-live="polite"></section>
+      </section>
+      <button type="button" class="mock-card canvas-pin-target" data-node="${esc(flow?.id || '')}"><span>01 — RESEARCH TO RELEASE</span><strong>${esc(flow?.label || 'Review before you publish')}</strong><span>${version.id === 'v1' ? 'Confirm placement → Check the join' : 'Validate edge contact → Confirm placement'}</span></button>
+      <div class="mock-bottom">STABLE ANCHORS. VISIBLE DECISIONS.<span>${esc(version.label)}</span></div>
+    </div>`;
+  }
+  return `<div class="artboard-card mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2><p>Select a recorded target to inspect it. This view does not execute imported project code.</p>
+    ${targets.map(target => `<button type="button" class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description || target.id)}</span></button>`).join('')}</div>`;
+}
+
 function spaceOptions(): SpaceOptions {
   const { nodes, edges } = currentGraph();
   return { nodes, edges, selected, diff: spaceDiff()?.diff ?? null, onSelect: id => activateCanvas(id) };
@@ -1049,9 +1052,10 @@ async function renderSpaceView(gen: number) {
   const body = viewer.querySelector<HTMLElement>('.space-proto-body')!;
   if (version.capture != null) renderCapture(body);
   else {
-    body.innerHTML = `<div class="artboard-card mock generic-preview"><span class="pill">NON-EXECUTING ARTIFACT PREVIEW</span><h2>${esc(version.label)}</h2>
-      ${targets.map(target => `<button type="button" class="mock-card canvas-pin-target" data-node="${esc(target.id)}"><strong>${esc(target.label)}</strong><span>${esc(target.description || target.id)}</span></button>`).join('')}</div>`;
+    body.innerHTML = artifactCardMarkup();
+    if (canRunAssembly()) wireAssembly();
   }
+  renderBottomDock();
   viewer.querySelector<HTMLButtonElement>('#space-proto-toggle')!.onclick = () => {
     const proto = viewer.querySelector<HTMLElement>('.space-proto')!;
     const collapsed = proto.classList.toggle('collapsed');
