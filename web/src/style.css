@@ -1473,14 +1473,15 @@ code {
 .space-hud select{background:#fff;color:#2c3843;border:1px solid #d9dee4;padding:5px 22px 5px 9px;border-radius:6px;font-size:11px}
 .space-hud #graph-scope{color:#7d8a96}
 .space-hud button{background:rgba(14,157,126,.13);color:#0b8a6f;border:1px solid rgba(14,157,126,.38);border-radius:8px;padding:5px 12px;font-size:11px}
-.space-proto{position:absolute;top:56px;left:14px;z-index:4;width:min(430px,42%);background:rgba(255,255,255,.8);border:1px solid rgba(20,30,40,.09);border-radius:12px;box-shadow:0 12px 32px rgba(31,44,58,.16);backdrop-filter:blur(14px);overflow:hidden;display:flex;flex-direction:column;max-height:calc(100% - 140px)}
+.space-proto{position:absolute;top:56px;left:14px;z-index:4;width:min(430px,calc(100% - 28px));background:rgba(255,255,255,.8);border:1px solid rgba(20,30,40,.09);border-radius:12px;box-shadow:0 12px 32px rgba(31,44,58,.16);backdrop-filter:blur(14px);overflow:hidden;display:flex;flex-direction:column;max-height:calc(100% - 140px)}
 .space-proto .canvas-frame-head{border-bottom:1px solid #eceff2;color:#8a97a3}
 .space-proto .canvas-frame-head button{margin-left:auto;background:transparent;border:0;color:#5f6d79;font-size:14px;padding:0 4px;cursor:pointer}
 .space-proto.collapsed .space-proto-body{display:none}
 .space-proto-body{overflow:auto;font-size:12px}
 .space-proto-body .artboard-stage{padding:0}
 .space-proto-body .artboard-card,.space-proto-body .mock{border-radius:0;border:0;box-shadow:none}
-.space-proto-body .assembly-board li{min-width:0;flex:1}
+.space-proto-body .assembly-board{flex-wrap:wrap}
+.space-proto-body .assembly-board li{min-width:64px;flex:1}
 #space-tour-bar{position:absolute;left:50%;bottom:84px;transform:translateX(-50%);z-index:6;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px;max-width:calc(100% - 20px);padding:8px 14px;background:rgba(255,255,255,.8);border:1px solid rgba(20,30,40,.09);border-radius:11px;box-shadow:0 12px 32px rgba(31,44,58,.16);backdrop-filter:blur(14px);font-size:11px;color:#2c3843}
 #space-tour-bar button{background:#fff;color:#4a5865;border:1px solid #dfe4e9;border-radius:7px;padding:4px 10px;font-size:11px}
 #space-tour-bar button:hover{background:#f2f4f7}

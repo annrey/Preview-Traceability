@@ -64,7 +64,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   const edgeVisuals: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh> }[] = [];
   let particles: InstanceType<typeof THREE.Points> | undefined;
   let selectedId = '', diff: SpaceDiff = null, frameCount = 0, wasSettled = false;
-  let fly: { id: string; t: number } | null = null;
+  let fly: { id: string; dir: Vec3; t: number } | null = null;
   let onSelect = options.onSelect;
 
   // Gently arched tube between endpoints — the "glowing conduit" look.
@@ -306,9 +306,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       else {
         fly.t = Math.min(1, fly.t + 0.02);
         const e = 1 - Math.pow(1 - fly.t, 3);
-        const dir = camera.position.clone().sub(controls.target).normalize();
+        const { dir } = fly;
         controls.target.lerp(new THREE.Vector3(sn.pos.x, sn.pos.y, sn.pos.z), e * 0.2 + 0.06);
-        camera.position.lerp(new THREE.Vector3(sn.pos.x + dir.x * 7, sn.pos.y + dir.y * 7 + 1.5, sn.pos.z + dir.z * 7), e * 0.2 + 0.06);
+        camera.position.lerp(new THREE.Vector3(sn.pos.x + dir.x * 7, sn.pos.y + dir.y * 7, sn.pos.z + dir.z * 7), e * 0.2 + 0.06);
         if (fly.t >= 1) fly = null;
       }
     }
@@ -373,7 +373,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     update(opts) { rebuild(opts); },
     flyTo(id) {
       if (!state.sim.some(n => n.id === id)) return;
-      fly = { id, t: 0 };
+      const dir = camera.position.clone().sub(controls.target).normalize();
+      fly = { id, dir: { x: dir.x, y: dir.y, z: dir.z }, t: 0 };
     },
     positionOf(id) { const sn = state.sim.find(n => n.id === id); return sn ? { ...sn.pos } : null; },
     dispose() {
