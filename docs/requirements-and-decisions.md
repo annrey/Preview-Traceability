@@ -1,6 +1,6 @@
 # Product Requirements and Decision History
 
-This is an English synthesis of the product discussions, not a transcript. It records agreed requirements, the current prototype, and proposals that still need a decision or test. Follow the linked contracts for exact behavior. The implementation baseline for this summary is [`a0f42d2`](https://github.com/annrey/Preview-Traceability/commit/a0f42d26f676c9959c651c73b231957fea05844d).
+This is an English synthesis of the product discussions, not a transcript. It records agreed requirements, the current prototype, and proposals that still need a decision or test. See the [RPD](rpd.md) for current scope, acceptance gates, and the optional hook policy. Follow the linked contracts for exact behavior. The implementation baseline for this summary is [`a0f42d2`](https://github.com/annrey/Preview-Traceability/commit/a0f42d26f676c9959c651c73b231957fea05844d).
 
 ## Product goal
 
@@ -25,7 +25,7 @@ Support two starting points: **try a new feature** and **inspect a selected arti
 - **Findings and repair handoff.** Select or mark an object, describe the issue, and export a structured finding. Anchor it to the version and object, not to a label or a screen position alone. A reviewer or agent should be able to tell a valid anchor with no direct evidence from an anchor that failed to resolve.
 - **Traceability.** Keep design requests, decisions, approvals, recorded actions, artifact changes, and observed runtime behavior distinct. Link back to a specific session, action, or tool record only when an explicit record supports it. Record unknowns instead of inventing associations. A structural path is not a runtime trace, and either can exist without proving causation.
 - **Modular contracts.** Use Rust for deterministic validation, lookup, and structured results. Keep the browser responsible for presentation and review controls. Adapters should normalize platform-specific artifacts to the common, versioned model; the Skill and Agent should specify inputs, outputs, and failure behavior concisely rather than duplicating the implementation.
-- **Privacy and safety.** Do not inject target code, attach a debugger, modify the target, execute imported HTML, crawl session storage, or ingest hidden reasoning. Use only explicitly selected inputs. Real cloud or local test materials stay local and are not pushed to GitHub. Use synthetic fixtures in the repo, write repo content in English, and distinguish direct dependencies from design references in the [README acknowledgments](../README.md#acknowledgments).
+- **Privacy and safety.** By default, do not instrument or modify the target. Never use the review workflow to attach a debugger, execute imported HTML, crawl session storage, or ingest hidden reasoning. Any future temporary hook is a separate opt-in exception under the [RPD hook contract](rpd.md#optional-hook-contract). Use only explicitly selected inputs. Real cloud or local test materials stay local and are not pushed to GitHub. Use synthetic fixtures in the repo, write repo content in English, and distinguish direct dependencies from design references in the [README acknowledgments](../README.md#acknowledgments).
 
 ## What exists now
 
