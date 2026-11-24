@@ -1,0 +1,86 @@
+import { edgeColor, edgeGroup, edgeStateLabel, group, isUnconfirmedEdge, nodeCaption, nodeColor } from '../graph';
+import { esc } from '../inspector';
+import { sameEdge } from '../path-query';
+import { state } from '../state';
+import { choose, wire } from './detail';
+import { currentGraph, layers } from '../shell';
+
+export function renderRelationships() {
+  const { nodes, edges, limited } = currentGraph();
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const scope = document.querySelector('#graph-scope');
+  if (scope) scope.textContent = `${nodes.length} nodes · ${edges.length} edges${limited ? ' · partial' : ''}`;
+  const relMount = document.querySelector('#graph-relationships');
+  if (relMount) {
+    relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${edgeStateLabel(e)} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
+  }
+  wire();
+}
+
+export function renderLogicMap() {
+  const { nodes, edges, pathNodes, pathEdges } = currentGraph();
+  const rows = layers.map((_, i) => nodes.filter(n => group(n) === i));
+  const width = 840;
+  const height = Math.max(340, 100 + Math.max(1, ...rows.map(row => row.length)) * 74);
+  const positions = new Map<string, { x: number; y: number }>();
+  rows.forEach((row, i) => row.forEach((n, j) => positions.set(n.id, { x: 145 + i * 275, y: 92 + 72 * j })));
+
+  const pairCounts = new Map<string, number>();
+  edges.forEach(e => {
+    const key = e.from < e.to ? `${e.from}\u0000${e.to}` : `${e.to}\u0000${e.from}`;
+    pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1);
+  });
+  const pairSlots = new Map<string, number>();
+  const edgeSpecs = edges.map(e => {
+    const a = positions.get(e.from)!;
+    const b = positions.get(e.to)!;
+    const color = edgeColor(e);
+    const pairKey = e.from < e.to ? `${e.from}\u0000${e.to}` : `${e.to}\u0000${e.from}`;
+    const slot = pairSlots.get(pairKey) ?? 0;
+    pairSlots.set(pairKey, slot + 1);
+    const pairCount = pairCounts.get(pairKey) ?? 1;
+    // Cap total lane span so arrow endpoints stay within the card's ±25 half-height
+    const laneStep = Math.min(12, 44 / Math.max(1, pairCount - 1));
+    const delta = (slot - (pairCount - 1) / 2) * laneStep;
+    const sameColumn = a.x === b.x;
+    const ax = a.x + (sameColumn ? 92 : Math.sign(b.x - a.x) * 92);
+    const bx = b.x + (sameColumn ? 92 : -Math.sign(b.x - a.x) * 92);
+    const bend = sameColumn ? ax + 24 + Math.abs(delta) : (ax + bx) / 2 + delta;
+    const self = e.from === e.to;
+    const ay = a.y + delta + (self ? -8 : 0);
+    const by = b.y + delta + (self ? 8 : 0);
+    const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta;
+    const active = e.from === state.selected || e.to === state.selected;
+    return { e, color, active, ax, ay, bx, by, bend, labelX: bend, labelY };
+  });
+  const byLabelX = [...edgeSpecs].sort((s, t) => s.labelX - t.labelX || s.labelY - t.labelY);
+  for (let i = 0; i < byLabelX.length; i++) {
+    const spec = byLabelX[i];
+    for (let j = 0; j < i; j++) {
+      const other = byLabelX[j];
+      if (Math.abs(other.labelX - spec.labelX) < 60 && Math.abs(other.labelY - spec.labelY) < 14) {
+        spec.labelY = Math.max(spec.labelY, other.labelY + 14);
+      }
+    }
+  }
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#ff5900' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}</text></g>`).join('');
+
+  const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
+  const cards = nodes.map(n => {
+    const { x, y } = positions.get(n.id)!;
+    const caption = nodeCaption(n);
+    return `<g class="map-node ${pathNodes.has(n.id) ? 'path-highlight' : ''}" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}" transform="translate(${x - 92} ${y - 25})"><title>${esc(caption)} · ${esc(n.id)}</title><rect width="184" height="50" rx="10" stroke="${nodeColor(n)}"/><text x="12" y="18" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="12" y="36" class="map-title">${esc(trunc(caption, 24))}</text></g>`;
+  }).join('');
+
+  const mount = document.querySelector('#logic-map')!;
+  mount.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94aabd"/></marker></defs>${layers.map((label, i) => `<rect class="map-column" x="${i * 275 + 18}" y="14" width="254" height="${height - 28}" rx="14"/><text class="map-layer" text-anchor="middle" x="${i * 275 + 145}" y="42">${label}</text>`).join('')}${connections}${cards}</svg>`;
+  mount.querySelectorAll<SVGGElement>('[data-node]').forEach(el => {
+    el.onkeydown = e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        choose(el.dataset.node!, true);
+      }
+    };
+  });
+  renderRelationships();
+}
