@@ -36,7 +36,7 @@ export const edgeStateLabel = (edge:Edge) => { const state = edgeState(edge); re
 // Key order in an adapter's pluginData/codeLinks is not meaningful — compare
 // canonically so a reorder alone is not a change.
 const stableJson=(v:unknown):string=>{
-  if(Array.isArray(v))return `[${v.map(stableJson).sort().join(',')}]`;
+  if(Array.isArray(v))return `[${[...new Set(v.map(stableJson))].sort().join(',')}]`;
   if(v&&typeof v==='object')return `{${Object.entries(v as Record<string,unknown>).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>JSON.stringify(k)+':'+stableJson(x)).join(',')}}`;
   return JSON.stringify(v);
 };
