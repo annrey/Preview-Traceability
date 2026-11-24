@@ -341,15 +341,15 @@ fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
         true
     } else {
         // A byte matching the enclosing quote could close this value or
-        // open an inner quoted secret. It closes when what follows is
-        // prose: whitespace, punctuation, end of text, or a fresh
-        // `key="`-shaped pair (`msg="ok"`). It opens an inner quote
-        // otherwise — `password="leak` or `password="key=v"` — so a
-        // nested credential can't slip out.
+        // open an inner quoted secret. It closes for prose: a fresh
+        // `key="`-shaped pair (`msg="ok"`), or — when no matching quote
+        // exists later — whitespace, punctuation, or end of text.
+        // Otherwise it may open a nested credential (`password="leak"`,
+        // `password=",leak"`, `password="key=v"`), so the pair is
+        // consumed: hiding too much never leaks, skipping too early can.
         match s[j + 1..].chars().next() {
             None => false,
-            Some(c) if c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}') => false,
-            Some(_) => {
+            Some(c) => {
                 let mut k = j + 1;
                 while k < bytes.len()
                     && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'-'))
@@ -359,16 +359,19 @@ fn skip_assignment(s: &str, pos: usize, enclosing: u8) -> usize {
                 while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
                     k += 1;
                 }
-                if !(k < bytes.len() && matches!(bytes[k], b'=' | b':')) {
-                    true // no assignment shape: `"leak"` — inner quote
-                } else {
+                let prose_pair = k < bytes.len() && matches!(bytes[k], b'=' | b':') && {
                     k += 1;
                     while k < bytes.len() && matches!(bytes[k], b' ' | b'\t') {
                         k += 1;
                     }
-                    // `key=`+quote is a prose pair; `key=`+other may be
-                    // a secret prefix (`key=leak"`) — keep hiding.
-                    !(k < bytes.len() && matches!(bytes[k], b'"' | b'\''))
+                    k < bytes.len() && matches!(bytes[k], b'"' | b'\'')
+                };
+                if prose_pair {
+                    false
+                } else if bytes[j + 1..].contains(&enclosing) {
+                    true // a matching quote follows — this could pair
+                } else {
+                    !(c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}'))
                 }
             }
         }
@@ -1706,6 +1709,11 @@ mod tests {
         // hidden too.
         assert_eq!(
             redact("token=\"x password=\"key=leak\""),
+            "token=\"[redacted]\""
+        );
+        // … and one beginning with punctuation.
+        assert_eq!(
+            redact("token=\"x password=\",leak\""),
             "token=\"[redacted]\""
         );
         // Punctuation after the closing quote is prose, not a secret.
