@@ -75,7 +75,23 @@ async function serve(bundle) {
       assert.equal(bad.status, 404); assert.equal((await bad.json()).error.code, code);
       assert.throws(() => execFileSync(binary, ['impact', parityBundle, params.snapshot, params.object], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
     }
+    // Path on the parity fixture covers statuses the orders bundle
+    // cannot: a confirmed call, an inferred-only link, and no edge.
+    for (const [from, to, status] of [
+      ['target:orders', 'service:pricing', 'found'],
+      ['service:legacy', 'service:pricing', 'inferred_only'],
+      ['target:checkout', 'target:orders', 'inferred_only'],
+      ['component:gateway', 'service:pricing', 'no_path'],
+    ]) {
+      const cli = JSON.parse(execFileSync(binary, ['path', parityBundle, 'parity-v1', from, to], { encoding: 'utf8' }));
+      const response = await fetch(url + '/api/path?' + new URLSearchParams({ snapshot: 'parity-v1', from, to }));
+      assert.equal(response.status, 200);
+      const http = await response.json();
+      assert.deepEqual(http, cli);
+      assert.equal(cli.status, status, `${from} -> ${to}`);
+    }
     console.log('impact: CLI, HTTP, and TS traversal agree; candidates and errors match.');
+    console.log('path (parity fixture): found, inferred_only, and no_path match.');
   } finally { kill(); }
 }
 
