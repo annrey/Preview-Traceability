@@ -2,9 +2,9 @@
 // the two snapshots at call time; the view itself holds no state beyond
 // which base snapshot the reviewer picked.
 
-import { esc } from '../inspector';
-import { diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows, type CheckRow, type CodeLinkDiff, type DiffState, type FieldDiff, type LinkDiff } from '../compare';
-import { type Node, type Version } from '../graph';
+import { esc } from '../inspector.ts';
+import { diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows, type CheckRow, type CodeLinkDiff, type DiffState, type FieldDiff, type LinkDiff } from '../compare.ts';
+import { type Node, type Version } from '../graph.ts';
 
 const STATE_LABEL: Record<DiffState, string> = {
   added: 'added',
@@ -55,8 +55,10 @@ function codeLinkRowsMarkup(rows: CodeLinkDiff[]): string {
 
 // The evidence strip: every check row from both snapshots, labeled with the
 // snapshot the record lives in and the revision the check applies to. A
-// record without a check is the explicit Not-tested case.
-function checkStripMarkup(rows: CheckRow[]): string {
+// record without a check is an absence ("No check recorded"), never an
+// execution outcome; "Not run" is reserved for an identified check with no
+// observed result.
+export function checkStripMarkup(rows: CheckRow[]): string {
   if (!rows.length) return '<p class="muted">No evidence records linked to this object in either snapshot.</p>';
   const SUPPORT_LABEL: Record<string, string> = {
     confirmed: 'confirmed support',
@@ -66,8 +68,10 @@ function checkStripMarkup(rows: CheckRow[]): string {
   return `<table class="compare-table check-strip"><thead><tr><th>Record</th><th>Revision</th><th>Method</th><th>Expected</th><th>Observed</th></tr></thead><tbody>${rows.map(row => `<tr>
     <td>${esc(row.evidenceLabel)}<br><code>${esc(row.evidenceId)}</code> <small>in ${esc(row.snapshot)}</small><br><small class="support-${esc(row.support)}">${esc(row.relation)} · ${esc(row.direction)} · ${esc(SUPPORT_LABEL[row.support] ?? row.support)}</small></td>
     ${row.check
-      ? `<td>${esc(row.check.revision)}</td><td>${esc(row.check.method)}</td><td>${esc(row.check.expected)}</td><td>${esc(row.check.observed)}</td>`
-      : '<td colspan="4" class="not-tested">Not tested</td>'}
+      ? row.check.observed.trim()
+        ? `<td>${esc(row.check.revision)}</td><td>${esc(row.check.method)}</td><td>${esc(row.check.expected)}</td><td>${esc(row.check.observed)}</td>`
+        : `<td>${esc(row.check.revision)}</td><td>${esc(row.check.method)}</td><td>${esc(row.check.expected)}</td><td class="not-tested">Not run</td>`
+      : '<td colspan="4" class="not-tested">No check recorded.</td>'}
   </tr>`).join('')}</tbody></table><p class="muted">Recorded results as supplied — never a computed verdict. Candidate or adjacent records do not close an evidence gap.</p>`;
 }
 
