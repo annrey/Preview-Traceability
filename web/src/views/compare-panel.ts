@@ -38,8 +38,17 @@ function linkRowsMarkup(rows: LinkDiff[], captionFor: (versionId: string, nodeId
 
 function codeLinkRowsMarkup(rows: CodeLinkDiff[]): string {
   if (!rows.length) return '<p class="muted">No code links on either side.</p>';
+  const display = (key: string) => {
+    try {
+      const [path, symbol, language, revision] = JSON.parse(key) as string[];
+      const meta = [language, revision ? `rev ${revision}` : ''].filter(Boolean).join(' · ');
+      return `${path} :: ${symbol}${meta ? ` (${meta})` : ''}`;
+    } catch {
+      return key;
+    }
+  };
   return `<table class="compare-table"><tbody>${rows.map(row => `<tr class="diff-${row.state}">
-    <td colspan="3"><code>${esc(row.key)}</code></td>
+    <td colspan="3"><code>${esc(display(row.key))}</code></td>
     <td class="diff-state">${STATE_LABEL[row.state]}</td>
   </tr>`).join('')}</tbody></table>`;
 }
