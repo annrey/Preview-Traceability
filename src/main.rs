@@ -523,11 +523,21 @@ fn validate_node_channels(
             ("revision", check.revision.as_str(), 128),
             ("method", check.method.as_str(), 120),
             ("expected", check.expected.as_str(), 500),
-            ("observed", check.observed.as_str(), 500),
         ] {
             if !single_line_text(value, max) {
                 return Err(format!("version {version_id} node {} check.{field} must be 1 to {max} characters on one line", node.id));
             }
+        }
+        // observed may be empty: an explicitly identified check whose
+        // execution did not occur is the legitimate "not run" state —
+        // distinct from a record without a structured check at all.
+        let observed = check.observed.as_str();
+        if observed.chars().take(501).count() > 500
+            || observed
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(format!("version {version_id} node {} check.observed must be at most 500 characters on one line", node.id));
         }
         if !version_ids.contains(check.revision.as_str()) {
             return Err(format!(
@@ -1575,7 +1585,8 @@ mod tests {
             ("method", serde_json::json!("")),
             ("method", serde_json::json!("cli\nsimulated")),
             ("expected", serde_json::json!("x".repeat(501))),
-            ("observed", serde_json::json!("  ")),
+            ("observed", serde_json::json!("line\nbreak")),
+            ("observed", serde_json::json!("x".repeat(501))),
         ] {
             let mut bad = fixture();
             bad["versions"][0]["nodes"][1]["check"][field] = value;
@@ -1583,6 +1594,13 @@ mod tests {
                 validate(&serde_json::to_vec(&bad).unwrap()).is_err(),
                 "{field}"
             );
+        }
+
+        // An empty or blank observed is valid: it is the identified-but-not-run state.
+        for value in [serde_json::json!(""), serde_json::json!("  ")] {
+            let mut good = fixture();
+            good["versions"][0]["nodes"][1]["check"]["observed"] = value;
+            assert!(validate(&serde_json::to_vec(&good).unwrap()).is_ok());
         }
 
         let mut bad = fixture();

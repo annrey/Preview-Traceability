@@ -149,7 +149,13 @@
           "id": "evidence:browser-walkthrough",
           "label": "First-time browser walkthrough",
           "kind": "evidence",
-          "description": "A first-time-user browser walkthrough of the start flow. Planned; no run recorded."
+          "description": "A first-time-user browser walkthrough of the start flow. Planned; no run recorded.",
+          "check": {
+            "revision": "v2",
+            "method": "manual browser walkthrough",
+            "expected": "A reviewer reaches the control within one minute and confirms both checks.",
+            "observed": ""
+          }
         }
       ],
       "edges": [
