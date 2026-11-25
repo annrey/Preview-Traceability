@@ -99,6 +99,7 @@ export function renderDetail() {
   if (compareBaseSelect) compareBaseSelect.onchange = () => {
     state.compareBase = compareBaseSelect.value;
     renderDetail();
+    detail.querySelector<HTMLSelectElement>('#compare-base')?.focus();
   };
   directLinksMount.innerHTML = linksMarkup(view);
   wire();
