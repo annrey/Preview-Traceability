@@ -948,8 +948,12 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
         // Write-then-rename: a failed write must never truncate the only
         // copy of the bundle. Permissions carry over — replacing a 0600
         // bundle with a umask-default file would widen its readership.
-        let tmp = target.with_extension("confirm-tmp");
-        fs::write(&tmp, &written)?;
+        let tmp = target.with_extension(format!("confirm-{}-tmp", std::process::id()));
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, written.as_bytes()))?;
         if let Ok(metadata) = fs::metadata(&target) {
             let _ = fs::set_permissions(&tmp, metadata.permissions());
         }

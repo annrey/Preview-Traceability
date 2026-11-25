@@ -55,11 +55,12 @@ pub fn confirm_edges(
             // Only candidates compete for the approval: a declared link at
             // the same endpoints cannot be promoted and must not force --type.
             .filter(|edge| {
-                edge["inferred"].as_bool() == Some(true)
-                    || matches!(
-                        edge["confirmation"]["state"].as_str(),
-                        Some("unresolved") | Some("stale")
-                    )
+                edge["confirmation"]["state"].as_str() != Some("confirmed")
+                    && (edge["inferred"].as_bool() == Some(true)
+                        || matches!(
+                            edge["confirmation"]["state"].as_str(),
+                            Some("unresolved") | Some("stale")
+                        ))
             })
             .filter_map(|edge| edge["type"].as_str())
             .collect::<std::collections::HashSet<_>>();
