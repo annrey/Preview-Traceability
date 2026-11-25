@@ -92,7 +92,7 @@ Immediate sign-off order: close explicit original-run availability for the durab
 ## Milestone order toward v1.0
 
 1. **Semi-automatic graph authoring** (V1) — still the largest item and the main adoption risk; prove it with a timed fresh-user pilot rather than more fixture counts.
-2. **Finding readback and persistence** (V2) — explicit original-run availability; synthetic ambiguous-candidate readback is now verified at main `952ea0e`.
+2. **Finding readback and persistence** (V2) — explicit original-run availability; synthetic overlap ready-choice readback is now verified at main `952ea0e`.
 3. **Contract hardening** (V3) — machine-readable failure shapes, revision-aware source resolution, schema migration, import candidate basis, strict validation semantics, and stale async error handling.
 4. **Real-world proof** (V4) — one consented, redacted project and agent handoff that a second reviewer can reopen.
 5. **Release engineering** (V5) — portable install/run, version tags, release notes, upgrade and rollback discipline.
