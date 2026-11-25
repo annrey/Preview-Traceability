@@ -1658,3 +1658,7 @@ tr.diff-changed .diff-state { color: #f4bb6d; }
 
 .check-record p { margin: 2px 0; }
 .check-record small, .check-record.no-check small { color: var(--text-secondary); }
+
+.check-strip .support-candidate { color: #f4bb6d; }
+.check-strip .support-adjacent { color: var(--text-secondary); }
+.check-strip .support-confirmed { color: #67ddc8; }
