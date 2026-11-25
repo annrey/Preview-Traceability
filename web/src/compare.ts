@@ -4,6 +4,7 @@
 // missing instead of being guessed.
 
 import { explicitNodeLinks } from './canvas.ts';
+import { edgeState } from './graph.ts';
 import type { Check, CodeLink, Edge, Node, Version } from './graph';
 
 export type DiffState = 'added' | 'removed' | 'changed' | 'unchanged';
@@ -36,7 +37,7 @@ export function diffNodeFields(before: Node | undefined, after: Node | undefined
 export type CodeLinkDiff = { key: string; state: DiffState };
 
 const linkKey = (link: CodeLink) =>
-  [link.path, link.symbol, link.language ?? '', link.revision ?? ''].join('::');
+  JSON.stringify([link.path, link.symbol, link.language ?? '', link.revision ?? '']);
 
 export function diffCodeLinks(before: Node | undefined, after: Node | undefined): CodeLinkDiff[] {
   const beforeKeys = new Set((before?.codeLinks ?? []).map(linkKey));
@@ -55,6 +56,7 @@ export type LinkDiff = {
   direction: 'incoming' | 'outgoing';
   type: string;
   otherId: string;
+  edgeState: string;
   state: DiffState;
 };
 
@@ -66,10 +68,10 @@ export function diffLinks(beforeVersion: Version, afterVersion: Version, nodeId:
     const { incoming, outgoing } = explicitNodeLinks(version, nodeId);
     const rows = new Map<string, LinkDiff>();
     for (const edge of incoming) {
-      rows.set(linkId('incoming', edge), { direction: 'incoming', type: edge.type, otherId: edge.from, state: 'unchanged' });
+      rows.set(linkId('incoming', edge), { direction: 'incoming', type: edge.type, otherId: edge.from, edgeState: edgeState(edge), state: 'unchanged' });
     }
     for (const edge of outgoing) {
-      rows.set(linkId('outgoing', edge), { direction: 'outgoing', type: edge.type, otherId: edge.to, state: 'unchanged' });
+      rows.set(linkId('outgoing', edge), { direction: 'outgoing', type: edge.type, otherId: edge.to, edgeState: edgeState(edge), state: 'unchanged' });
     }
     return rows;
   };
@@ -78,7 +80,8 @@ export function diffLinks(beforeVersion: Version, afterVersion: Version, nodeId:
   const rows: LinkDiff[] = [];
   for (const key of [...before.keys()].sort()) {
     const row = before.get(key)!;
-    rows.push({ ...row, state: after.has(key) ? 'unchanged' : 'removed' });
+    const other = after.get(key);
+    rows.push({ ...row, state: !other ? 'removed' : other.edgeState === row.edgeState ? 'unchanged' : 'changed' });
   }
   for (const key of [...after.keys()].sort()) {
     if (!before.has(key)) rows.push({ ...after.get(key)!, state: 'added' });
