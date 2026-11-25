@@ -173,6 +173,10 @@ export function renderFinding() {
           }
         };
       });
+      const requestedFinding = new URLSearchParams(window.location.search).get('finding');
+      if (state.previewMode === 'archived-finding' && requestedFinding) {
+        savedSection.querySelector<HTMLButtonElement>(`.saved-finding-row[data-id="${requestedFinding}"]`)?.click();
+      }
     } catch {
       savedSection.innerHTML = '<p class="muted">The workbench store is unreachable — findings cannot be saved or reloaded right now.</p>';
     }
