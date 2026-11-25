@@ -69,9 +69,21 @@ fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Archive the exact bundle bytes a finding anchors to, keyed by digest.
 /// The same bytes are stored once no matter how many findings reference
 /// them — the digest is the deduplication key.
-pub fn archive_bundle(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
+/// The store holds byte-exact copies of private bundles — restrict it to the
+/// owner regardless of the inherited umask.
+fn restrict_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn archive_bundle(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
     let dir = bundles_dir(root);
     fs::create_dir_all(&dir)?;
+    restrict_dir(&dir)?;
     atomic_write(&dir.join(format!("{digest}.json")), bytes)
 }
 
@@ -133,6 +145,16 @@ pub fn save_finding(
         return Err("finding must carry schemaVersion 1 and an anchor with snapshotId and objectId".into());
     }
     validate_anchor(bundle_bytes, &finding)?;
+    // A finding bound to a different bundle's digest must not be archived
+    // against this one — the archived bytes would fail its own digest check.
+    if let Some(bound) = finding["anchor"]["bundleSha256"].as_str() {
+        if bound != bundle_digest {
+            return Err(
+                "finding is bound to a different bundle digest; load that bundle before saving it"
+                    .into(),
+            );
+        }
+    }
     archive_bundle(root, bundle_digest, bundle_bytes).map_err(|e| e.to_string())?;
     let id = sha256(finding_bytes);
     let envelope = json!({
@@ -147,6 +169,7 @@ pub fn save_finding(
     });
     let dir = findings_dir(root);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    restrict_dir(&dir).map_err(|e| e.to_string())?;
     atomic_write(
         &dir.join(format!("{id}.json")),
         serde_json::to_string_pretty(&envelope).unwrap().as_bytes(),
@@ -155,9 +178,24 @@ pub fn save_finding(
     Ok(id)
 }
 
-pub fn load_finding(root: &Path, id: &str) -> Option<Value> {
-    let bytes = fs::read(findings_dir(root).join(format!("{id}.json"))).ok()?;
-    serde_json::from_slice(&bytes).ok()
+#[derive(Debug)]
+pub enum LoadError {
+    NotFound,
+    Corrupt(String),
+}
+
+/// A missing finding and an unreadable one are different outcomes — a corrupt
+/// stored finding must never look like absence.
+pub fn load_finding(root: &Path, id: &str) -> Result<Value, LoadError> {
+    let path = findings_dir(root).join(format!("{id}.json"));
+    let bytes = fs::read(&path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            LoadError::NotFound
+        } else {
+            LoadError::Corrupt(e.to_string())
+        }
+    })?;
+    serde_json::from_slice(&bytes).map_err(|e| LoadError::Corrupt(e.to_string()))
 }
 
 pub fn list_findings(root: &Path) -> Vec<Value> {

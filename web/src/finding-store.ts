@@ -13,7 +13,7 @@ export interface FindingMeta {
 
 export interface SavedFinding {
   meta: FindingMeta & { originalBundleAvailable: boolean };
-  claims: Record<string, unknown>;
+  finding: Record<string, unknown>;
 }
 
 async function sha256Hex(text: string): Promise<string> {

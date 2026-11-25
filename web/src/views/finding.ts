@@ -142,7 +142,7 @@ export function renderFinding() {
         row.onclick = async () => {
           try {
             const saved = await loadFinding(row.dataset.id!);
-            const claims = saved.claims as Record<string, unknown>;
+            const claims = saved.finding as Record<string, unknown>;
             row.insertAdjacentHTML('afterend', `<div class="saved-finding-detail">
               <p><strong>${esc(String(claims.title ?? ''))}</strong></p>
               <p class="muted">${esc(saved.meta.snapshotId)} / ${esc(saved.meta.objectId)} · bundle ${esc(saved.meta.bundleDigest.slice(0, 12))}… · original bundle ${saved.meta.originalBundleAvailable ? 'archived' : 'NOT available'}</p>

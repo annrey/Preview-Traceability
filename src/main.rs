@@ -960,6 +960,13 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
             .open(&tmp);
         let mut file = created?;
         let result = (|| -> io::Result<()> {
+            // Restrict before any content lands: the temp copy holds private
+            // bundle bytes and must never be wider than the original.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+            }
             std::io::Write::write_all(&mut file, written.as_bytes())?;
             drop(file);
             if let Ok(metadata) = fs::metadata(&target) {
@@ -1099,10 +1106,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 // the exact original bundle bytes beside the finding so a later reviewer
 // can reopen the original object in the original bytes after a restart.
 // Nothing here writes anywhere but the store root.
+/// Everything this server exposes is local-review data; a browser tricked
+/// into reaching it through DNS rebinding must not read it. Only loopback
+/// hostnames are served.
+async fn loopback_host_guard(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let host = request
+        .headers()
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    if matches!(host, "localhost" | "127.0.0.1" | "[::1]") || host.is_empty() {
+        next.run(request).await
+    } else {
+        (
+            axum::http::StatusCode::FORBIDDEN,
+            "this workbench only serves loopback clients",
+        )
+            .into_response()
+    }
+}
+
 async fn save_finding(
     State(state): State<ServerState>,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    // Requiring a JSON content type is also the cross-site write barrier:
+    // a browser cannot send one cross-origin without a preflight this server
+    // never answers.
+    let json_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.starts_with("application/json"))
+        .unwrap_or(false);
+    if !json_type {
+        return (
+            axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "findings must be posted as application/json".to_string(),
+        )
+            .into_response();
+    }
     let root = findings::store_root();
     match findings::save_finding(&root, &body, &state.sha256, &state.bytes, sha256_hex) {
         Ok(id) => (
@@ -1144,14 +1193,47 @@ async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> im
     }
     let root = findings::store_root();
     match findings::load_finding(&root, &id) {
-        Some(envelope) => {
+        Ok(envelope) => {
             let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("").to_string();
             let mut value = envelope;
             value["meta"]["originalBundleAvailable"] =
                 serde_json::json!(findings::archived_bundle(&root, &digest).is_some());
             serde_json::to_string_pretty(&value).unwrap().into_response()
         }
-        None => (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response(),
+        Err(findings::LoadError::NotFound) => {
+            (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response()
+        }
+        Err(findings::LoadError::Corrupt(error)) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("stored finding exists but cannot be read: {error}"),
+        )
+            .into_response(),
+    }
+}
+
+/// Serve the archived original bundle bytes for a finding — reopening the
+/// original object requires the original bundle, not whichever one happens
+/// to be loaded now.
+async fn get_finding_bundle(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
+    if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() != 64 {
+        return (axum::http::StatusCode::BAD_REQUEST, "finding id must be a sha256 hex digest".to_string()).into_response();
+    }
+    let root = findings::store_root();
+    let Ok(envelope) = findings::load_finding(&root, &id) else {
+        return (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response();
+    };
+    let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("");
+    match findings::archived_bundle(&root, digest) {
+        Some(bytes) => (
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            bytes,
+        )
+            .into_response(),
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            "the original bundle bytes are not archived for this finding".to_string(),
+        )
+            .into_response(),
     }
 }
 
@@ -1169,7 +1251,9 @@ async fn serve(
         .route("/api/path", get(path_query::get_path))
         .route("/api/findings", get(list_findings).post(save_finding))
         .route("/api/findings/{id}", get(get_finding))
+        .route("/api/findings/{id}/bundle", get(get_finding_bundle))
         .fallback_service(ServeDir::new(root.join("web/dist")))
+        .layer(axum::middleware::from_fn(loopback_host_guard))
         .with_state(ServerState {
             bytes: Bytes::from(bytes),
             bundle,
