@@ -6,7 +6,7 @@ Preview-Traceability serves two entry points that share a graph and evidence mod
 
 Start the server without a bundle path and run the built-in Auto-assemble prototype in v2. One attempt overlaps the core and is rejected; a valid placement actually updates the board. Open Inspect Logic to see the resulting runtime observations and the separate development graph. Return to the prototype without starting the run again. The built-in behavior is synthetic and does not prove a historical Codex action.
 
-A review finding about a runtime candidate should be anchored to the snapshot, stable object ID, run ID, and candidate ID. A button ID alone cannot identify a particular placement attempt. The viewer does not yet persist review annotations across reloads or versions.
+A finding about a runtime candidate can name the snapshot, stable object ID, run ID and candidate ID. Unsaved drafts and assembly observations live in the page. **Save to workbench** preserves the v1 finding and the exact bundle bytes locally for reopening after restart. The proposed [authoring receipt](original-run-receipt-design.md) would also preserve the selected simulation's observations.
 
 ## Existing: start from a selected bundle
 
@@ -32,7 +32,7 @@ CLI validation and inspection are available now. Automatic session import, a res
 
 ## Export a finding for Codex
 
-Select an object, then optionally attach the current run and a candidate. Open **Log a finding**, enter the reproduction steps and expected and actual behavior, and explicitly **Download finding JSON**. The finding contains only the text you enter and the selected version, object, and optional run/candidate IDs. Before sharing, review what you typed. The browser does not upload the file or include the bundle or source excerpts. Drafts are session-local and may be lost on reload.
+Select an object, open **Log a finding**, and optionally attach the current run and a candidate. Enter the reproduction steps and expected and actual behavior, then choose **Download finding JSON**. The v1 file carries your text, the snapshot/object anchor, optional run/candidate IDs and the bundle digest when available. Hand the reviewer the finding and its matching bundle. To reopen the finding locally after restart, also choose **Save to workbench**.
 
 ```sh
 cargo run --locked -- review examples/demo.bundle.json examples/demo.finding.json

@@ -100,11 +100,11 @@ Browse the selected snapshot in **Project Map** or query it with `cargo run --lo
 - **CLI:** use `validate <bundle.json>`, `inspect <bundle.json> <version-id> <object-id>`, `scan <source-dir> [snapshot-id]` (drafts a bundle of unconfirmed candidates from a TS/JS tree), `confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)` (promotes unconfirmed links to confirmed), or `serve [bundle.json]` after `cargo run --locked --`.
 - **Agent workflow:** use the [opt-in review skill](skills/preview-traceability/SKILL.md) and [review guide](docs/review-workflow.md) with a selected bundle. They do not launch an agent or scan session directories.
 
-Only the built-in demo can run the synthetic assembly. An explicitly supplied bundle is read-only, even if it uses the same snapshot and object IDs. Live Codex and OpenCode ingestion and persistent issue annotation are not implemented.
+Only the built-in demo can run the synthetic assembly. An explicitly supplied bundle is read-only, even if it uses the same snapshot and object IDs. The CLI imports user-selected agent exports.
 
 ## Findings and repair handoff
 
-Use **Log a finding** on a selected object or runtime candidate, then download the finding JSON locally. For Codex or OpenCode, run `cargo run --locked -- review <bundle.json> <finding.json>` to resolve the reported snapshot and object and list directly associated record IDs. The finding carries the bundle's SHA-256, so `review` rejects a substituted bundle and flags records linked only by inferred edges as unconfirmed. See [the handoff walkthrough](docs/review-workflow.md#export-a-finding-for-codex). This does not start an agent, verify runtime IDs, or attach session content automatically.
+Use **Log a finding** on a selected object or runtime candidate. Download the finding JSON for handoff or choose **Save to workbench** for local readback after restart. Run `cargo run --locked -- review <bundle.json> <finding.json>` to resolve the reported snapshot and object. The CLI checks the bundle digest when supplied and reports confirmed and unconfirmed record links separately. Finding v1 can name a run and candidate. Their observations live in the browser until reset or reload. [Handoff walkthrough](docs/review-workflow.md#export-a-finding-for-codex) · [Proposed authoring receipt](docs/original-run-receipt-design.md)
 
 ## Agent boundaries
 
