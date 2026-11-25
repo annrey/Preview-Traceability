@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 
-const SOURCE_EXTENSIONS: [&str; 6] = ["ts", "tsx", "js", "jsx", "mjs", "cjs"];
+const SOURCE_EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
 const SKIP_DIRS: [&str; 9] = [
     "node_modules",
     ".git",
@@ -40,13 +40,19 @@ pub fn import_specifiers(text: &str) -> Vec<String> {
                 let spec = &text[i + 1..i + 1 + end];
                 if spec.starts_with("./") || spec.starts_with("../") {
                     let before = text[..i].trim_end();
-                    let tail_len = before.len().min(80);
-                    let tail = &before[before.len() - tail_len..];
-                    let introduces_link = tail.ends_with("from")
-                        || tail.ends_with("require(")
-                        || tail.ends_with("import(")
-                        || tail.ends_with("import");
-                    if introduces_link {
+                    // Whitespace-tolerant: `import ('./x')` links exactly like
+                    // `import('./x')`. Comparing on the full prefix avoids
+                    // slicing inside a multibyte character.
+                    let compact: String = before.chars().filter(|c| !c.is_whitespace()).collect();
+                    let introduces_link = compact.ends_with("from")
+                        || compact.ends_with("require(")
+                        || compact.ends_with("import(")
+                        || compact.ends_with("import");
+                    // A `//` between the last newline and the keyword means the
+                    // import is commented out and produces no dependency.
+                    let line_start = before.rfind('\n').map(|p| p + 1).unwrap_or(0);
+                    let commented = before[line_start..].contains("//");
+                    if introduces_link && !commented {
                         specs.push(spec.to_string());
                     }
                 }
@@ -61,13 +67,17 @@ pub fn import_specifiers(text: &str) -> Vec<String> {
 
 /// Normalize a relative import specifier against the importing file's
 /// directory, resolving `.` and `..` without touching the filesystem.
-fn normalize(base: &Path, spec: &str) -> PathBuf {
+fn normalize(base: &Path, spec: &str) -> Option<PathBuf> {
     let mut out = base.to_path_buf();
     for part in spec.split('/') {
         match part {
             "" | "." => {}
             ".." => {
-                out.pop();
+                // A pop that escapes the scanned tree means the import
+                // targets something outside it — no in-tree link exists.
+                if !out.pop() {
+                    return None;
+                }
             }
             segment => out.push(segment),
         }
@@ -78,12 +88,14 @@ fn normalize(base: &Path, spec: &str) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                clean.pop();
+                if !clean.pop() {
+                    return None;
+                }
             }
             other => clean.push(other.as_os_str()),
         }
     }
-    clean
+    Some(clean)
 }
 
 /// Resolve a specifier to an actual file: exact path, or with a source
@@ -94,7 +106,9 @@ fn resolve_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
         return Some(direct);
     }
     for ext in SOURCE_EXTENSIONS {
-        let with_ext = candidate.with_extension(ext);
+        // Append textually: `with_extension` would replace a dotted suffix
+        // (`./user.service` → `user.ts` instead of `user.service.ts`).
+        let with_ext = PathBuf::from(format!("{}.{ext}", candidate.display()));
         let full = root.join(&with_ext);
         if full.is_file() {
             return Some(full);
@@ -117,6 +131,12 @@ fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_str().unwrap_or("");
+        // Symlinks are skipped entirely: a link inside the tree can point
+        // anywhere, and a draft must never expose files outside the scope
+        // the user selected.
+        if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
+            continue;
+        }
         if path.is_dir() {
             if !SKIP_DIRS.contains(&name) && !name.starts_with('.') {
                 collect_sources(&path, out)?;
@@ -164,8 +184,22 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
         relatives.insert(file.clone(), relative);
     }
 
+    let valid_symbol = |symbol: &str| {
+        !symbol.trim().is_empty()
+            && symbol.chars().count() <= 100
+            && !symbol
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\''))
+    };
+    let mut skipped = Vec::new();
+    let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut nodes = Vec::new();
     for relative in relatives.values() {
+        if module_id(relative).chars().count() > 128 {
+            skipped.push(format!("{relative}: node id would exceed 128 characters"));
+            dropped.insert(relative.clone());
+            continue;
+        }
         let stem = Path::new(relative)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -180,6 +214,11 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
         } else {
             "javascript"
         };
+        if !valid_symbol(stem) {
+            skipped.push(format!("{relative}: file name cannot anchor a code link"));
+            dropped.insert(relative.clone());
+            continue;
+        }
         let kind = if relative.ends_with(".tsx") || relative.ends_with(".jsx") {
             "component"
         } else {
@@ -210,10 +249,15 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
             .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let dir = Path::new(from_relative).parent().unwrap_or(Path::new(""));
         for spec in import_specifiers(&text) {
-            let candidate = normalize(dir, &spec);
+            let Some(candidate) = normalize(dir, &spec) else {
+                continue;
+            };
             if let Some(resolved) = resolve_file(root, &candidate) {
                 if let Some(to_relative) = relatives.get(&resolved) {
-                    if to_relative != from_relative {
+                    if to_relative != from_relative
+                        && !dropped.contains(from_relative)
+                        && !dropped.contains(to_relative)
+                    {
                         let key = (from_relative.clone(), to_relative.clone());
                         if seen.insert(key) {
                             edges.push(json!({
@@ -229,6 +273,9 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
         }
     }
 
+    for skip in &skipped {
+        eprintln!("scan: skipped {skip}");
+    }
     Ok(json!({
         "schemaVersion": 1,
         "versions": [{
@@ -254,6 +301,8 @@ const gamma = require('./gamma');
 const delta = import('./delta');
 export { omega } from './omega';
 import './side-effect';
+// import commented from './commented';
+import ('./spaced-paren');
 "#;
         let specs = import_specifiers(text);
         assert_eq!(
@@ -264,7 +313,8 @@ import './side-effect';
                 "./gamma",
                 "./delta",
                 "./omega",
-                "./side-effect"
+                "./side-effect",
+                "./spaced-paren"
             ]
         );
     }
@@ -272,8 +322,9 @@ import './side-effect';
     #[test]
     fn resolves_parent_segments_lexically() {
         let base = Path::new("src/feature");
-        assert_eq!(normalize(base, "./a.ts"), PathBuf::from("src/feature/a.ts"));
-        assert_eq!(normalize(base, "../shared/b.ts"), PathBuf::from("src/shared/b.ts"));
+        assert_eq!(normalize(base, "./a.ts"), Some(PathBuf::from("src/feature/a.ts")));
+        assert_eq!(normalize(base, "../shared/b.ts"), Some(PathBuf::from("src/shared/b.ts")));
+        assert_eq!(normalize(Path::new(""), "../outside.ts"), None, "escaping the tree yields no link");
     }
 
     #[test]
