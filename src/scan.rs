@@ -41,9 +41,18 @@ pub fn import_specifiers(text: &str) -> Vec<String> {
                 if spec.starts_with("./") || spec.starts_with("../") {
                     let before = text[..i].trim_end();
                     // Whitespace-tolerant: `import ('./x')` links exactly like
-                    // `import('./x')`. Comparing on the full prefix avoids
-                    // slicing inside a multibyte character.
-                    let compact: String = before.chars().filter(|c| !c.is_whitespace()).collect();
+                    // `import('./x')`. Only the keyword tail matters — bound the
+                    // compaction to the last 200 chars (char-boundary safe via
+                    // `char_indices`), so generated barrels stay linear work.
+                    let start = before
+                        .char_indices()
+                        .rev()
+                        .take(200)
+                        .last()
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0);
+                    let tail = &before[start..];
+                    let compact: String = tail.chars().filter(|c| !c.is_whitespace()).collect();
                     let introduces_link = compact.ends_with("from")
                         || compact.ends_with("require(")
                         || compact.ends_with("import(")
@@ -104,6 +113,20 @@ fn resolve_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
     let direct = root.join(candidate);
     if direct.is_file() {
         return Some(direct);
+    }
+    // TypeScript ESM sources import the compiled name: `./helper.js` in the
+    // source means `helper.ts` on disk (and .mjs/.cjs the .mts/.cts twins).
+    if let Some(name) = candidate.file_name().and_then(|n| n.to_str()) {
+        let swap = [(".js", ".ts"), (".jsx", ".tsx"), (".mjs", ".mts"), (".cjs", ".cts")]
+            .into_iter()
+            .find(|(js, _)| name.ends_with(js));
+        if let Some((js, ts)) = swap {
+            let twin = candidate.with_file_name(format!("{}{}", &name[..name.len() - js.len()], ts));
+            let full = root.join(&twin);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
     }
     for ext in SOURCE_EXTENSIONS {
         // Append textually: `with_extension` would replace a dotted suffix
@@ -209,7 +232,11 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        let language = if relative.ends_with(".ts") || relative.ends_with(".tsx") {
+        let language = if relative.ends_with(".ts")
+            || relative.ends_with(".tsx")
+            || relative.ends_with(".mts")
+            || relative.ends_with(".cts")
+        {
             "typescript"
         } else {
             "javascript"
@@ -275,6 +302,13 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
 
     for skip in &skipped {
         eprintln!("scan: skipped {skip}");
+    }
+    if nodes.is_empty() {
+        return Err(format!(
+            "every discovered module was skipped ({}); no draft produced: {}",
+            skipped.len(),
+            skipped.join("; ")
+        ));
     }
     Ok(json!({
         "schemaVersion": 1,
