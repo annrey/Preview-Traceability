@@ -97,3 +97,39 @@ test('evidence check rows keep unchecked records visible as Not-tested rows', ()
   assert.equal(rows[1].check, undefined);
   assert.equal(rows[0].snapshot, 'v2');
 });
+
+test('check rows classify confirmed support, candidates, and adjacent context by the edge', () => {
+  const confirmedEvidence = {
+    id: 'evidence:confirmed', label: 'Confirmed', kind: 'evidence',
+    check: { revision: 'v2', method: 'cli', expected: 'ok', observed: 'ok' },
+  };
+  const unresolvedEvidence = {
+    id: 'evidence:unresolved', label: 'Unresolved', kind: 'evidence',
+    check: { revision: 'v2', method: 'cli', expected: 'ok', observed: 'ok' },
+  };
+  const adjacentEvidence = { id: 'evidence:adjacent', label: 'Adjacent', kind: 'evidence' };
+  const v = version('v2', [target, confirmedEvidence, unresolvedEvidence, adjacentEvidence], [
+    { from: 'target:start-control', to: 'evidence:confirmed', type: 'supportedBy' },
+    { from: 'target:start-control', to: 'evidence:unresolved', type: 'supportedBy', confirmation: { state: 'unresolved' } },
+    // Same record, wrong direction: evidence pointing at the object is not support.
+    { from: 'evidence:adjacent', to: 'target:start-control', type: 'supportedBy' },
+  ]);
+  const rows = Object.fromEntries(evidenceCheckRows(v, 'target:start-control').map(row => [row.evidenceId, row]));
+  assert.equal(rows['evidence:confirmed'].support, 'confirmed');
+  assert.equal(rows['evidence:confirmed'].edgeState, 'declared');
+  assert.equal(rows['evidence:unresolved'].support, 'candidate');
+  assert.equal(rows['evidence:unresolved'].edgeState, 'unresolved');
+  assert.equal(rows['evidence:adjacent'].support, 'adjacent');
+  assert.equal(rows['evidence:adjacent'].direction, 'incoming');
+});
+
+test('a non-support relation never classifies as support even when confirmed', () => {
+  const related = { id: 'evidence:related', label: 'Related', kind: 'evidence' };
+  const v = version('v2', [target, related], [
+    { from: 'target:start-control', to: 'evidence:related', type: 'documentedBy' },
+  ]);
+  const rows = evidenceCheckRows(v, 'target:start-control');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].support, 'adjacent');
+  assert.equal(rows[0].relation, 'documentedBy');
+});

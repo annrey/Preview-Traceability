@@ -78,6 +78,7 @@ use tower_http::services::ServeDir;
 
 mod adapters;
 mod confirm;
+mod scan;
 mod capture;
 mod impact;
 mod path_query;
@@ -96,6 +97,7 @@ const USAGE: &str = "Usage:
   preview-provenance import claudecode <transcript.jsonl>
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json]
+  preview-provenance scan <source-dir> [snapshot-id]
   preview-provenance confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
@@ -1062,6 +1064,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             return Ok(());
         }
+        (Some("scan"), [_, root] | [_, root, _]) => {
+            let root = PathBuf::from(root);
+            let snapshot = args
+                .get(2)
+                .and_then(|value| value.to_str())
+                .unwrap_or("scan");
+            let bundle = scan::scan(&root, snapshot).map_err(io::Error::other)?;
+            println!("{}", serde_json::to_string_pretty(&bundle)?);
+            return Ok(());
+        }
         (Some("confirm"), _) => {
             confirm_command(&args)?;
             return Ok(());
@@ -1072,7 +1084,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         (Some("serve"), [_]) | (_, []) => (root.join("examples/demo.bundle.json"), "assembly-demo"),
         (Some("serve"), [_, path]) => (PathBuf::from(path), "read-only"),
-        (Some("validate" | "inspect" | "index" | "impact" | "path" | "review"), _) => {
+        (Some("validate" | "inspect" | "index" | "impact" | "path" | "review" | "scan"), _) => {
             return Err(USAGE.into())
         }
         (Some(command), _) if command.starts_with('-') => return Err(USAGE.into()),

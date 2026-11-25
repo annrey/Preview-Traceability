@@ -92,24 +92,60 @@ export function diffLinks(beforeVersion: Version, afterVersion: Version, nodeId:
 // One row per evidence record directly linked to the object in one
 // snapshot. A record without a check is the fixture's Not-tested case:
 // it stays visible as a row so a reviewer can see what was never run.
+// How the record is attached to the object, exactly as the edge states it:
+// confirmed support is a confirmed or declared supportedBy edge pointing
+// from the object at the record; a candidate association is the same shape
+// still awaiting review; anything else is adjacent context, never proof.
+export type SupportKind = 'confirmed' | 'candidate' | 'adjacent';
+
 export type CheckRow = {
   snapshot: string;
   evidenceId: string;
   evidenceLabel: string;
   check?: Check;
+  relation: string;
+  direction: 'incoming' | 'outgoing';
+  edgeState: string;
+  support: SupportKind;
 };
+
+const CONFIRMED_STATES = new Set(['confirmed', 'declared']);
 
 export function evidenceCheckRows(version: Version, objectId: string): CheckRow[] {
   const byId = new Map(version.nodes.map(node => [node.id, node]));
   const { incoming, outgoing } = explicitNodeLinks(version, objectId);
-  const ids = new Set<string>();
+  // Every distinct edge to an evidence record produces the attachment for
+  // that record; duplicates collapse to the most confirmed state, matching
+  // the link table's rule.
+  const rank = (state: string) => (CONFIRMED_STATES.has(state) ? 0 : 1);
+  const attachments = new Map<string, { relation: string; direction: 'incoming' | 'outgoing'; edgeState: string }>();
   for (const edge of [...incoming, ...outgoing]) {
     const other = edge.from === objectId ? edge.to : edge.from;
-    if (byId.get(other)?.kind === 'evidence') ids.add(other);
+    if (byId.get(other)?.kind !== 'evidence') continue;
+    const direction: 'incoming' | 'outgoing' = edge.from === objectId ? 'outgoing' : 'incoming';
+    const state = edgeState(edge);
+    const current = attachments.get(other);
+    if (!current || rank(state) < rank(current.edgeState)) {
+      attachments.set(other, { relation: edge.type, direction, edgeState: state });
+    }
   }
-  return [...ids].sort().map(id => {
+  return [...attachments.keys()].sort().map(id => {
     const evidence = byId.get(id)!;
-    return { snapshot: version.id, evidenceId: id, evidenceLabel: evidence.label, check: evidence.check };
+    const attachment = attachments.get(id)!;
+    const support: SupportKind =
+      attachment.relation === 'supportedBy' && attachment.direction === 'outgoing'
+        ? CONFIRMED_STATES.has(attachment.edgeState)
+          ? 'confirmed'
+          : 'candidate'
+        : 'adjacent';
+    return {
+      snapshot: version.id,
+      evidenceId: id,
+      evidenceLabel: evidence.label,
+      check: evidence.check,
+      ...attachment,
+      support,
+    };
   });
 }
 
