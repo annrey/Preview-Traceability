@@ -88,6 +88,30 @@ fn archive_bundle(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum VerifiedArchive {
+    Missing,
+    Unreadable(String),
+    DigestMismatch,
+}
+
+/// Availability of the original bundle means present AND byte-consistent with
+/// its digest — a restore under the wrong filename is not availability.
+pub fn verified_archive(
+    root: &Path,
+    digest: &str,
+    sha256: impl Fn(&[u8]) -> String,
+) -> Result<Vec<u8>, VerifiedArchive> {
+    let bytes = archived_bundle(root, digest).map_err(|e| match e {
+        ArchiveError::NotFound => VerifiedArchive::Missing,
+        ArchiveError::Unreadable(error) => VerifiedArchive::Unreadable(error),
+    })?;
+    if sha256(&bytes) != digest {
+        return Err(VerifiedArchive::DigestMismatch);
+    }
+    Ok(bytes)
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum ArchiveError {
     NotFound,
     Unreadable(String),
@@ -309,5 +333,27 @@ mod tests {
         fs::write(&path, b"corrupted").unwrap();
         assert!(save_finding(&root, &finding(), &digest, bundle, sha256).is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verified_archive_distinguishes_missing_mismatch_and_valid() {
+        let root = test_root();
+        let bundle = br#"{"versions":[{"id":"v1","nodes":[{"id":"target:start"}]}]}"#;
+        let digest = sha256(bundle);
+        save_finding(&root, &finding(), &digest, bundle, sha256).unwrap();
+        assert!(verified_archive(&root, &digest, sha256).is_ok());
+        // Missing archive is distinct.
+        let missing = "00".repeat(32);
+        assert!(matches!(
+            verified_archive(&root, &missing, sha256),
+            Err(VerifiedArchive::Missing)
+        ));
+        // Bytes restored under the wrong digest are not availability.
+        let wrong = bundles_dir(&root).join(format!("{digest}.json"));
+        fs::write(&wrong, b"corrupted bytes").unwrap();
+        assert!(matches!(
+            verified_archive(&root, &digest, sha256),
+            Err(VerifiedArchive::DigestMismatch)
+        ));
     }
 }
