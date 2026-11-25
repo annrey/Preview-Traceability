@@ -54,10 +54,21 @@ export function renderCapture(mount: HTMLElement = viewer) {
   const closePicker = () => {
     picker?.remove();
     picker = undefined;
+    window.removeEventListener('keydown', onEscape, true);
   };
   const applyHit = (nodeId: string) => {
     closePicker();
     activateCanvas(nodeId);
+  };
+  const onEscape = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    if (!picker?.isConnected) {
+      picker = undefined;
+      window.removeEventListener('keydown', onEscape, true);
+      return;
+    }
+    e.stopPropagation();
+    closePicker();
   };
   const openPicker = (hits: { nodeId: string }[], x: number, y: number) => {
     closePicker();
@@ -65,23 +76,25 @@ export function renderCapture(mount: HTMLElement = viewer) {
     picker.className = 'capture-ambiguity';
     picker.setAttribute('role', 'group');
     picker.setAttribute('aria-label', 'Shared region — choose a mapped object');
-    picker.style.left = Math.min(100 * x / capture.width, 55) + '%';
-    picker.style.top = Math.min(100 * y / capture.height, 60) + '%';
     picker.innerHTML = `<span class="capture-ambiguity-label">Shared region — choose one</span>` +
       hits.map(hit => {
         const node = nodes.get(hit.nodeId)!;
         const caption = esc(nodeCaption(node) + ' · ' + node.id);
         return `<button type="button" data-candidate="${esc(node.id)}" aria-label="${caption}"><strong>${esc(nodeCaption(node))}</strong><code>${esc(node.id)}</code></button>`;
       }).join('');
-    picker.onkeydown = e => {
-      if (e.key !== 'Escape') return;
-      e.stopPropagation();
-      closePicker();
-    };
     picker.querySelectorAll<HTMLButtonElement>('[data-candidate]').forEach(button => {
       button.onclick = () => applyHit(button.dataset.candidate!);
     });
     frame.appendChild(picker);
+    // The frame clips overflow, so measure the picker and clamp it inside:
+    // a click near the bottom or right edge must not push candidates out of reach.
+    const frameBox = frame.getBoundingClientRect();
+    const box = picker.getBoundingClientRect();
+    const maxLeft = Math.max(0, 100 * (1 - box.width / frameBox.width));
+    const maxTop = Math.max(0, 100 * (1 - box.height / frameBox.height));
+    picker.style.left = Math.min(100 * x / capture.width, maxLeft) + '%';
+    picker.style.top = Math.min(100 * y / capture.height, maxTop) + '%';
+    window.addEventListener('keydown', onEscape, true);
     picker.querySelector<HTMLButtonElement>('[data-candidate]')?.focus();
   };
   frame.addEventListener('click', e => {
