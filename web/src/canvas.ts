@@ -17,10 +17,10 @@ export function explicitNodeLinks(version: Version, nodeId: string): {incoming: 
 
   // Duplicate edges for one (from, to, type) collapse to the most confirmed
   // state, so the result never depends on the bundle's edge order.
-  const rank = (edge: Edge) => {
-    const state = edgeState(edge);
-    return state === 'confirmed' ? 0 : state === 'declared' ? 1 : 2;
-  };
+  // Total order over states, so even ties between unconfirmed duplicates
+  // resolve the same way regardless of the bundle's edge order.
+  const rank = (edge: Edge) =>
+    ({ confirmed: 0, declared: 1, unresolved: 2, stale: 3, inferred: 4 })[edgeState(edge)];
   const best = new Map<string, Edge>();
   for (const edge of version.edges) {
     const { from, to, type } = edge;
