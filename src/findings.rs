@@ -355,5 +355,6 @@ mod tests {
             verified_archive(&root, &digest, sha256),
             Err(VerifiedArchive::DigestMismatch)
         ));
+        let _ = fs::remove_dir_all(&root);
     }
 }
