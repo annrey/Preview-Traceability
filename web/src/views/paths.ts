@@ -1,6 +1,7 @@
 import { nodeCaption } from '../graph';
 import { esc } from '../inspector';
 import { explicitNodeLinks } from '../canvas';
+import { isUnconfirmedEdge } from '../graph';
 import { createPathQuery, loadPath } from '../path-query';
 import { state } from '../state';
 import { renderLogicMap, renderRelationships } from './graph-view';
@@ -28,14 +29,16 @@ export const pathQuery = createPathQuery(
 
 function noPathMarkup(): string {
   const links = explicitNodeLinks(state.version, state.selected);
-  const neighbors = [
-    ...links.outgoing.map(e => e.to + ' (' + e.type + ')'),
-    ...links.incoming.map(e => e.from + ' (' + e.type + ', incoming)'),
+  const confirmed = [
+    ...links.outgoing.filter(e => !isUnconfirmedEdge(e)).map(e => e.to + ' (' + e.type + ')'),
+    ...links.incoming.filter(e => !isUnconfirmedEdge(e)).map(e => e.from + ' (' + e.type + ', incoming)'),
   ];
-  const list = neighbors.length
-    ? '<p>Confirmed direct links on the selected object: <code>' + neighbors.map(esc).join('</code> · <code>') + '</code></p>'
+  const unconfirmed = links.outgoing.filter(isUnconfirmedEdge).length + links.incoming.filter(isUnconfirmedEdge).length;
+  const list = confirmed.length
+    ? '<p>Confirmed direct links on the selected object: <code>' + confirmed.map(esc).join('</code> · <code>') + '</code></p>'
     : '<p>The selected object has no confirmed direct links in this snapshot.</p>';
-  return 'No direct call found (1 hop).' + list + '<p>Unconfirmed candidates are never counted as a path.</p>';
+  const candidates = unconfirmed ? '<p>' + unconfirmed + ' unconfirmed candidate link(s) exist — not counted as confirmed.</p>' : '';
+  return 'No direct call found (1 hop).' + list + candidates + '<p>Unconfirmed candidates are never counted as a path.</p>';
 }
 
 export function renderPathPanel() {

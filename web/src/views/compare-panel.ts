@@ -30,7 +30,7 @@ function linkRowsMarkup(rows: LinkDiff[], captionFor: (versionId: string, nodeId
     const caption = captionFor(row.state === 'added' ? afterId : beforeId, row.otherId);
     return `<tr class="diff-${row.state}">
       <th>${esc(row.direction)}</th>
-      <td colspan="2">${esc(row.type)} · ${esc(caption)} <code>${esc(row.otherId)}</code></td>
+      <td colspan="2">${esc(row.type)} · ${esc(caption)} <code>${esc(row.otherId)}</code>${row.edgeState === 'confirmed' || row.edgeState === 'declared' ? '' : ` <small>(${esc(row.edgeState)} — unconfirmed)</small>`}</td>
       <td class="diff-state">${STATE_LABEL[row.state]}</td>
     </tr>`;
   }).join('')}</tbody></table>`;
