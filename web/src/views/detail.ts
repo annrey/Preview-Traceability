@@ -56,7 +56,9 @@ export function choose(id: string, openDetails = false) {
 }
 
 export function wire() {
-  document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action])').forEach(el => {
+  // Capture hotspots own their click handling: a pointer hit is resolved
+  // geometrically against every overlapping region in capture-panel.
+  document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action]):not([data-capture-hit])').forEach(el => {
     el.onclick = () => ((state.mode === 'html' || state.mode === 'space') && viewer.contains(el) ? activateCanvas(el.dataset.node) : choose(el.dataset.node!, true));
   });
 }
