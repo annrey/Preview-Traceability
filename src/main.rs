@@ -77,6 +77,7 @@ use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
 
 mod adapters;
+mod scan;
 mod capture;
 mod impact;
 mod path_query;
@@ -95,6 +96,7 @@ const USAGE: &str = "Usage:
   preview-provenance import claudecode <transcript.jsonl>
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json]
+  preview-provenance scan <source-dir> [snapshot-id]
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
   preview-provenance --help
@@ -984,13 +986,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             return Ok(());
         }
+        (Some("scan"), [_, root] | [_, root, _]) => {
+            let root = PathBuf::from(root);
+            let snapshot = args
+                .get(2)
+                .and_then(|value| value.to_str())
+                .unwrap_or("scan");
+            let bundle = scan::scan(&root, snapshot).map_err(io::Error::other)?;
+            println!("{}", serde_json::to_string_pretty(&bundle)?);
+            return Ok(());
+        }
         (Some("import"), _) => {
             adapters::run(&args[1..])?;
             return Ok(());
         }
         (Some("serve"), [_]) | (_, []) => (root.join("examples/demo.bundle.json"), "assembly-demo"),
         (Some("serve"), [_, path]) => (PathBuf::from(path), "read-only"),
-        (Some("validate" | "inspect" | "index" | "impact" | "path" | "review"), _) => {
+        (Some("validate" | "inspect" | "index" | "impact" | "path" | "review" | "scan"), _) => {
             return Err(USAGE.into())
         }
         (Some(command), _) if command.starts_with('-') => return Err(USAGE.into()),
