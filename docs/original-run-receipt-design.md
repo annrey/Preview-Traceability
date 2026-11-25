@@ -93,7 +93,7 @@ Add an optional `runReceipt` to a new finding schema version. Use schema version
 - `runReceipt.runId` must match `anchor.runId` when both are present.
 - `runReceipt.snapshotId` must match `anchor.snapshotId` when both are present.
 - If `anchor.candidateId` is present, that candidate must appear in `runReceipt.observations`.
-- `installed`, when present, must identify one observed candidate.
+- `installed`, when present, must identify an observed candidate whose result is `placed`; a rejected or unevaluated candidate is never installed.
 - `result` is limited to the existing assembly outcomes: `overlap`, `no-edge-contact`, `placed`.
 - Cell arrays are bounded and validated as integer coordinate pairs.
 - `capturedAt` is the author machine's self-reported clock, not trusted time.
@@ -174,12 +174,14 @@ Two possible fixes:
 
 Readback should recompute the hash from the exact stored bytes and treat mismatch as damaged/corrupt, not as a valid original receipt.
 
+Legacy envelopes written before exact-byte retention do not contain enough information for that rehash. They must be a distinct `legacy-unrehashable` integrity state: neither corruption nor proof that the receipt is unchanged. They must not be silently rewritten to a new ID; if the user exports or saves the finding again, the new bytes can use the hardened format under their own ID.
+
 ## 7. Compatibility and schema versioning
 
 - Existing schema-version-1 findings remain accepted.
 - A version-1 finding with `runId` but no receipt reports `receiptUnavailable`; this is an explicit, valid outcome.
 - A version-2 finding is used when `runReceipt` exists.
-- Old binaries that do not know version 2 reject it explicitly as unsupported. That is preferable to silently dropping the receipt.
+- Existing old binaries fail closed on a version-2 finding, but because strict field decoding currently runs before version handling they may report only a generic schema mismatch rather than a version-specific error. New version-aware binaries must check the version before unknown-field strictness, or otherwise report unsupported versions explicitly; silently dropping the receipt is not acceptable.
 - The workbench store accepts both supported finding versions.
 - No bundle schema migration is required for this slice.
 - Evidence-node `check` records remain separate: they record checks about revisions, not authoring-time runtime observations.
@@ -194,13 +196,14 @@ Automated tests must cover at least:
 4. receipt `runId` differs from anchor → `receiptInconsistent`;
 5. receipt `snapshotId` differs from anchor → `receiptInconsistent`;
 6. anchor candidate absent from receipt observations → `receiptInconsistent`;
-7. installed candidate not present in observations → `receiptInconsistent`;
-8. malformed coordinate shape, unsupported result, unsupported receipt kind, or unsupported receipt schema → nonzero invalid finding;
+7. installed candidate not present in observations, or present only as `overlap`/`no-edge-contact` → `receiptInconsistent`;
+8. malformed coordinate shape, unsupported result, unsupported receipt kind, or unsupported receipt schema → nonzero invalid finding with a version/kind-specific error where the input shape permits one;
 9. unknown fields still rejected;
 10. receiptless findings continue to work exactly as before;
 11. a new browser run after saving does not alter the stored finding;
 12. edited stored receipt bytes are detected as corrupt rather than read back as original;
-13. downloaded JSON and saved-to-workbench JSON carry the same receipt semantics.
+13. downloaded JSON and saved-to-workbench JSON carry the same receipt semantics;
+14. a legacy envelope without exact original bytes reports `legacy-unrehashable`, distinctly from both a successful rehash and a damaged exact-byte envelope.
 
 Browser validation, if this design is approved, should show original readback after reload/restart and a fresh reproduction remaining visibly separate. A synthetic negative should use a mismatched or missing receipt rather than relying only on copy inspection.
 
