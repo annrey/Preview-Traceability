@@ -64,7 +64,7 @@ function checkStripMarkup(rows: CheckRow[]): string {
     adjacent: 'adjacent context — not support',
   };
   return `<table class="compare-table check-strip"><thead><tr><th>Record</th><th>Revision</th><th>Method</th><th>Expected</th><th>Observed</th></tr></thead><tbody>${rows.map(row => `<tr>
-    <td>${esc(row.evidenceLabel)}<br><code>${esc(row.evidenceId)}</code> <small>in ${esc(row.snapshot)}</small><br><small class="support-${esc(row.support)}">${esc(row.relation)} · ${esc(row.direction)} · ${esc(SUPPORT_LABEL[row.support] ?? row.support)}</small></td>
+    <td>${esc(row.evidenceLabel)}<br><code>${esc(row.evidenceId)}</code> <small>in ${esc(row.snapshot)}</small><br><small class="support-${esc(row.support)}">${esc(row.relation)} · ${esc(row.direction)} · ${esc(row.edgeState)} — ${esc(SUPPORT_LABEL[row.support] ?? row.support)}</small></td>
     ${row.check
       ? `<td>${esc(row.check.revision)}</td><td>${esc(row.check.method)}</td><td>${esc(row.check.expected)}</td><td>${esc(row.check.observed)}</td>`
       : '<td colspan="4" class="not-tested">Not tested</td>'}
