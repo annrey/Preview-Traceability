@@ -167,3 +167,14 @@ test('confirmation changes report as stateChangedEdges, not added+removed',()=>{
   assert.equal(edgeState(diff.stateChangedEdges[0].before),'inferred');
   assert.equal(edgeState(diff.stateChangedEdges[0].after),'confirmed');
 });
+
+test('a check-only change on an evidence node still counts as changed across versions', () => {
+  const base = { id: 'evidence:one', label: 'Check', kind: 'evidence' };
+  const v1 = { id: 'v1', label: 'v1', nodes: [base], edges: [] };
+  const v2same = { id: 'v2', label: 'v2', nodes: [{ ...base, check: { revision: 'v1', method: 'cli', expected: 'e', observed: 'o' } }], edges: [] };
+  const v2changed = { id: 'v2', label: 'v2', nodes: [{ ...base, check: { revision: 'v1', method: 'cli', expected: 'e', observed: 'different' } }], edges: [] };
+  assert.deepEqual(diffVersions(v1, v2same).changed, ['evidence:one']);
+  assert.deepEqual(diffVersions(v2same, v2changed).changed, ['evidence:one']);
+  const v2identical = { id: 'v2', label: 'v2', nodes: [base], edges: [] };
+  assert.deepEqual(diffVersions(v1, v2identical).changed, []);
+});
