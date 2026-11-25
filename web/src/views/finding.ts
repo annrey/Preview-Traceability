@@ -146,6 +146,8 @@ export function renderFinding() {
           try {
             const saved = await loadFinding(row.dataset.id!);
             const claims = saved.finding as Record<string, unknown>;
+            const anchor = saved.finding.anchor as { bundleSha256?: unknown } | undefined;
+            const exportBound = typeof anchor?.bundleSha256 === 'string' && /^[0-9a-f]{64}$/.test(anchor.bundleSha256);
             row.insertAdjacentHTML('afterend', `<div class="saved-finding-detail">
               <p><strong>${esc(String(claims.title ?? ''))}</strong></p>
               <p class="muted">${esc(saved.meta.snapshotId)} / ${esc(saved.meta.objectId)} · bundle ${esc((saved.meta.bundleDigest ?? "").slice(0, 12))}… · original bundle ${saved.meta.originalBundleAvailable ? 'archived' : 'NOT available'}</p>
@@ -153,9 +155,9 @@ export function renderFinding() {
               <p><em>Expected:</em> ${esc(String(claims.expected ?? ''))}</p>
               <p><em>Actual:</em> ${esc(String(claims.actual ?? ''))}</p>
               <p class="muted">Recorded as supplied — persistence is not verification.</p>
-              ${saved.meta.originalBundleAvailable
+              ${saved.meta.originalBundleAvailable && exportBound
                 ? '<button type="button" class="open-original-finding">Open original object</button>'
-                : '<p class="muted">Original bundle unavailable — the exact object cannot be reopened.</p>'}
+                : `<p class="muted">${saved.meta.originalBundleAvailable ? 'This finding was not bound to exact bundle bytes when exported, so the archive is not a verified original.' : 'Original bundle unavailable — the exact object cannot be reopened.'}</p>`}
             </div>`);
             const detail = row.nextElementSibling;
             detail?.querySelector<HTMLButtonElement>('.open-original-finding')?.addEventListener('click', () => {

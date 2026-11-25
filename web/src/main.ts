@@ -70,6 +70,11 @@ async function init() {
       if (typeof expectedDigest !== 'string' || !/^[0-9a-f]{64}$/.test(expectedDigest)) {
         throw new Error('Stored finding does not carry a valid original bundle digest.');
       }
+      const exportDigest = saved?.finding?.anchor?.bundleSha256;
+      if (typeof exportDigest !== 'string' || !/^[0-9a-f]{64}$/.test(exportDigest)) {
+        throw new Error('Stored finding was not bound to exact bundle bytes when exported, so its archived bytes cannot be presented as the verified original.');
+      }
+      if (exportDigest !== expectedDigest) throw new Error('Stored finding digest does not match its archived bundle digest.');
       text = await bundleResponse.text();
       const actualDigest = await bundleSha256Hex(new TextEncoder().encode(text));
       if (actualDigest !== expectedDigest) throw new Error('Archived original bundle bytes do not match their digest.');
