@@ -68,6 +68,18 @@ test('a link whose confirmation state changes reports changed, never unchanged',
   assert.equal(rows[0].edgeState, 'declared');
 });
 
+test('duplicate links collapse to the most confirmed state regardless of edge order', () => {
+  const nodes = [target, { id: 'service:launcher', label: 'Launcher', kind: 'service' }];
+  const unresolved = { from: 'target:start-control', to: 'service:launcher', type: 'dependsOn', confirmation: { state: 'unresolved' } };
+  const stale = { from: 'target:start-control', to: 'service:launcher', type: 'dependsOn', confirmation: { state: 'stale' } };
+  const forward = diffLinks(version('v1', nodes, [unresolved, stale]), version('v2', nodes, [unresolved, stale]), 'target:start-control');
+  const reversedOrder = diffLinks(version('v1', nodes, [stale, unresolved]), version('v2', nodes, [stale, unresolved]), 'target:start-control');
+  assert.equal(forward.length, 1);
+  assert.equal(forward[0].edgeState, 'unresolved');
+  assert.deepEqual(forward.map(row => [row.direction, row.type, row.otherId, row.edgeState, row.state]),
+    reversedOrder.map(row => [row.direction, row.type, row.otherId, row.edgeState, row.state]));
+});
+
 test('evidence check rows keep unchecked records visible as Not-tested rows', () => {
   const checked = {
     id: 'evidence:reject', label: 'Reject incompatible instance', kind: 'evidence',
