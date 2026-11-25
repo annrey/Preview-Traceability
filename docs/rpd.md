@@ -52,7 +52,26 @@ Hooks may fill a concrete evidence gap only after considering read-only artifact
 | A5. Authorized hook lifecycle | With no approval, nothing is installed. In an approved test fixture, install a marked hook, capture only approved fields, disable it, then remove only owned changes and verify cleanup. Include a removal conflict test that preserves unrelated edits. | Optional future scope; not implemented and not required to ship A1-A4. |
 | B1. Cross-revision comparison | Select one stable control and show Before\|After with an evidence strip: each side names its snapshot, check rows name revision/method/expected/observed, an unchecked scenario shows Not tested, and a missing counterpart keeps the original selection instead of guessing by label. | Verified in a real browser (Chrome, CDP-driven) on the synthetic Start control fixture: the Before\|After columns order by bundle position, diff tables color added/removed/changed rows, the evidence strip separates the cli checks of each revision from the deliberately untested browser scenario, the v2-only record reports its missing counterpart without guessing, the comparison never moves the selection or the displayed snapshot, the stable control stays selected across revision switches, and a failed one-hop query reads "No direct call found (1 hop)" with the object's confirmed direct links. CLI, simulated, and browser checks are recorded separately in the fixture's own check rows. |
 
-**Next milestone:** A1-A4 form the verified read-only mapping baseline and B1 the verified cross-revision comparison slice. What remains open is strengthening finding readback (exact-identity anchors, ambiguous candidate readback, original-run availability) and, optionally, the A5 hook lifecycle — consider hooks only when a specific review cannot be resolved with selected artifacts or simulation.
+## v1.0 release criteria
+
+The v1.0 bar is benchmarked against adjacent high-adoption open-source tools (Storybook, Penpot, buf, BackstopJS) and the failure mode of Sourcetrail, which stalled despite 16.5k stars because building its index was slow and error-prone. Each criterion is verifiable.
+
+| # | Criterion | Pass condition | Benchmark |
+| --- | --- | --- | --- |
+| V1. Minutes to first value | A new user gets a usable graph from a real project within 10 minutes, through automated or semi-automated tooling. Hand-writing bundles is a fallback, never the primary path — AI-authored-by-hand is the last resort only. | Storybook `init`, buf zero-config; Sourcetrail's indexing cost is the warning |
+| V2. Complete review loop | Author → mark → export → agent handoff → readback all work end-to-end: findings persist across reloads, exact-bundle digest verification closes on re-open, and an original run is distinguishable from a later reproduction. | BackstopJS approve workflow |
+| V3. Trustworthy contract | The bundle schema carries semver and a migration commitment; every CLI output is machine-readable; intermediate states such as `legacyUnverified` cannot be misread as verified; `validate` does not pass missing source references. | buf schema discipline |
+| V4. Real-world proof | At least one real (non-synthetic) project completes the loop with a real agent export, documented. | none — our own floor |
+| V5. Release engineering | Single-command install/run, version tags with release notes, README reflecting current capability. | Penpot self-hosting |
+
+## Milestone order toward v1.0
+
+1. **Semi-automatic graph authoring** (V1) — the largest item and the main adoption risk.
+2. **Finding readback and persistence** (V2) — exact-identity anchors, ambiguous candidate readback, original-run availability.
+3. **Contract hardening + release engineering** (V3, V5) — validate strictness, exit-code semantics, semver commitment, install/run polish.
+4. **Real-world proof** (V4) — depends on real, redacted material.
+
+A5 hooks remain optional scope, considered only when a specific review cannot be resolved with selected artifacts or simulation.
 
 ## Related documents
 
