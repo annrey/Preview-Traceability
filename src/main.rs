@@ -8,8 +8,12 @@ use std::{
 };
 
 use axum::{
-    body::Bytes, extract::State, http::header::CONTENT_TYPE, response::IntoResponse, routing::get,
-    Router,
+    body::Bytes,
+    extract::State,
+    http::header::CONTENT_TYPE,
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
 };
 use serde::{
     de::{Error as DeError, MapAccess, Visitor},
@@ -77,13 +81,13 @@ use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
 
 mod adapters;
-mod confirm;
-mod scan;
 mod capture;
+mod confirm;
 mod findings;
 mod impact;
 mod path_query;
 mod project_index;
+mod scan;
 
 const USAGE: &str = "Usage:
   preview-provenance validate <bundle.json>
@@ -216,7 +220,10 @@ impl fmt::Display for ReviewError {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -453,8 +460,7 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
     }
 
     let mut version_ids = HashSet::new();
-    let version_ids_all: HashSet<&str> =
-        bundle.versions.iter().map(|v| v.id.as_str()).collect();
+    let version_ids_all: HashSet<&str> = bundle.versions.iter().map(|v| v.id.as_str()).collect();
     for version in &bundle.versions {
         if version.id.trim().is_empty() || version.label.trim().is_empty() {
             return Err("version id and label must be nonempty".into());
@@ -551,7 +557,10 @@ fn validate_node_channels(
     }
     if let Some(data) = &node.plugin_data {
         if data.len() > 50 {
-            return Err(format!("version {version_id} node {} pluginData exceeds 50 entries", node.id));
+            return Err(format!(
+                "version {version_id} node {} pluginData exceeds 50 entries",
+                node.id
+            ));
         }
         for (key, value) in data {
             if !valid_plugin_key(key) {
@@ -564,7 +573,10 @@ fn validate_node_channels(
     }
     if let Some(links) = &node.code_links {
         if links.len() > 10 {
-            return Err(format!("version {version_id} node {} codeLinks exceeds 10 entries", node.id));
+            return Err(format!(
+                "version {version_id} node {} codeLinks exceeds 10 entries",
+                node.id
+            ));
         }
         for (index, link) in links.iter().enumerate() {
             if !valid_link_path(&link.path) {
@@ -610,7 +622,9 @@ fn validate_edge(
     }
     if let Some(note) = &edge.note {
         if !single_line_text(note, 500) {
-            return Err(format!("version {version_id} edge {index} note must be 1 to 500 characters on one line"));
+            return Err(format!(
+                "version {version_id} edge {index} note must be 1 to 500 characters on one line"
+            ));
         }
     }
     if let Some(confirmation) = &edge.confirmation {
@@ -689,6 +703,102 @@ async fn get_bundle(State(state): State<ServerState>) -> impl IntoResponse {
         [("x-bundle-sha256", state.sha256)],
         state.bytes,
     )
+}
+
+#[derive(Debug)]
+enum BundleSelectionError {
+    InvalidDigest,
+    Missing,
+    DigestMismatch,
+    Unreadable(String),
+    InvalidArchived(String),
+}
+
+impl BundleSelectionError {
+    fn details(&self) -> (axum::http::StatusCode, &'static str, String) {
+        match self {
+            Self::InvalidDigest => (
+                axum::http::StatusCode::BAD_REQUEST,
+                "invalid_query",
+                "bundle must be a sha256 hex digest".into(),
+            ),
+            Self::Missing => (
+                axum::http::StatusCode::NOT_FOUND,
+                "original_bundle_not_archived",
+                "the requested original bundle bytes are not archived".into(),
+            ),
+            Self::DigestMismatch => (
+                axum::http::StatusCode::CONFLICT,
+                "original_bundle_digest_mismatch",
+                "archived bundle bytes do not match their digest; the archive is not trustworthy"
+                    .into(),
+            ),
+            Self::Unreadable(error) => (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "original_bundle_unreadable",
+                format!("archived bundle exists but cannot be read: {error}"),
+            ),
+            Self::InvalidArchived(error) => (
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_archived_bundle",
+                format!("archived bundle bytes are not a valid bundle: {error}"),
+            ),
+        }
+    }
+}
+
+fn bundle_selection_response(error: BundleSelectionError) -> Response {
+    let (status, code, message) = error.details();
+    (
+        status,
+        Json(serde_json::json!({"error": {"code": code, "message": message}})),
+    )
+        .into_response()
+}
+
+enum SelectedBundle<'a> {
+    Current(&'a Bundle),
+    Archived(Bundle),
+}
+
+impl<'a> SelectedBundle<'a> {
+    fn as_ref(&self) -> &Bundle {
+        match self {
+            Self::Current(bundle) => bundle,
+            Self::Archived(bundle) => bundle,
+        }
+    }
+}
+
+/// Select the bundle a query runs against. The default is the server startup
+/// bundle; an explicit digest selects byte-verified archived original bytes,
+/// so reopening a finding never mixes the archived view with the wrong graph.
+fn select_bundle<'a>(
+    state: &'a ServerState,
+    store_root: &Path,
+    digest: Option<&str>,
+) -> Result<SelectedBundle<'a>, BundleSelectionError> {
+    let Some(requested) = digest else {
+        return Ok(SelectedBundle::Current(state.bundle.as_ref()));
+    };
+    if requested.len() != 64 || !requested.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(BundleSelectionError::InvalidDigest);
+    }
+    let normalized = requested.to_ascii_lowercase();
+    if normalized == state.sha256 {
+        return Ok(SelectedBundle::Current(state.bundle.as_ref()));
+    }
+    let bytes = findings::verified_archive(store_root, &normalized, sha256_hex).map_err(
+        |error| match error {
+            findings::VerifiedArchive::Missing => BundleSelectionError::Missing,
+            findings::VerifiedArchive::DigestMismatch => BundleSelectionError::DigestMismatch,
+            findings::VerifiedArchive::Unreadable(error) => BundleSelectionError::Unreadable(error),
+        },
+    )?;
+    validate(&bytes).map_err(BundleSelectionError::InvalidArchived)?;
+    let bundle = serde_json::from_slice(&bytes)
+        .map_err(|error| BundleSelectionError::InvalidArchived(error.to_string()))?;
+    Ok(SelectedBundle::Archived(bundle))
 }
 
 /// Documented ceiling for a bundle read into memory; keeps `serve <path>` from
@@ -783,7 +893,10 @@ fn review<'a>(
                     e.column()
                 ))
             })?;
-            if raw.get("finding").is_some() && raw.get("meta").is_some() && raw.get("schemaVersion").is_none() {
+            if raw.get("finding").is_some()
+                && raw.get("meta").is_some()
+                && raw.get("schemaVersion").is_none()
+            {
                 serde_json::from_value(raw["finding"].clone()).map_err(|_| {
                     // The serde detail is deliberately dropped: it echoes the
                     // finding's own field names and values back, and a finding
@@ -879,10 +992,7 @@ fn review<'a>(
         .filter(|edge| edge.from == object.id)
         .collect();
     let is_record = |id: &str| {
-        version
-            .nodes
-            .iter()
-            .any(|node| {
+        version.nodes.iter().any(|node| {
             node.id == id
                 && matches!(
                     node.kind,
@@ -964,8 +1074,15 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
     let bundle_path = Path::new(path);
     let bytes = read_bundle(bundle_path)?;
     let mut bundle: Value = serde_json::from_slice(&bytes)?;
-    let changed = confirm::confirm_edges(&mut bundle, snapshot, from.copied(), to.copied(), relation.copied(), all)
-        .map_err(io::Error::other)?;
+    let changed = confirm::confirm_edges(
+        &mut bundle,
+        snapshot,
+        from.copied(),
+        to.copied(),
+        relation.copied(),
+        all,
+    )
+    .map_err(io::Error::other)?;
     if changed > 0 {
         let written = serde_json::to_string_pretty(&bundle)?;
         if written.len() as u64 > MAX_BUNDLE_BYTES {
@@ -1186,13 +1303,51 @@ async fn save_finding(
             .into_response();
     }
     let root = findings::store_root();
-    match findings::save_finding(&root, &body, &state.sha256, &state.bytes, sha256_hex) {
+    let bound_digest = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|finding| {
+            finding["anchor"]["bundleSha256"]
+                .as_str()
+                .map(str::to_string)
+        });
+    let (bundle_digest, bundle_bytes) =
+        if let Some(bound) = bound_digest.filter(|digest| digest != &state.sha256) {
+            match findings::verified_archive(&root, &bound, sha256_hex) {
+                Ok(bytes) => (bound, bytes),
+                Err(error) => {
+                    let error = match error {
+                        findings::VerifiedArchive::Missing => {
+                            "finding is bound to original bundle bytes that are not archived"
+                                .to_string()
+                        }
+                        findings::VerifiedArchive::DigestMismatch => {
+                            "archived original bundle bytes do not match their digest".to_string()
+                        }
+                        findings::VerifiedArchive::Unreadable(error) => {
+                            format!("archived original bundle exists but cannot be read: {error}")
+                        }
+                    };
+                    return (
+                        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "status": "rejected",
+                            "error": error,
+                        }))
+                        .unwrap(),
+                    )
+                        .into_response();
+                }
+            }
+        } else {
+            (state.sha256.clone(), state.bytes.to_vec())
+        };
+    match findings::save_finding(&root, &body, &bundle_digest, &bundle_bytes, sha256_hex) {
         Ok(id) => (
             axum::http::StatusCode::OK,
             serde_json::to_string_pretty(&serde_json::json!({
                 "status": "saved",
                 "findingId": id,
-                "bundleDigest": state.sha256,
+                "bundleDigest": bundle_digest,
                 "scope": "Saved locally with the exact original bundle bytes. Persistence is not verification of the finding's claims.",
             })).unwrap(),
         )
@@ -1239,15 +1394,22 @@ async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> im
     let root = findings::store_root();
     match findings::load_finding(&root, &id) {
         Ok(envelope) => {
-            let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("").to_string();
+            let digest = envelope["meta"]["bundleDigest"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
             let mut value = envelope;
             value["meta"]["originalBundleAvailable"] =
                 serde_json::json!(findings::verified_archive(&root, &digest, sha256_hex).is_ok());
-            serde_json::to_string_pretty(&value).unwrap().into_response()
+            serde_json::to_string_pretty(&value)
+                .unwrap()
+                .into_response()
         }
-        Err(findings::LoadError::NotFound) => {
-            (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response()
-        }
+        Err(findings::LoadError::NotFound) => (
+            axum::http::StatusCode::NOT_FOUND,
+            "finding not found".to_string(),
+        )
+            .into_response(),
         Err(findings::LoadError::Corrupt(error)) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             format!("stored finding exists but cannot be read: {error}"),
@@ -1259,15 +1421,25 @@ async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> im
 /// Serve the archived original bundle bytes for a finding — reopening the
 /// original object requires the original bundle, not whichever one happens
 /// to be loaded now.
-async fn get_finding_bundle(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
+async fn get_finding_bundle(
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
     if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() != 64 {
-        return (axum::http::StatusCode::BAD_REQUEST, "finding id must be a sha256 hex digest".to_string()).into_response();
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            "finding id must be a sha256 hex digest".to_string(),
+        )
+            .into_response();
     }
     let root = findings::store_root();
     let envelope = match findings::load_finding(&root, &id) {
         Ok(envelope) => envelope,
         Err(findings::LoadError::NotFound) => {
-            return (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response();
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                "finding not found".to_string(),
+            )
+                .into_response();
         }
         Err(findings::LoadError::Corrupt(error)) => {
             return (
@@ -1277,7 +1449,10 @@ async fn get_finding_bundle(axum::extract::Path(id): axum::extract::Path<String>
                 .into_response();
         }
     };
-    let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("").to_string();
+    let digest = envelope["meta"]["bundleDigest"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     match findings::verified_archive(&root, &digest, sha256_hex) {
         Ok(bytes) => (
             [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -1291,7 +1466,8 @@ async fn get_finding_bundle(axum::extract::Path(id): axum::extract::Path<String>
             .into_response(),
         Err(findings::VerifiedArchive::DigestMismatch) => (
             axum::http::StatusCode::CONFLICT,
-            "archived bundle bytes do not match their digest; the archive is not trustworthy".to_string(),
+            "archived bundle bytes do not match their digest; the archive is not trustworthy"
+                .to_string(),
         )
             .into_response(),
         Err(findings::VerifiedArchive::Unreadable(error)) => (
@@ -1334,7 +1510,10 @@ async fn serve(
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect, read_bundle, review, sha256_hex, validate, ReviewError, MAX_BUNDLE_BYTES};
+    use super::{
+        inspect, read_bundle, review, select_bundle, sha256_hex, validate, BundleSelectionError,
+        ReviewError, MAX_BUNDLE_BYTES,
+    };
 
     #[test]
     fn validates_display_text_and_finding_anchor_ids() {
@@ -1437,8 +1616,9 @@ mod tests {
             "anchor":{"snapshotId":"v1","objectId":"c","runId":"run:1","candidateId":"candidate:1"},
             "title":"A finding","reproduction":"Click once","expected":"Accept","actual":"Reject"
         });
-        let review_finding =
-            |value: &serde_json::Value| review(&bundle, &bundle_bytes, &serde_json::to_vec(value).unwrap());
+        let review_finding = |value: &serde_json::Value| {
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(value).unwrap())
+        };
         let result = serde_json::to_value(review_finding(&finding).unwrap()).unwrap();
         assert_eq!(result["finding"], finding);
         assert_eq!(result["linkedRecordIds"], serde_json::json!(["a", "e"]));
@@ -1540,14 +1720,25 @@ mod tests {
             "title":"A finding","reproduction":"Click once","expected":"Accept","actual":"Reject"
         });
         let result = serde_json::to_value(
-            review(&bundle, &bundle_bytes, &serde_json::to_vec(&finding).unwrap()).unwrap(),
+            review(
+                &bundle,
+                &bundle_bytes,
+                &serde_json::to_vec(&finding).unwrap(),
+            )
+            .unwrap(),
         )
         .unwrap();
         // An explicit confirmed state overrides the inferred origin flag.
         assert_eq!(result["linkedRecordIds"], serde_json::json!(["e"]));
-        assert_eq!(result["unconfirmedRecordIds"], serde_json::json!(["t", "u"]));
+        assert_eq!(
+            result["unconfirmedRecordIds"],
+            serde_json::json!(["t", "u"])
+        );
         assert_eq!(result["linkStatus"], "directLinksFound");
-        assert_eq!(result["outgoingEdges"][0]["confirmation"]["state"], "confirmed");
+        assert_eq!(
+            result["outgoingEdges"][0]["confirmation"]["state"],
+            "confirmed"
+        );
         // Controlled channels are never echoed into review output.
         assert!(result["object"].get("pluginData").is_none());
         assert!(result["object"].get("codeLinks").is_none());
@@ -1573,15 +1764,30 @@ mod tests {
 
         let cases: Vec<(&str, serde_json::Value)> = vec![
             // Keys must be namespaced ("name.subkey") and bounded.
-            ("/versions/0/nodes/0/pluginData", serde_json::json!({"unscoped":"x"})),
-            ("/versions/0/nodes/0/pluginData", serde_json::json!({"adapter.":"x"})),
-            ("/versions/0/nodes/0/pluginData", serde_json::json!({"a..b":"x"})),
+            (
+                "/versions/0/nodes/0/pluginData",
+                serde_json::json!({"unscoped":"x"}),
+            ),
+            (
+                "/versions/0/nodes/0/pluginData",
+                serde_json::json!({"adapter.":"x"}),
+            ),
+            (
+                "/versions/0/nodes/0/pluginData",
+                serde_json::json!({"a..b":"x"}),
+            ),
             (
                 "/versions/0/nodes/0/pluginData",
                 serde_json::json!({"a.".repeat(70): "x"}),
             ),
-            ("/versions/0/nodes/0/pluginData", serde_json::json!({"a.b":"x\ny"})),
-            ("/versions/0/nodes/0/codeLinks", serde_json::json!([{"path":" ","symbol":"s"}])),
+            (
+                "/versions/0/nodes/0/pluginData",
+                serde_json::json!({"a.b":"x\ny"}),
+            ),
+            (
+                "/versions/0/nodes/0/codeLinks",
+                serde_json::json!([{"path":" ","symbol":"s"}]),
+            ),
             (
                 "/versions/0/nodes/0/codeLinks",
                 serde_json::json!([{"path":"p","symbol":"white space"}]),
@@ -1604,7 +1810,10 @@ mod tests {
         for (field, value) in cases {
             let mut bad = base.clone();
             *bad.pointer_mut(field).unwrap() = value;
-            assert!(validate(&serde_json::to_vec(&bad).unwrap()).is_err(), "{field}");
+            assert!(
+                validate(&serde_json::to_vec(&bad).unwrap()).is_err(),
+                "{field}"
+            );
         }
 
         // A repeated key inside a channel object must not silently
@@ -1666,8 +1875,7 @@ mod tests {
             Err(ReviewError::BundleMismatch { .. })
         ));
 
-        let report =
-            serde_json::to_value(review_finding(&bytes, &finding).unwrap()).unwrap();
+        let report = serde_json::to_value(review_finding(&bytes, &finding).unwrap()).unwrap();
         assert_eq!(report["bundleVerification"], "verified");
         assert_eq!(report["linkedRecordIds"], serde_json::json!(["e"]));
 
@@ -1680,8 +1888,7 @@ mod tests {
         }
         // Uppercase hex is still the same digest.
         finding["anchor"]["bundleSha256"] = sha256_hex(&bytes).to_uppercase().into();
-        let report =
-            serde_json::to_value(review_finding(&bytes, &finding).unwrap()).unwrap();
+        let report = serde_json::to_value(review_finding(&bytes, &finding).unwrap()).unwrap();
         assert_eq!(report["bundleVerification"], "verified");
 
         finding["anchor"]["bundleSha256"] = sha256_hex(b"other").into();
@@ -1692,14 +1899,16 @@ mod tests {
 
         // Explicit null and a missing field both mark a legacy finding that
         // predates bundle hashing; its anchor still resolves.
-        finding["anchor"].as_object_mut().unwrap().remove("bundleSha256");
+        finding["anchor"]
+            .as_object_mut()
+            .unwrap()
+            .remove("bundleSha256");
         for value in [finding.clone(), {
             let mut f = finding.clone();
             f["anchor"]["bundleSha256"] = serde_json::Value::Null;
             f
         }] {
-            let report =
-                serde_json::to_value(review_finding(&bytes, &value).unwrap()).unwrap();
+            let report = serde_json::to_value(review_finding(&bytes, &value).unwrap()).unwrap();
             assert_eq!(report["bundleVerification"], "legacyUnverified");
             assert_eq!(report["linkStatus"], "directLinksFound");
         }
@@ -1895,6 +2104,62 @@ mod tests {
         let mut bad = fixture();
         bad["versions"][0]["nodes"][1]["check"]["verdict"] = "pass".into();
         assert!(validate(&serde_json::to_vec(&bad).unwrap()).is_err());
+    }
+
+    #[test]
+    fn archived_bundle_selection_reads_exact_bytes_and_rejects_corruption() {
+        let root = std::env::temp_dir().join(format!(
+            "pt-select-bundle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or_default()
+        ));
+        let archived = serde_json::json!({"schemaVersion":1,"versions":[{"id":"v1","label":"Archived","nodes":[{"id":"target:start","label":"Archived start","kind":"target"}],"edges":[]}]});
+        let archived_bytes = serde_json::to_vec(&archived).unwrap();
+        let archived_digest = sha256_hex(&archived_bytes);
+        let finding = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1,
+            "anchor":{"snapshotId":"v1","objectId":"target:start","bundleSha256":archived_digest},
+            "title":"t","reproduction":"r","expected":"e","actual":"a"
+        }))
+        .unwrap();
+        super::findings::save_finding(
+            &root,
+            &finding,
+            &archived_digest,
+            &archived_bytes,
+            sha256_hex,
+        )
+        .unwrap();
+
+        let current = serde_json::json!({"schemaVersion":1,"versions":[{"id":"v1","label":"Current","nodes":[{"id":"target:other","label":"Other","kind":"target"}],"edges":[]}]});
+        let current_bytes = serde_json::to_vec(&current).unwrap();
+        let state = super::ServerState {
+            bytes: current_bytes.clone().into(),
+            bundle: std::sync::Arc::new(serde_json::from_slice(&current_bytes).unwrap()),
+            sha256: sha256_hex(&current_bytes),
+            mode: "read-only",
+        };
+        let selected = select_bundle(&state, &root, Some(&archived_digest)).unwrap();
+        assert_eq!(selected.as_ref().versions[0].nodes[0].id, "target:start");
+        let current = select_bundle(&state, &root, Some(&state.sha256.to_uppercase())).unwrap();
+        assert_eq!(current.as_ref().versions[0].nodes[0].id, "target:other");
+        assert!(matches!(
+            select_bundle(&state, &root, Some("not-a-digest")),
+            Err(BundleSelectionError::InvalidDigest)
+        ));
+        std::fs::write(
+            root.join("bundles").join(format!("{archived_digest}.json")),
+            b"corrupted",
+        )
+        .unwrap();
+        assert!(matches!(
+            select_bundle(&state, &root, Some(&archived_digest)),
+            Err(BundleSelectionError::DigestMismatch)
+        ));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

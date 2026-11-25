@@ -3,8 +3,9 @@ import type {Node} from './graph';
 type Dependent = Pick<Node,'id'|'label'|'kind'> & {hops:number};
 type Impact = {schemaVersion:1;snapshotId:string;objectId:string;total:number;maxHops:number;items:Dependent[];candidates:Dependent[];candidatesTotal:number};
 
-export async function loadImpact(snapshotId:string,objectId:string,signal:AbortSignal):Promise<Impact>{
+export async function loadImpact(snapshotId:string,objectId:string,signal:AbortSignal,bundleDigest?:string):Promise<Impact>{
   const params=new URLSearchParams({snapshot:snapshotId,object:objectId});
+  if(bundleDigest)params.set('bundle',bundleDigest);
   const response=await fetch('/api/impact?'+params,{headers:{Accept:'application/json'},signal});
   const contentType=response.headers.get('Content-Type')||'';
   if(!contentType.includes('application/json')){

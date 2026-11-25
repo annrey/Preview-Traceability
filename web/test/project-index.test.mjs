@@ -10,11 +10,13 @@ const index={schemaVersion:1,snapshotId:'order v2',query:'review & submit',total
 test('search sends the selected snapshot, query, and abort signal, preserving server total',async t=>{
   const request=signal();
   const fetch=endpoint(t,async()=>Response.json(index));
-  assert.deepEqual(await loadProjectIndex(index.snapshotId,index.query,request),index);
+  const digest='a'.repeat(64);
+  assert.deepEqual(await loadProjectIndex(index.snapshotId,index.query,request,digest),index);
   const [url,options]=fetch.mock.calls[0].arguments;
   const params=new URL(url,'http://localhost').searchParams;
   assert.equal(params.get('snapshot'),index.snapshotId);
   assert.equal(params.get('q'),index.query);
+  assert.equal(params.get('bundle'),'a'.repeat(64));
   assert.equal(options.signal,request);
   assert.equal(fetch.mock.callCount(),1);
 });

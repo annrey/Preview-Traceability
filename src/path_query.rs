@@ -1,4 +1,4 @@
-use super::{Bundle, Relation, ServerState};
+use super::{bundle_selection_response, findings, select_bundle, Bundle, Relation, ServerState};
 use axum::{
     extract::{rejection::QueryRejection, Query, RawQuery, State},
     http::StatusCode,
@@ -66,8 +66,7 @@ pub(super) fn query(
     let mut gaps = Vec::new();
     if explicit.is_some() {
         for node in [start, end] {
-            let mut projected =
-                json!({"id":node.id,"label":node.label,"kind":node.kind});
+            let mut projected = json!({"id":node.id,"label":node.label,"kind":node.kind});
             let mut has_anchor = false;
             // Shared locator rule with `Node::has_locator`: a bounded
             // single-line source label or at least one codeLinks entry.
@@ -76,11 +75,7 @@ pub(super) fn query(
                 projected["source"] = json!(source);
                 has_anchor = true;
             }
-            if let Some(links) = node
-                .code_links
-                .as_ref()
-                .filter(|links| !links.is_empty())
-            {
+            if let Some(links) = node.code_links.as_ref().filter(|links| !links.is_empty()) {
                 projected["codeLinks"] = json!(links);
                 has_anchor = true;
             }
@@ -111,6 +106,7 @@ pub(super) struct Params {
     snapshot: String,
     from: String,
     to: String,
+    bundle: Option<String>,
 }
 
 pub(super) async fn get_path(
@@ -118,13 +114,19 @@ pub(super) async fn get_path(
     RawQuery(raw): RawQuery,
     params: Result<Query<Params>, QueryRejection>,
 ) -> Response {
-    let response = (|| {
-        if raw.as_deref().is_some_and(|q| !valid_url_encoding(q)) {
-            return Err("invalid_query");
+    let response = if raw.as_deref().is_some_and(|q| !valid_url_encoding(q)) {
+        Err("invalid_query")
+    } else {
+        match params {
+            Err(_) => Err("invalid_query"),
+            Ok(Query(p)) => {
+                match select_bundle(&state, &findings::store_root(), p.bundle.as_deref()) {
+                    Ok(bundle) => query(bundle.as_ref(), &p.snapshot, &p.from, &p.to),
+                    Err(error) => return bundle_selection_response(error),
+                }
+            }
         }
-        let Query(p) = params.map_err(|_| "invalid_query")?;
-        query(&state.bundle, &p.snapshot, &p.from, &p.to)
-    })();
+    };
     match response {
         Ok(result) => Json(result).into_response(),
         Err(code) => (
@@ -152,7 +154,9 @@ mod tests {
 
     #[test]
     fn distinguishes_absent_inferred_and_wrong_snapshot() {
-        let b = bundle(json!({"schemaVersion":1,"versions":[{"id":"v1","label":"V1","nodes":[{"id":"a","label":"A","kind":"target"},{"id":"b","label":"B","kind":"service"}],"edges":[{"from":"a","to":"b","type":"calls","inferred":true}]},{"id":"v2","label":"V2","nodes":[{"id":"c","label":"C","kind":"data"}],"edges":[]}]}));
+        let b = bundle(
+            json!({"schemaVersion":1,"versions":[{"id":"v1","label":"V1","nodes":[{"id":"a","label":"A","kind":"target"},{"id":"b","label":"B","kind":"service"}],"edges":[{"from":"a","to":"b","type":"calls","inferred":true}]},{"id":"v2","label":"V2","nodes":[{"id":"c","label":"C","kind":"data"}],"edges":[]}]}),
+        );
         assert_eq!(
             query(&b, "v1", "a", "b").unwrap()["status"],
             "inferred_only"
@@ -165,7 +169,9 @@ mod tests {
 
     #[test]
     fn reports_the_recorded_link_with_its_note() {
-        let b = bundle(json!({"schemaVersion":1,"versions":[{"id":"v","label":"V","nodes":[{"id":"a","label":"A","kind":"target"},{"id":"b","label":"B","kind":"service"}],"edges":[{"from":"a","to":"b","type":"calls","note":"reviewer flagged this hop"}]}]}));
+        let b = bundle(
+            json!({"schemaVersion":1,"versions":[{"id":"v","label":"V","nodes":[{"id":"a","label":"A","kind":"target"},{"id":"b","label":"B","kind":"service"}],"edges":[{"from":"a","to":"b","type":"calls","note":"reviewer flagged this hop"}]}]}),
+        );
         let edges = &query(&b, "v", "a", "b").unwrap()["edges"];
         assert_eq!(edges[0]["note"], "reviewer flagged this hop");
         assert_eq!(edges[0]["from"], "a");
@@ -173,13 +179,15 @@ mod tests {
 
     #[test]
     fn only_displayable_sources_and_nonempty_code_links_count_as_locators() {
-        let b = bundle(json!({"schemaVersion":1,"versions":[{"id":"v","label":"V","nodes":[
+        let b = bundle(
+            json!({"schemaVersion":1,"versions":[{"id":"v","label":"V","nodes":[
             {"id":"a","label":"A","kind":"target","source":"  "},
             {"id":"b","label":"B","kind":"service","source":{"file":"x"}},
             {"id":"c","label":"C","kind":"service","source":" src/lib.rs ","codeLinks":[]},
             {"id":"d","label":"D","kind":"service","codeLinks":[{"path":"src/d.rs","symbol":"run"}]},
             {"id":"e","label":"E","kind":"service"}
-        ],"edges":[{"from":"a","to":"b","type":"calls"},{"from":"c","to":"d","type":"calls"},{"from":"a","to":"e","type":"calls"}]}]}));
+        ],"edges":[{"from":"a","to":"b","type":"calls"},{"from":"c","to":"d","type":"calls"},{"from":"a","to":"e","type":"calls"}]}]}),
+        );
         // Blank string and object sources are not locators: both ends gap.
         let result = query(&b, "v", "a", "b").unwrap();
         assert_eq!(result["status"], "found");
