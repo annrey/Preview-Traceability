@@ -949,15 +949,24 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
         // copy of the bundle. Permissions carry over — replacing a 0600
         // bundle with a umask-default file would widen its readership.
         let tmp = target.with_extension(format!("confirm-{}-tmp", std::process::id()));
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, written.as_bytes()))?;
-        if let Ok(metadata) = fs::metadata(&target) {
-            let _ = fs::set_permissions(&tmp, metadata.permissions());
+        let result = (|| -> io::Result<()> {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, written.as_bytes()))?;
+            if let Ok(metadata) = fs::metadata(&target) {
+                let _ = fs::set_permissions(&tmp, metadata.permissions());
+            }
+            fs::rename(&tmp, &target)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            // A failed write must not litter the directory with stale copies
+            // that a later retry under a different process id cannot see.
+            let _ = fs::remove_file(&tmp);
         }
-        fs::rename(&tmp, &target)?;
+        result?;
     }
     println!(
         "{}",
