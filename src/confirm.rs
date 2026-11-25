@@ -33,9 +33,14 @@ pub fn confirm_edges(
 
     // sinceVersion must survive validation: a snapshot id that is not a
     // single line can never be written into a confirmation.
-    if snapshot.contains('\n') || snapshot.contains('\r') || snapshot.contains('\t') {
+    // Match the validator's single-line rule exactly: control characters
+    // and the Unicode line separators all make a confirmation unsaveable.
+    if snapshot
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
         return Err(format!(
-            "snapshot id {snapshot:?} cannot anchor a confirmation (must be single-line, no tabs)"
+            "snapshot id {snapshot:?} cannot anchor a confirmation (must be single-line text)"
         ));
     }
 
@@ -46,6 +51,15 @@ pub fn confirm_edges(
             .iter()
             .filter(|edge| {
                 edge["from"].as_str() == Some(from) && edge["to"].as_str() == Some(to)
+            })
+            // Only candidates compete for the approval: a declared link at
+            // the same endpoints cannot be promoted and must not force --type.
+            .filter(|edge| {
+                edge["inferred"].as_bool() == Some(true)
+                    || matches!(
+                        edge["confirmation"]["state"].as_str(),
+                        Some("unresolved") | Some("stale")
+                    )
             })
             .filter_map(|edge| edge["type"].as_str())
             .collect::<std::collections::HashSet<_>>();

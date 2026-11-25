@@ -942,11 +942,18 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
             )
             .into());
         }
+        // Write through the canonical path so a bundle reached through a
+        // symlink is replaced at its target — the link itself must survive.
+        let target = fs::canonicalize(bundle_path).unwrap_or_else(|_| bundle_path.to_path_buf());
         // Write-then-rename: a failed write must never truncate the only
-        // copy of the bundle.
-        let tmp = bundle_path.with_extension("confirm-tmp");
+        // copy of the bundle. Permissions carry over — replacing a 0600
+        // bundle with a umask-default file would widen its readership.
+        let tmp = target.with_extension("confirm-tmp");
         fs::write(&tmp, &written)?;
-        fs::rename(&tmp, bundle_path)?;
+        if let Ok(metadata) = fs::metadata(&target) {
+            let _ = fs::set_permissions(&tmp, metadata.permissions());
+        }
+        fs::rename(&tmp, &target)?;
     }
     println!(
         "{}",
