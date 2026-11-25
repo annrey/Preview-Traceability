@@ -60,7 +60,7 @@ The v1.0 bar is benchmarked against adjacent high-adoption open-source tools (St
 | --- | --- | --- | --- |
 | V1. Minutes to first value | A new user gets a usable graph from a real project within 10 minutes, through automated or semi-automated tooling. Hand-writing bundles is a fallback, never the primary path — AI-authored-by-hand is the last resort only. | Storybook `init`, buf zero-config; Sourcetrail's indexing cost is the warning |
 | V2. Complete review loop | Author → mark → export → agent handoff → readback all work end-to-end: findings persist across reloads, exact-bundle digest verification closes on re-open, and an original run is distinguishable from a later reproduction. | BackstopJS approve workflow |
-| V3. Trustworthy contract | The bundle schema carries semver and a migration commitment; every CLI output is machine-readable; intermediate states such as `legacyUnverified` cannot be misread as verified; `validate` does not pass missing source references. | buf schema discipline |
+| V3. Trustworthy contract | The bundle schema carries semver and a migration commitment; every CLI output is machine-readable; intermediate states such as `legacyUnverified` cannot be misread as verified; `validate` does not pass missing source references silently — it reports them distinctly from verified ones, so offline review of a historical bundle stays possible while the absence is never invisible. | buf schema discipline |
 | V4. Real-world proof | At least one real (non-synthetic) project completes the loop with a real agent export, documented. | none — our own floor |
 | V5. Release engineering | Single-command install/run, version tags with release notes, README reflecting current capability. | Penpot self-hosting |
 
