@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows } from '../src/compare.ts';
+import { checkStripMarkup } from '../src/views/compare-panel.ts';
 
 const target = { id: 'target:start-control', label: 'Start', kind: 'target' };
 
@@ -132,4 +133,15 @@ test('a non-support relation never classifies as support even when confirmed', (
   assert.equal(rows.length, 1);
   assert.equal(rows[0].support, 'adjacent');
   assert.equal(rows[0].relation, 'documentedBy');
+});
+
+test('absence wording is narrow: no check vs identified-but-not-run', () => {
+  const rows = [
+    { snapshot: 'v2', evidenceId: 'e1', evidenceLabel: 'NoCheck', relation: 'supportedBy', direction: 'outgoing', edgeState: 'confirmed', support: 'confirmed' },
+    { snapshot: 'v2', evidenceId: 'e2', evidenceLabel: 'NotRun', relation: 'supportedBy', direction: 'outgoing', edgeState: 'confirmed', support: 'confirmed', check: { revision: 'v2', method: 'cli', expected: 'x', observed: '' } },
+  ];
+  const html = checkStripMarkup(rows);
+  assert(html.includes('No check recorded.'), 'absent check wording');
+  assert(html.includes('Not run'), 'identified-but-unexecuted wording');
+  assert(!html.includes('Not tested'), 'vague wording retired');
 });

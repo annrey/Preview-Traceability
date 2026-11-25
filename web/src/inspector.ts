@@ -2,8 +2,8 @@
 // object's detail card and its incoming/outgoing link lists. main.ts owns
 // the DOM writes and event wiring.
 
-import { candidates, edgeStateLabel, isRecord, nodeCaption, nodeColor, sourceLabel, trace, type Edge, type Node, type Version } from './graph';
-import { explicitNodeLinks } from './canvas';
+import { candidates, edgeStateLabel, isRecord, nodeCaption, nodeColor, sourceLabel, trace, type Edge, type Node, type Version } from './graph.ts';
+import { explicitNodeLinks } from './canvas.ts';
 
 export const esc = (s: unknown = '') => (typeof s === 'string' ? s : '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
