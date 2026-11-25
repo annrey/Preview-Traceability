@@ -39,3 +39,12 @@ export function hotspotPercent(box:Box,frame:Pick<Capture,'width'|'height'>){
   return {left:100*box.x/frame.width,top:100*box.y/frame.height,
     width:100*box.width/frame.width,height:100*box.height/frame.height};
 }
+
+// A pointer hit carries no hint about which region was meant, so every box
+// containing the point is a candidate. Results are sorted by nodeId: the
+// candidate list must not depend on the order rectangles were recorded in.
+export function hitTestHotspots(x:number,y:number,hotspots:readonly Box[]):Box[]{
+  return hotspots
+    .filter(box=>x>=box.x&&x<box.x+box.width&&y>=box.y&&y<box.y+box.height)
+    .sort((first,second)=>first.nodeId<second.nodeId?-1:first.nodeId>second.nodeId?1:0);
+}

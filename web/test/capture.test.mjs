@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {hotspotPercent,readCapture} from '../src/capture.ts';
+import {hitTestHotspots,hotspotPercent,readCapture} from '../src/capture.ts';
 
 const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
 const a={id:'target:submit',kind:'target',label:'Continue'};
@@ -42,4 +42,26 @@ test('accepts only bounded Base64 PNG headers matching declared dimensions',()=>
   assert.equal(readCapture({...spec,hotspots:Array(1001).fill({})},nodes),undefined);
   for(const bad of ['https://example.com/test.png','+',png.slice(0,-1)+'\n','\" onerror=\"alert(1)',Buffer.alloc(64,0).toString('base64'),'A'.repeat(1_048_580)])
     assert.equal(readCapture({...spec,pngBase64:bad},nodes),undefined);
+});
+
+test('hit test returns every region containing the point, sorted by node ID regardless of rectangle order',()=>{
+  const upper={nodeId:'target:review-draft',x:606,y:219,width:127,height:110};
+  const lower={nodeId:'target:review-ready',x:606,y:300,width:127,height:80};
+  const shared={x:620,y:310};
+  assert.deepEqual(hitTestHotspots(shared.x,shared.y,[upper,lower]).map(b=>b.nodeId),
+    ['target:review-draft','target:review-ready']);
+  assert.deepEqual(hitTestHotspots(shared.x,shared.y,[lower,upper]).map(b=>b.nodeId),
+    ['target:review-draft','target:review-ready']);
+  assert.deepEqual(hitTestHotspots(620,230,[upper,lower]).map(b=>b.nodeId),['target:review-draft']);
+  assert.deepEqual(hitTestHotspots(620,350,[upper,lower]).map(b=>b.nodeId),['target:review-ready']);
+  assert.deepEqual(hitTestHotspots(10,10,[upper,lower]),[]);
+});
+
+test('hit test treats the left and top edges as inside and the right and bottom edges as outside',()=>{
+  const box={nodeId:'target:only',x:100,y:100,width:50,height:50};
+  assert.equal(hitTestHotspots(100,100,[box]).length,1);
+  assert.equal(hitTestHotspots(149,149,[box]).length,1);
+  assert.equal(hitTestHotspots(150,100,[box]).length,0);
+  assert.equal(hitTestHotspots(100,150,[box]).length,0);
+  assert.equal(hitTestHotspots(99,100,[box]).length,0);
 });

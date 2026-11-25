@@ -1114,6 +1114,50 @@ code {
   margin: 0;
 }
 
+.capture-ambiguity {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 180px;
+  max-width: 260px;
+  padding: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.capture-ambiguity-label {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.capture-ambiguity button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  background: transparent;
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 7px 9px;
+  text-align: left;
+}
+
+.capture-ambiguity button:hover,
+.capture-ambiguity button:focus-visible {
+  border-color: #85e3d4;
+  background: rgba(21, 63, 70, 0.35);
+}
+
+.capture-ambiguity button code {
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
 #capture-captions:not([hidden]) {
   display: flex;
   align-items: center;
