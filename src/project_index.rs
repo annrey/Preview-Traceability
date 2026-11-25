@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Bundle, NodeKind, ServerState};
+use super::{bundle_selection_response, findings, select_bundle, Bundle, NodeKind, ServerState};
 
 const MAX_ITEMS: usize = 50;
 const MAX_QUERY_CHARS: usize = 128;
@@ -151,6 +151,7 @@ pub(super) fn search<'a>(
 pub(super) struct IndexParams {
     snapshot: Option<String>,
     q: Option<String>,
+    bundle: Option<String>,
 }
 
 // serde_urlencoded accepts malformed escapes and replaces invalid UTF-8.
@@ -182,15 +183,20 @@ pub(super) async fn get_index(
     {
         Err(IndexError::InvalidQuery)
     } else {
-        params
-            .map_err(|_| IndexError::InvalidQuery)
-            .and_then(|Query(params)| {
-                search(
-                    &state.bundle,
-                    params.snapshot.as_deref(),
-                    params.q.as_deref(),
-                )
-            })
+        match params {
+            Err(_) => Err(IndexError::InvalidQuery),
+            Ok(Query(params)) => {
+                match select_bundle(&state, &findings::store_root(), params.bundle.as_deref()) {
+                    Ok(bundle) => search(
+                        bundle.as_ref(),
+                        params.snapshot.as_deref(),
+                        params.q.as_deref(),
+                    )
+                    .map(|result| serde_json::to_value(result).unwrap()),
+                    Err(error) => return bundle_selection_response(error),
+                }
+            }
+        }
     };
     match output {
         Ok(result) => Json(result).into_response(),

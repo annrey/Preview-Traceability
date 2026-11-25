@@ -12,12 +12,14 @@ const impact={schemaVersion:1,snapshotId,objectId,maxHops:3,total:54,
 test('sends exact anchor and keeps Rust ranking, distances, and total',async t=>{
   const {signal}=new AbortController();
   const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json(impact));
-  assert.deepEqual(await loadImpact(snapshotId,objectId,signal),impact);
+  const digest='b'.repeat(64);
+  assert.deepEqual(await loadImpact(snapshotId,objectId,signal,digest),impact);
   const [url,options]=fetch.mock.calls[0].arguments;
   const parsed=new URL(url,'http://localhost');
   assert.equal(parsed.pathname,'/api/impact');
   assert.equal(parsed.searchParams.get('snapshot'),snapshotId);
   assert.equal(parsed.searchParams.get('object'),objectId);
+  assert.equal(parsed.searchParams.get('bundle'),'b'.repeat(64));
   assert.equal(options.signal,signal);
   assert.equal(fetch.mock.callCount(),1);
 });

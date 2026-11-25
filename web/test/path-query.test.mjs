@@ -30,6 +30,17 @@ test('rejects inferred or mismatched server paths',async()=>{
   } finally {globalThis.fetch=previous;}
 });
 
+test('path lookup sends the selected bundle digest',async()=>{
+  const previous=globalThis.fetch;
+  try {
+    const calls=[];
+    globalThis.fetch=async(url)=>{calls.push(url);return new Response(JSON.stringify(result),{headers:{'Content-Type':'application/json'}});};
+    const digest='c'.repeat(64);
+    await loadPath(version.id,from,to,new AbortController().signal,digest);
+    assert.equal(new URL(calls[0],'http://localhost').searchParams.get('bundle'),digest);
+  } finally {globalThis.fetch=previous;}
+});
+
 test('a slow response still reaches the consumer; stale submissions are dropped',async()=>{
   const applied=[];
   let resolveFirst;

@@ -33,7 +33,7 @@ export function renderProjectMap() {
     results.replaceChildren();
     status.textContent = 'Loading project index…';
     try {
-      const data = await loadProjectIndex(snapshotId, query, request.signal);
+      const data = await loadProjectIndex(snapshotId, query, request.signal, state.bundleSha256);
       if (!live()) return;
       if (data.items.some(item => !ids.has(item.id))) throw new Error('Project index contains objects outside the selected snapshot.');
       if (!data.items.length) {

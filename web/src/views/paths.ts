@@ -9,7 +9,7 @@ import { currentGraph, ui, viewer } from '../shell';
 import { spaceOptions } from './space';
 
 export const pathQuery = createPathQuery(
-  (snapshot, from, to, signal) => loadPath(snapshot, from, to, signal),
+  (snapshot, from, to, signal) => loadPath(snapshot, from, to, signal, state.bundleSha256),
   result => {
     if (result.snapshotId !== state.version.id || result.fromId !== state.selected) return;
     state.pathResult = result;

@@ -46,28 +46,88 @@ document.querySelector<HTMLSelectElement>('#version')!.onchange = e => {
 
 async function init() {
   try {
-    const response = await fetch('/api/bundle', { headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    // The Rust server hashes the raw bundle bytes once and ships the
-    // digest, so the exported finding binds to the exact file a
-    // receiver validates against. Standalone Vite dev serves no
-    // header; fall back to hashing in the browser there.
-    const headerDigest = response.headers.get('X-Bundle-Sha256');
-    const text = await response.text();
+    const findingId = new URLSearchParams(window.location.search).get('finding');
+    let text: string;
+    let previewMode: string | null;
+    let archivedAnchor: { snapshotId: string; objectId: string } | null = null;
+
+    if (findingId) {
+      if (!/^[0-9a-f]{64}$/.test(findingId)) {
+        throw new Error('Finding links use a 64-character lowercase sha256 finding ID.');
+      }
+      const [metaResponse, bundleResponse] = await Promise.all([
+        fetch(`/api/findings/${findingId}`, { headers: { Accept: 'application/json' } }),
+        fetch(`/api/findings/${findingId}/bundle`, { headers: { Accept: 'application/json' } }),
+      ]);
+      if (!metaResponse.ok) throw new Error(`Stored finding unavailable (HTTP ${metaResponse.status}).`);
+      if (!bundleResponse.ok) {
+        const message = (await bundleResponse.text()).trim();
+        throw new Error(message || `Archived original bundle unavailable (HTTP ${bundleResponse.status}).`);
+      }
+      const saved = await metaResponse.json();
+      if (saved?.meta?.findingId !== findingId) throw new Error('Stored finding readback does not match the requested ID.');
+      const expectedDigest = saved?.meta?.bundleDigest;
+      if (typeof expectedDigest !== 'string' || !/^[0-9a-f]{64}$/.test(expectedDigest)) {
+        throw new Error('Stored finding does not carry a valid original bundle digest.');
+      }
+      const exportDigest = saved?.finding?.anchor?.bundleSha256;
+      if (typeof exportDigest !== 'string' || !/^[0-9a-f]{64}$/.test(exportDigest)) {
+        throw new Error('Stored finding was not bound to exact bundle bytes when exported, so its archived bytes cannot be presented as the verified original.');
+      }
+      if (exportDigest !== expectedDigest) throw new Error('Stored finding digest does not match its archived bundle digest.');
+      text = await bundleResponse.text();
+      const actualDigest = await bundleSha256Hex(new TextEncoder().encode(text));
+      if (actualDigest !== expectedDigest) throw new Error('Archived original bundle bytes do not match their digest.');
+      const snapshotId = saved?.finding?.anchor?.snapshotId;
+      const objectId = saved?.finding?.anchor?.objectId;
+      if (typeof snapshotId !== 'string' || typeof objectId !== 'string') {
+        throw new Error('Stored finding does not carry a complete snapshot/object anchor.');
+      }
+      archivedAnchor = { snapshotId, objectId };
+      state.bundleSha256 = expectedDigest;
+      previewMode = 'archived-finding';
+    } else {
+      const response = await fetch('/api/bundle', { headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      // The Rust server hashes the raw bundle bytes once and ships the
+      // digest, so the exported finding binds to the exact file a
+      // receiver validates against. Standalone Vite dev serves no
+      // header; fall back to hashing in the browser there.
+      const headerDigest = response.headers.get('X-Bundle-Sha256');
+      text = await response.text();
+      state.bundleSha256 = headerDigest && /^[0-9a-f]{64}$/.test(headerDigest)
+        ? headerDigest
+        : await bundleSha256Hex(new TextEncoder().encode(text)).catch(() => undefined);
+      previewMode = response.headers.get('X-Preview-Mode');
+    }
+
     const loaded: Bundle = JSON.parse(text);
-    state.bundleSha256 = headerDigest && /^[0-9a-f]{64}$/.test(headerDigest)
-      ? headerDigest
-      : await bundleSha256Hex(new TextEncoder().encode(text)).catch(() => undefined);
     if (loaded?.schemaVersion !== 1 || !Array.isArray(loaded.versions) || !loaded.versions.length) {
       throw new Error('Expected schemaVersion 1 with nonempty versions');
     }
     state.bundle = loaded;
-    state.previewMode = response.headers.get('X-Preview-Mode');
-    state.version = state.bundle.versions.find(v => v.id === 'v2') ?? state.bundle.versions[0];
+    state.previewMode = previewMode;
+    const anchoredVersion = archivedAnchor
+      ? state.bundle.versions.find(v => v.id === archivedAnchor.snapshotId)
+      : undefined;
+    if (archivedAnchor && !anchoredVersion) {
+      throw new Error(`Archived finding snapshot ${archivedAnchor.snapshotId} is not in its original bundle.`);
+    }
+    state.version = anchoredVersion ?? state.bundle.versions.find(v => v.id === 'v2') ?? state.bundle.versions[0];
+    if (archivedAnchor) {
+      if (!state.version.nodes.some(n => n.id === archivedAnchor.objectId)) {
+        throw new Error(`Archived finding object ${archivedAnchor.objectId} is not in snapshot ${state.version.id}.`);
+      }
+      state.selected = archivedAnchor.objectId;
+    }
     const select = document.querySelector<HTMLSelectElement>('#version')!;
     select.innerHTML = state.bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
     select.value = state.version.id;
     await renderView();
+    if (archivedAnchor) {
+      setInspectorOpen(true);
+      setInspectorTab('finding');
+    }
   } catch (e) {
     viewer.innerHTML = `<div class="artboard-stage"><div class="artboard-card empty-card"><h2>Bundle could not be loaded</h2><p>${esc(String(e))}</p><p>Check the local bundle server and reload. No synthetic evidence has been substituted.</p></div></div>`;
     detail.textContent = 'No data loaded.';

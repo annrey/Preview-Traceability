@@ -80,7 +80,14 @@ fn restrict_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn archive_bundle(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
+    if !valid_digest(digest) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bundle digest must be hexadecimal"));
+    }
     let dir = bundles_dir(root);
     fs::create_dir_all(&dir)?;
     restrict_dir(&dir)?;
@@ -120,6 +127,9 @@ pub enum ArchiveError {
 /// A missing archive and an unreadable one are different outcomes — a
 /// permission or IO failure must never masquerade as absence.
 pub fn archived_bundle(root: &Path, digest: &str) -> Result<Vec<u8>, ArchiveError> {
+    if !valid_digest(digest) {
+        return Err(ArchiveError::NotFound);
+    }
     fs::read(bundles_dir(root).join(format!("{digest}.json"))).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             ArchiveError::NotFound
@@ -330,6 +340,19 @@ mod tests {
         let list = list_findings(&root).unwrap();
         assert_eq!(list.len(), 1, "a retried save never duplicates the finding");
         assert_eq!(list[0]["bundleDigest"], json!(digest));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn archive_digest_is_a_hex_filename_component_not_a_path() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start"}]}]}"#;
+        let error = save_finding(&root, &finding(), "../outside", bundle, sha256).unwrap_err();
+        assert!(error.contains("digest"), "{error}");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("outside.json"), bundle).unwrap();
+        assert_eq!(archived_bundle(&root, "../outside"), Err(ArchiveError::NotFound));
+        assert_eq!(fs::read(root.join("outside.json")).unwrap(), bundle);
         let _ = fs::remove_dir_all(&root);
     }
 

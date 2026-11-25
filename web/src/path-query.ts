@@ -3,8 +3,10 @@ import { edgeState, isUnconfirmedEdge, neighborhood, type Edge, type GraphFilter
 export type PathResult = {schemaVersion:1;snapshotId:string;fromId:string;toId:string;maxHops:1;relation:'calls';status:'found'|'no_path'|'inferred_only';nodes:Node[];edges:Edge[];gaps:{kind:string;nodeId?:string}[]};
 export const sameEdge = (a:Edge,b:Edge) => a.from===b.from && a.to===b.to && a.type===b.type && edgeState(a)===edgeState(b);
 
-export async function loadPath(snapshotId:string,fromId:string,toId:string,signal:AbortSignal):Promise<PathResult> {
-  const response=await fetch('/api/path?'+new URLSearchParams({snapshot:snapshotId,from:fromId,to:toId}),{headers:{Accept:'application/json'},signal});
+export async function loadPath(snapshotId:string,fromId:string,toId:string,signal:AbortSignal,bundleDigest?:string):Promise<PathResult> {
+  const params=new URLSearchParams({snapshot:snapshotId,from:fromId,to:toId});
+  if(bundleDigest)params.set('bundle',bundleDigest);
+  const response=await fetch('/api/path?'+params,{headers:{Accept:'application/json'},signal});
   if (!response.headers.get('Content-Type')?.includes('application/json')) throw new Error('Path lookup requires the local Rust server.');
   const data=await response.json();
   if(!response.ok) throw new Error(typeof data?.error?.code==='string' ? data.error.code : 'Path lookup failed.');

@@ -11,7 +11,10 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{project_index::valid_url_encoding, Bundle, Edge, NodeKind, Relation, ServerState};
+use super::{
+    bundle_selection_response, findings, project_index::valid_url_encoding, select_bundle, Bundle,
+    Edge, NodeKind, Relation, ServerState,
+};
 
 const MAX_HOPS: u8 = 3;
 const MAX_ITEMS: usize = 50;
@@ -212,6 +215,7 @@ pub(super) fn trace<'a>(
 pub(super) struct ImpactParams {
     snapshot: Option<String>,
     object: Option<String>,
+    bundle: Option<String>,
 }
 
 pub(super) async fn get_impact(
@@ -225,15 +229,20 @@ pub(super) async fn get_impact(
     {
         Err(ImpactError::InvalidQuery)
     } else {
-        params
-            .map_err(|_| ImpactError::InvalidQuery)
-            .and_then(|Query(params)| {
-                trace(
-                    &state.bundle,
-                    params.snapshot.as_deref(),
-                    params.object.as_deref(),
-                )
-            })
+        match params {
+            Err(_) => Err(ImpactError::InvalidQuery),
+            Ok(Query(params)) => {
+                match select_bundle(&state, &findings::store_root(), params.bundle.as_deref()) {
+                    Ok(bundle) => trace(
+                        bundle.as_ref(),
+                        params.snapshot.as_deref(),
+                        params.object.as_deref(),
+                    )
+                    .map(|result| serde_json::to_value(result).unwrap()),
+                    Err(error) => return bundle_selection_response(error),
+                }
+            }
+        }
     };
     match output {
         Ok(result) => Json(result).into_response(),

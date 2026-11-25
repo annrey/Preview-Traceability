@@ -41,6 +41,7 @@ export function renderFinding() {
   findingEditor.innerHTML = `<div class="finding-card">
     <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
     <p class="muted">Drafts stay in this page until reload. Nothing is uploaded.</p>
+    ${state.previewMode === 'archived-finding' ? '<p class="muted">Viewing byte-verified archived original bundle bytes for a saved finding. This is a readback view, not a replay of the original run.</p>' : ''}
     ${state.bundleSha256 ? '' : '<p class="finding-unbound warning">The bundle digest is unavailable, so this finding cannot be bound to the exact bundle bytes. A reviewer will not be able to verify it was logged against this bundle.</p>'}
     <form>
       ${findingFields.map((key, i) => `<label>${labels[i]}
@@ -145,6 +146,8 @@ export function renderFinding() {
           try {
             const saved = await loadFinding(row.dataset.id!);
             const claims = saved.finding as Record<string, unknown>;
+            const anchor = saved.finding.anchor as { bundleSha256?: unknown } | undefined;
+            const exportBound = typeof anchor?.bundleSha256 === 'string' && /^[0-9a-f]{64}$/.test(anchor.bundleSha256);
             row.insertAdjacentHTML('afterend', `<div class="saved-finding-detail">
               <p><strong>${esc(String(claims.title ?? ''))}</strong></p>
               <p class="muted">${esc(saved.meta.snapshotId)} / ${esc(saved.meta.objectId)} · bundle ${esc((saved.meta.bundleDigest ?? "").slice(0, 12))}… · original bundle ${saved.meta.originalBundleAvailable ? 'archived' : 'NOT available'}</p>
@@ -152,13 +155,28 @@ export function renderFinding() {
               <p><em>Expected:</em> ${esc(String(claims.expected ?? ''))}</p>
               <p><em>Actual:</em> ${esc(String(claims.actual ?? ''))}</p>
               <p class="muted">Recorded as supplied — persistence is not verification.</p>
+              ${saved.meta.originalBundleAvailable && exportBound
+                ? '<button type="button" class="open-original-finding">Open original object</button>'
+                : `<p class="muted">${saved.meta.originalBundleAvailable ? 'This finding was not bound to exact bundle bytes when exported, so the archive is not a verified original.' : 'Original bundle unavailable — the exact object cannot be reopened.'}</p>`}
             </div>`);
+            const detail = row.nextElementSibling;
+            detail?.querySelector<HTMLButtonElement>('.open-original-finding')?.addEventListener('click', () => {
+              const dirty = [...drafts.values()].some(draft => findingFields.some(field => draft.input[field].trim()));
+              if (dirty && !window.confirm('Opening the original object reloads this page and discards unsaved finding drafts. Continue?')) return;
+              const url = new URL(window.location.href);
+              url.searchParams.set('finding', row.dataset.id!);
+              window.location.assign(url);
+            });
             row.onclick = null;
           } catch (error) {
             status.textContent = error instanceof Error ? error.message : 'Could not reload the finding.';
           }
         };
       });
+      const requestedFinding = new URLSearchParams(window.location.search).get('finding');
+      if (state.previewMode === 'archived-finding' && requestedFinding) {
+        savedSection.querySelector<HTMLButtonElement>(`.saved-finding-row[data-id="${requestedFinding}"]`)?.click();
+      }
     } catch {
       savedSection.innerHTML = '<p class="muted">The workbench store is unreachable — findings cannot be saved or reloaded right now.</p>';
     }

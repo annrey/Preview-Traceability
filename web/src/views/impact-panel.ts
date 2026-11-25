@@ -34,7 +34,7 @@ export function renderImpactControl() {
     results.replaceChildren();
     status.textContent = 'Finding dependents in this snapshot…';
     try {
-      const impact = await loadImpact(snapshot.id, node.id, request.signal);
+      const impact = await loadImpact(snapshot.id, node.id, request.signal, state.bundleSha256);
       if (!live()) return;
       const byId = new Map(snapshot.nodes.map(item => [item.id, item]));
       if (impact.items.some(item => !byId.has(item.id))) throw new Error('Dependency response contains objects outside this snapshot.');
