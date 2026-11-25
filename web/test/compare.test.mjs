@@ -30,9 +30,9 @@ test('codeLinks compare as a set, so reordering is not a change', () => {
   assert(diffCodeLinks(before, reordered).every(row => row.state === 'unchanged'));
   const dropped = { ...target, codeLinks: [two] };
   const rows = diffCodeLinks(before, dropped);
-  assert.equal(rows.find(row => row.key.startsWith('a.ts')).state, 'removed');
+  assert.equal(rows.find(row => row.key.includes('"a.ts"')).state, 'removed');
   const added = diffCodeLinks(dropped, before);
-  assert.equal(added.find(row => row.key.startsWith('a.ts')).state, 'added');
+  assert.equal(added.find(row => row.key.includes('"a.ts"')).state, 'added');
 });
 
 test('link diffs keep direction and type, independent of edge order', () => {
@@ -53,7 +53,19 @@ test('link diffs keep direction and type, independent of edge order', () => {
   assert.equal(byKey['incoming|dependsOn|target:start-control'], 'unchanged');
   assert.equal(byKey['outgoing|readsFrom|data:health-response'], 'removed');
   assert.equal(byKey['outgoing|dependsOn|service:process-identity'], 'added');
-  assert.deepEqual(diffLinks(v1, v2, 'target:start-control').map(key), diffLinks(v1, v2, 'target:start-control').map(key));
+  const v1shuffled = version('v1', nodes, [dropped, shared]);
+  const v2shuffled = version('v2', nodes, [shared, gained]);
+  assert.deepEqual(diffLinks(v1, v2, 'service:launcher').map(key), diffLinks(v1shuffled, v2shuffled, 'service:launcher').map(key));
+});
+
+test('a link whose confirmation state changes reports changed, never unchanged', () => {
+  const declared = { from: 'target:start-control', to: 'service:launcher', type: 'dependsOn' };
+  const unresolved = { ...declared, confirmation: { state: 'unresolved' } };
+  const nodes = [target, { id: 'service:launcher', label: 'Launcher', kind: 'service' }];
+  const rows = diffLinks(version('v1', nodes, [declared]), version('v2', nodes, [unresolved]), 'target:start-control');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].state, 'changed');
+  assert.equal(rows[0].edgeState, 'declared');
 });
 
 test('evidence check rows keep unchecked records visible as Not-tested rows', () => {
