@@ -5,6 +5,24 @@ import { state } from '../state';
 import { viewer } from '../shell';
 import { activateCanvas } from './assembly';
 
+// One module-level registration tracks the single open picker. A per-picker
+// window listener would retain its detached capture frame — image included —
+// every time a view or snapshot switch abandons an open picker, and a picker
+// hidden by collapsing the Space prototype would keep swallowing Escape.
+type CapturePicker = { close: () => void; connected: () => boolean; visible: () => boolean };
+let activeCapturePicker: CapturePicker | undefined;
+
+window.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !activeCapturePicker) return;
+  if (!activeCapturePicker.connected()) {
+    activeCapturePicker = undefined;
+    return;
+  }
+  if (!activeCapturePicker.visible()) return;
+  e.stopPropagation();
+  activeCapturePicker.close();
+}, true);
+
 export function renderCapture(mount: HTMLElement = viewer) {
   const capture = readCapture(state.version.capture, state.version.nodes);
   if (!capture) {
@@ -54,21 +72,11 @@ export function renderCapture(mount: HTMLElement = viewer) {
   const closePicker = () => {
     picker?.remove();
     picker = undefined;
-    window.removeEventListener('keydown', onEscape, true);
+    if (activeCapturePicker?.close === closePicker) activeCapturePicker = undefined;
   };
   const applyHit = (nodeId: string) => {
     closePicker();
     activateCanvas(nodeId);
-  };
-  const onEscape = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape') return;
-    if (!picker?.isConnected) {
-      picker = undefined;
-      window.removeEventListener('keydown', onEscape, true);
-      return;
-    }
-    e.stopPropagation();
-    closePicker();
   };
   const openPicker = (hits: { nodeId: string }[], x: number, y: number) => {
     closePicker();
@@ -94,7 +102,11 @@ export function renderCapture(mount: HTMLElement = viewer) {
     const maxTop = Math.max(0, 100 * (1 - box.height / frameBox.height));
     picker.style.left = Math.min(100 * x / capture.width, maxLeft) + '%';
     picker.style.top = Math.min(100 * y / capture.height, maxTop) + '%';
-    window.addEventListener('keydown', onEscape, true);
+    activeCapturePicker = {
+      close: closePicker,
+      connected: () => !!picker?.isConnected,
+      visible: () => !!picker && picker.getClientRects().length > 0,
+    };
     picker.querySelector<HTMLButtonElement>('[data-candidate]')?.focus();
   };
   frame.addEventListener('click', e => {
