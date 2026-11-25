@@ -24,6 +24,7 @@ export const state = {
   filter: 'all' as GraphFilter,
   pathResult: null as PathResult | null,
   spaceCompare: '',
+  compareBase: '',
   canvasTool: 'use' as CanvasTool,
   inspectorOpen: false,
   inspectorTab: 'overview' as InspectorTab,

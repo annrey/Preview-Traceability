@@ -1,6 +1,7 @@
 export type CodeLink = {path:string;symbol:string;language?:string;revision?:string};
 export type Confirmation = {state:'confirmed'|'unresolved'|'stale';note?:string;sinceVersion?:string};
-export type Node = {id:string;label:string;kind:string;contextLabel?:string;description?:string;status?:string;content?:string;source?:string;pluginData?:Record<string,string>;codeLinks?:CodeLink[]};
+export type Check = {revision:string;method:string;expected:string;observed:string};
+export type Node = {id:string;label:string;kind:string;contextLabel?:string;description?:string;status?:string;content?:string;source?:string;pluginData?:Record<string,string>;codeLinks?:CodeLink[];check?:Check};
 export type Edge = {from:string;to:string;type:string;inferred?:boolean;confirmation?:Confirmation};
 export type Version = {id:string;label:string;nodes:Node[];edges:Edge[]};
 export type GraphFilter = 'all'|'logic'|'evidence';
@@ -71,6 +72,7 @@ const nodeChanged=(a:Node,b:Node):boolean=>
   ||(a.content??'')!==(b.content??'')||(a.source??'')!==(b.source??'')
   ||stableJson(channelValue(a.pluginData))!==stableJson(channelValue(b.pluginData))
   ||stableJson(channelValue(a.codeLinks))!==stableJson(channelValue(b.codeLinks))
+  ||stableJson(a.check??null)!==stableJson(b.check??null)
   ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
 
 function diffNodes(from:Version,to:Version):NodeDiff{

@@ -8,6 +8,7 @@ import { explicitNodeLinks } from './canvas';
 export const esc = (s: unknown = '') => (typeof s === 'string' ? s : '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
 export type DetailView = {
+  versionId: string;
   node: Node;
   caption: string;
   evidenceSelection: boolean;
@@ -33,7 +34,9 @@ export function detailView(version: Version, selected: string): DetailView | nul
   const evidencePath = trace(version.edges, node.id, 'evidence', evidenceSelection);
   const logicPath = trace(version.edges, node.id, 'logic');
   const records = evidenceSelection ? [node] : version.nodes.filter(n => n.id !== node.id && isRecord(n) && evidencePath.has(n.id));
-  const hasContent = (n: Node) => n.status !== 'missing' && typeof n.content === 'string' && !!n.content.trim();
+  // A completed check record is evidence content in its own right: a
+  // recorded method/expected/observed triple, never a computed verdict.
+  const hasContent = (n: Node) => n.status !== 'missing' && ((typeof n.content === 'string' && !!n.content.trim()) || n.check?.revision === version.id);
   const missing = node.status === 'missing' || records.length === 0 || !records.some(hasContent) || records.some(n => n.status === 'missing' || (n.kind === 'evidence' && !hasContent(n)));
   const links = version.nodes.filter(n => n.id !== node.id && evidencePath.has(n.id) && (evidenceSelection ? !isRecord(n) : n.kind === 'decision'));
   const contextPath = evidenceSelection ? trace(version.edges, node.id, 'evidence') : new Map<string, number>();
@@ -42,6 +45,7 @@ export function detailView(version: Version, selected: string): DetailView | nul
   const candidateIds = evidenceSelection ? new Set<string>() : candidates(version.edges, logicPath, 'logic');
   const { incoming, outgoing } = explicitNodeLinks(version, node.id);
   return {
+    versionId: version.id,
     node, caption: nodeCaption(node), evidenceSelection, sourceHint, records, missing, links,
     recordContext, dependencies,
     candidates: version.nodes.filter(n => candidateIds.has(n.id)),
@@ -59,7 +63,7 @@ export function detailMarkup(view: DetailView, nodeButton: (n: Node) => string, 
     ${node.pluginData && Object.keys(node.pluginData).length ? `<div class="channel-block"><h3>Adapter data</h3>${Object.entries(node.pluginData).map(([key, value]) => `<div class="channel-row"><code>${esc(key)}=${esc(value)}</code></div>`).join('')}</div>` : ''}
     <div class="status ${missing ? 'warning' : ''}">${missing ? '◌ Evidence gap detected' : '✓ Supporting records available'}<small>${missing ? 'Missing records are not inferred or fabricated.' : 'Linked records are not independently verified.'}</small></div>
     <h3>${evidenceSelection ? 'Selected development record' : 'Supporting evidence'}</h3>
-    ${records.map(n => `<article class="record ${n.status === 'missing' ? 'missing' : ''}"><button type="button" class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(sourceLabel(n) ?? 'SOURCE NOT PROVIDED')}</div><p>${esc(n.content || n.description || 'Evidence content is missing from this snapshot.')}</p><code>${esc(n.id)}</code></article>`).join('') || '<div class="empty-inline">No development records reachable from this node.</div>'}
+    ${records.map(n => `<article class="record ${n.status === 'missing' ? 'missing' : ''}"><button type="button" class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(sourceLabel(n) ?? 'SOURCE NOT PROVIDED')}</div><p>${esc(n.content || n.description || (n.check ? '' : 'Evidence content is missing from this snapshot.'))}</p>${n.check ? `<div class="check-record"><h4>Check · rev ${esc(n.check.revision)} · ${esc(n.check.method)}</h4><p><strong>Expected:</strong> ${esc(n.check.expected)}</p><p><strong>Observed:</strong> ${esc(n.check.observed)}</p><small>Recorded as supplied — not a computed verdict.${n.check.revision !== view.versionId ? ` Applies to rev ${esc(n.check.revision)}, not this snapshot — it does not close this snapshot's evidence gap.` : ''}</small></div>` : n.kind === 'evidence' ? '<div class="check-record no-check"><small>No verification check recorded.</small></div>' : ''}<code>${esc(n.id)}</code></article>`).join('') || '<div class="empty-inline">No development records reachable from this node.</div>'}
     <h3>${evidenceSelection ? 'Affected targets · reverse trace' : 'Decision path'}</h3>
     <div class="path">${links.map(nodeButton).join('') || '<p class="muted">No linked records in this snapshot.</p>'}</div>
     ${evidenceSelection && recordContext.length ? `<h3>Linked development records</h3><div class="path">${recordContext.map(nodeButton).join('')}</div>` : ''}
