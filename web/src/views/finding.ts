@@ -161,6 +161,8 @@ export function renderFinding() {
             </div>`);
             const detail = row.nextElementSibling;
             detail?.querySelector<HTMLButtonElement>('.open-original-finding')?.addEventListener('click', () => {
+              const dirty = [...drafts.values()].some(draft => findingFields.some(field => draft.input[field].trim()));
+              if (dirty && !window.confirm('Opening the original object reloads this page and discards unsaved finding drafts. Continue?')) return;
               const url = new URL(window.location.href);
               url.searchParams.set('finding', row.dataset.id!);
               window.location.assign(url);
