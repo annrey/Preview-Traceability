@@ -1,4 +1,5 @@
 import { type FindingAnchor, type FindingInput, createFinding } from '../finding';
+import { listFindings, loadFinding, saveFinding } from '../finding-store';
 import { nodeCaption } from '../graph';
 import { esc } from '../inspector';
 import { type Bundle, state } from '../state';
@@ -48,7 +49,11 @@ export function renderFinding() {
       ${run ? `<label>Local runtime reference <select name="run"><option value="">None</option><option value="${esc(run.id)}">${esc(run.id)}</option></select></label>
       <label>Candidate (optional) <select name="candidate"><option value="">None</option>${run.observations.map(({ candidate }) => `<option value="${esc(candidate.id)}">Candidate ${esc(candidate.id)}</option>`).join('')}</select></label>
       <p class="muted">Runtime references do not create a development evidence link.</p>` : ''}
-      <button type="submit">Download finding JSON</button>
+      <div class="finding-actions">
+        <button type="submit">Download finding JSON</button>
+        <button type="button" name="save-workbench">Save to workbench</button>
+      </div>
+      <section class="saved-findings" aria-label="Saved findings"></section>
       <p class="finding-status" role="status" aria-live="polite"></p>
     </form>
   </div>`;
@@ -107,6 +112,78 @@ export function renderFinding() {
       status.textContent = state.bundleSha256 ? 'Download requested. The draft is still in this page.' : 'Download requested without a bundle digest — the finding is not bound to this bundle.';
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : 'Could not create the finding.';
+    }
+  };
+  const saveButton = form.elements.namedItem('save-workbench') as HTMLButtonElement;
+  const buildFinding = () => {
+    for (const key of findingFields) {
+      draft.input[key] = (form.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement).value;
+    }
+    const anchor: FindingAnchor = { snapshotId, objectId: node.id };
+    if (state.bundleSha256) anchor.bundleSha256 = state.bundleSha256;
+    if (run && draft.runId === run.id) {
+      anchor.runId = run.id;
+      if (draft.candidateId) anchor.candidateId = draft.candidateId;
+    }
+    return createFinding(anchor, draft.input);
+  };
+  const savedSection = findingEditor.querySelector<HTMLElement>('.saved-findings')!;
+  const renderSaved = async () => {
+    try {
+      const items = await listFindings();
+      savedSection.innerHTML = items.length === 0
+        ? '<p class="muted">No findings stored in this workbench yet.</p>'
+        : `<p class="muted">${items.length} stored finding(s). Persistence is not verification of their claims.</p>` +
+          items.map(meta => `<button type="button" class="saved-finding-row" data-id="${esc(meta.findingId)}">
+            <strong>${esc(meta.title ?? '(untitled)')}</strong>
+            <code>${esc(meta.snapshotId)} / ${esc(meta.objectId)}</code>
+          </button>`).join('');
+      savedSection.querySelectorAll<HTMLButtonElement>('.saved-finding-row').forEach(row => {
+        row.onclick = async () => {
+          try {
+            const saved = await loadFinding(row.dataset.id!);
+            const claims = saved.claims as Record<string, unknown>;
+            row.insertAdjacentHTML('afterend', `<div class="saved-finding-detail">
+              <p><strong>${esc(String(claims.title ?? ''))}</strong></p>
+              <p class="muted">${esc(saved.meta.snapshotId)} / ${esc(saved.meta.objectId)} · bundle ${esc(saved.meta.bundleDigest.slice(0, 12))}… · original bundle ${saved.meta.originalBundleAvailable ? 'archived' : 'NOT available'}</p>
+              <p><em>Reproduction:</em> ${esc(String(claims.reproduction ?? ''))}</p>
+              <p><em>Expected:</em> ${esc(String(claims.expected ?? ''))}</p>
+              <p><em>Actual:</em> ${esc(String(claims.actual ?? ''))}</p>
+              <p class="muted">Recorded as supplied — persistence is not verification.</p>
+            </div>`);
+            row.onclick = null;
+          } catch (error) {
+            status.textContent = error instanceof Error ? error.message : 'Could not reload the finding.';
+          }
+        };
+      });
+    } catch {
+      savedSection.innerHTML = '<p class="muted">The workbench store is unreachable — findings cannot be saved or reloaded right now.</p>';
+    }
+  };
+  void renderSaved();
+  saveButton.onclick = async () => {
+    status.textContent = '';
+    let findingJson: string;
+    try {
+      findingJson = JSON.stringify(buildFinding(), null, 2) + '\n';
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : 'Could not create the finding.';
+      return;
+    }
+    saveButton.disabled = true;
+    try {
+      const outcome = await saveFinding(findingJson);
+      if (outcome.kind === 'saved') {
+        status.textContent = `Saved as ${outcome.findingId.slice(0, 12)}… ${outcome.scope}`;
+        void renderSaved();
+      } else if (outcome.kind === 'rejected') {
+        status.textContent = `Rejected: ${outcome.error}`;
+      } else {
+        status.textContent = 'Save outcome uncertain and the finding is not in the store — check the server and retry; the same bytes produce the same ID.';
+      }
+    } finally {
+      saveButton.disabled = false;
     }
   };
   setInspectorTab(state.inspectorTab);

@@ -1662,3 +1662,9 @@ tr.diff-changed .diff-state { color: #f4bb6d; }
 .check-strip .support-candidate { color: #f4bb6d; }
 .check-strip .support-adjacent { color: var(--text-secondary); }
 .check-strip .support-confirmed { color: #67ddc8; }
+
+.finding-actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+.saved-findings { margin-top: 1rem; border-top: 1px solid var(--edge, #444); padding-top: 0.5rem; }
+.saved-finding-row { display: block; width: 100%; text-align: left; margin: 0.25rem 0; padding: 0.35rem 0.5rem; background: none; border: 1px solid var(--edge, #444); border-radius: 4px; cursor: pointer; }
+.saved-finding-row code { display: block; font-size: 0.8em; opacity: 0.7; }
+.saved-finding-detail { margin: 0.25rem 0 0.75rem; padding: 0.5rem; border-left: 3px solid var(--edge, #444); font-size: 0.9em; }
