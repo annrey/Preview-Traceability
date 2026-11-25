@@ -1,0 +1,199 @@
+{
+  "schemaVersion": 1,
+  "versions": [
+    {
+      "id": "v1",
+      "label": "Before: health-only readiness",
+      "nodes": [
+        {
+          "id": "target:start-control",
+          "label": "Start",
+          "kind": "target",
+          "contextLabel": "Launcher",
+          "description": "Launches the workspace instance from the launcher sidebar."
+        },
+        {
+          "id": "service:launcher",
+          "label": "Launcher service",
+          "kind": "service",
+          "description": "Owns instance startup and readiness.",
+          "codeLinks": [
+            {
+              "path": "src/launcher.ts",
+              "symbol": "startInstance",
+              "revision": "v1"
+            }
+          ]
+        },
+        {
+          "id": "decision:readiness-rule",
+          "label": "Readiness rule",
+          "kind": "decision",
+          "description": "Start becomes ready when the health endpoint responds."
+        },
+        {
+          "id": "data:health-response",
+          "label": "Health response",
+          "kind": "data",
+          "description": "Read-only probe result consumed by the readiness rule."
+        },
+        {
+          "id": "evidence:health-readiness-cli",
+          "label": "CLI readiness check",
+          "kind": "evidence",
+          "description": "Synthetic CLI probe of the before-revision readiness path.",
+          "check": {
+            "revision": "v1",
+            "method": "cli",
+            "expected": "the health endpoint responds before the control becomes ready",
+            "observed": "responded; the control became ready"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": "target:start-control",
+          "to": "service:launcher",
+          "type": "dependsOn"
+        },
+        {
+          "from": "service:launcher",
+          "to": "data:health-response",
+          "type": "readsFrom"
+        },
+        {
+          "from": "service:launcher",
+          "to": "decision:readiness-rule",
+          "type": "dependsOn"
+        },
+        {
+          "from": "target:start-control",
+          "to": "evidence:health-readiness-cli",
+          "type": "supportedBy"
+        }
+      ]
+    },
+    {
+      "id": "v2",
+      "label": "After: identity-aware readiness",
+      "nodes": [
+        {
+          "id": "target:start-control",
+          "label": "Start",
+          "kind": "target",
+          "contextLabel": "Launcher",
+          "description": "Launches the workspace instance from the launcher sidebar."
+        },
+        {
+          "id": "service:launcher",
+          "label": "Launcher service",
+          "kind": "service",
+          "description": "Owns instance startup and readiness.",
+          "codeLinks": [
+            {
+              "path": "src/launcher.ts",
+              "symbol": "startInstance",
+              "revision": "v2"
+            }
+          ]
+        },
+        {
+          "id": "decision:readiness-rule",
+          "label": "Readiness rule",
+          "kind": "decision",
+          "description": "Start becomes ready when the health endpoint responds and the process and configuration identity match the workspace."
+        },
+        {
+          "id": "data:health-response",
+          "label": "Health response",
+          "kind": "data",
+          "description": "Read-only probe result consumed by the readiness rule."
+        },
+        {
+          "id": "service:process-identity",
+          "label": "Process identity probe",
+          "kind": "service",
+          "description": "Compares the running process identity with the workspace."
+        },
+        {
+          "id": "service:config-identity",
+          "label": "Configuration identity probe",
+          "kind": "service",
+          "description": "Compares the loaded configuration identity with the workspace."
+        },
+        {
+          "id": "evidence:reject-incompatible",
+          "label": "Reject incompatible instance",
+          "kind": "evidence",
+          "description": "Synthetic CLI check: an incompatible old instance must not be reused.",
+          "check": {
+            "revision": "v2",
+            "method": "cli",
+            "expected": "an incompatible old instance is rejected before start",
+            "observed": "rejected as expected"
+          }
+        },
+        {
+          "id": "evidence:reuse-matching",
+          "label": "Reuse matching instance",
+          "kind": "evidence",
+          "description": "Synthetic CLI check: a matching instance is reused on the next launch.",
+          "check": {
+            "revision": "v2",
+            "method": "cli",
+            "expected": "a matching instance is reused on the next launch",
+            "observed": "reused; no second process started"
+          }
+        },
+        {
+          "id": "evidence:browser-walkthrough",
+          "label": "First-time browser walkthrough",
+          "kind": "evidence",
+          "description": "A first-time-user browser walkthrough of the start flow. Planned; no run recorded."
+        }
+      ],
+      "edges": [
+        {
+          "from": "target:start-control",
+          "to": "service:launcher",
+          "type": "dependsOn"
+        },
+        {
+          "from": "service:launcher",
+          "to": "data:health-response",
+          "type": "readsFrom"
+        },
+        {
+          "from": "service:launcher",
+          "to": "decision:readiness-rule",
+          "type": "dependsOn"
+        },
+        {
+          "from": "service:launcher",
+          "to": "service:process-identity",
+          "type": "dependsOn"
+        },
+        {
+          "from": "service:launcher",
+          "to": "service:config-identity",
+          "type": "dependsOn"
+        },
+        {
+          "from": "target:start-control",
+          "to": "evidence:reject-incompatible",
+          "type": "supportedBy"
+        },
+        {
+          "from": "target:start-control",
+          "to": "evidence:reuse-matching",
+          "type": "supportedBy"
+        },
+        {
+          "from": "target:start-control",
+          "to": "evidence:browser-walkthrough",
+          "type": "supportedBy"
+        }
+      ]
+    }
+  ]
+}
