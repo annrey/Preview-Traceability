@@ -97,7 +97,7 @@ Browse the selected snapshot in **Project Map** or query it with `cargo run --lo
 
 - **New feature:** use the built-in auto-assembly prototype, then open Inspect Logic to explain the observed result.
 - **Existing project:** serve a user-selected bundle to review mapped objects and evidence without executing the original app. Try the synthetic [captured-orders bundle](examples/captured-orders.bundle.json) to inspect two same-label controls with distinct review context and explicitly mapped image hotspots.
-- **CLI:** use `validate <bundle.json>`, `inspect <bundle.json> <version-id> <object-id>`, or `serve [bundle.json]` after `cargo run --locked --`.
+- **CLI:** use `validate <bundle.json>`, `inspect <bundle.json> <version-id> <object-id>`, `scan <source-dir> [snapshot-id]` (drafts a bundle of unconfirmed candidates from a TS/JS tree), or `serve [bundle.json]` after `cargo run --locked --`.
 - **Agent workflow:** use the [opt-in review skill](skills/preview-traceability/SKILL.md) and [review guide](docs/review-workflow.md) with a selected bundle. They do not launch an agent or scan session directories.
 
 Only the built-in demo can run the synthetic assembly. An explicitly supplied bundle is read-only, even if it uses the same snapshot and object IDs. Live Codex and OpenCode ingestion and persistent issue annotation are not implemented.
