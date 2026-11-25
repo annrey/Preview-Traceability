@@ -346,10 +346,13 @@ mod tests {
     #[test]
     fn archive_digest_is_a_hex_filename_component_not_a_path() {
         let root = test_root();
-        let bundle = br#"{\"schemaVersion\":1,\"versions\":[{\"id\":\"v1\",\"nodes\":[{\"id\":\"target:start\"}]}]}"#;
-        assert!(save_finding(&root, &finding(), "../outside", bundle, sha256).is_err());
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start"}]}]}"#;
+        let error = save_finding(&root, &finding(), "../outside", bundle, sha256).unwrap_err();
+        assert!(error.contains("digest"), "{error}");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("outside.json"), bundle).unwrap();
         assert_eq!(archived_bundle(&root, "../outside"), Err(ArchiveError::NotFound));
-        assert!(!root.join("outside.json").exists());
+        assert_eq!(fs::read(root.join("outside.json")).unwrap(), bundle);
         let _ = fs::remove_dir_all(&root);
     }
 
