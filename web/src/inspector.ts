@@ -36,7 +36,10 @@ export function detailView(version: Version, selected: string): DetailView | nul
   const records = evidenceSelection ? [node] : version.nodes.filter(n => n.id !== node.id && isRecord(n) && evidencePath.has(n.id));
   // A completed check record is evidence content in its own right: a
   // recorded method/expected/observed triple, never a computed verdict.
-  const hasContent = (n: Node) => n.status !== 'missing' && ((typeof n.content === 'string' && !!n.content.trim()) || n.check?.revision === version.id);
+  // A check counts as evidence content only when it ran: revision matching
+  // this snapshot and an observed result. An identified-but-unrun check
+  // (blank observed) must not close the evidence gap.
+  const hasContent = (n: Node) => n.status !== 'missing' && ((typeof n.content === 'string' && !!n.content.trim()) || (n.check?.revision === version.id && !!n.check.observed.trim()));
   const missing = node.status === 'missing' || records.length === 0 || !records.some(hasContent) || records.some(n => n.status === 'missing' || (n.kind === 'evidence' && !hasContent(n)));
   const links = version.nodes.filter(n => n.id !== node.id && evidencePath.has(n.id) && (evidenceSelection ? !isRecord(n) : n.kind === 'decision'));
   const contextPath = evidenceSelection ? trace(version.edges, node.id, 'evidence') : new Map<string, number>();
