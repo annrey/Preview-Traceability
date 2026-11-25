@@ -1197,7 +1197,7 @@ async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> im
             let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("").to_string();
             let mut value = envelope;
             value["meta"]["originalBundleAvailable"] =
-                serde_json::json!(findings::archived_bundle(&root, &digest).is_some());
+                serde_json::json!(findings::archived_bundle(&root, &digest).is_ok());
             serde_json::to_string_pretty(&value).unwrap().into_response()
         }
         Err(findings::LoadError::NotFound) => {
@@ -1219,19 +1219,45 @@ async fn get_finding_bundle(axum::extract::Path(id): axum::extract::Path<String>
         return (axum::http::StatusCode::BAD_REQUEST, "finding id must be a sha256 hex digest".to_string()).into_response();
     }
     let root = findings::store_root();
-    let Ok(envelope) = findings::load_finding(&root, &id) else {
-        return (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response();
+    let envelope = match findings::load_finding(&root, &id) {
+        Ok(envelope) => envelope,
+        Err(findings::LoadError::NotFound) => {
+            return (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response();
+        }
+        Err(findings::LoadError::Corrupt(error)) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("stored finding exists but cannot be read: {error}"),
+            )
+                .into_response();
+        }
     };
-    let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("");
-    match findings::archived_bundle(&root, digest) {
-        Some(bytes) => (
-            [(axum::http::header::CONTENT_TYPE, "application/json")],
-            bytes,
-        )
-            .into_response(),
-        None => (
+    let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("").to_string();
+    match findings::archived_bundle(&root, &digest) {
+        Ok(bytes) => {
+            // The filename is a claim, not a proof: bytes restored under the
+            // wrong digest must fail here rather than downstream.
+            if sha256_hex(&bytes) != digest {
+                return (
+                    axum::http::StatusCode::CONFLICT,
+                    "archived bundle bytes do not match their digest; the archive is not trustworthy".to_string(),
+                )
+                    .into_response();
+            }
+            (
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(findings::ArchiveError::NotFound) => (
             axum::http::StatusCode::NOT_FOUND,
             "the original bundle bytes are not archived for this finding".to_string(),
+        )
+            .into_response(),
+        Err(findings::ArchiveError::Unreadable(error)) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("archived bundle exists but cannot be read: {error}"),
         )
             .into_response(),
     }

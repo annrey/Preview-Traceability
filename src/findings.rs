@@ -87,8 +87,22 @@ fn archive_bundle(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
     atomic_write(&dir.join(format!("{digest}.json")), bytes)
 }
 
-pub fn archived_bundle(root: &Path, digest: &str) -> Option<Vec<u8>> {
-    fs::read(bundles_dir(root).join(format!("{digest}.json"))).ok()
+#[derive(Debug, PartialEq, Eq)]
+pub enum ArchiveError {
+    NotFound,
+    Unreadable(String),
+}
+
+/// A missing archive and an unreadable one are different outcomes — a
+/// permission or IO failure must never masquerade as absence.
+pub fn archived_bundle(root: &Path, digest: &str) -> Result<Vec<u8>, ArchiveError> {
+    fs::read(bundles_dir(root).join(format!("{digest}.json"))).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            ArchiveError::NotFound
+        } else {
+            ArchiveError::Unreadable(e.to_string())
+        }
+    })
 }
 
 /// The anchor must resolve in the exact bundle being archived — a finding
@@ -266,7 +280,7 @@ mod tests {
         let first = save_finding(&root, &finding(), &digest, bundle, sha256).unwrap();
         let second = save_finding(&root, &finding(), &digest, bundle, sha256).unwrap();
         assert_eq!(first, second, "same finding bytes land on the same ID");
-        assert_eq!(archived_bundle(&root, &digest).as_deref(), Some(&bundle[..]));
+        assert_eq!(archived_bundle(&root, &digest).as_deref(), Ok(&bundle[..]));
         let loaded = load_finding(&root, &first).unwrap();
         assert_eq!(loaded["finding"]["title"], json!("Start fails"));
         let list = list_findings(&root);
