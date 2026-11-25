@@ -1,7 +1,9 @@
 # Original-run receipt design draft
 
-**Status:** decision draft, not approved or implemented  
-**Baseline:** main [`d1b20ac`](https://github.com/annrey/Preview-Traceability/commit/d1b20ac) after [#34](https://github.com/annrey/Preview-Traceability/pull/34), [#35](https://github.com/annrey/Preview-Traceability/pull/35), and [#36](https://github.com/annrey/Preview-Traceability/pull/36)  
+**Status:** decision draft, not approved or implemented
+
+**Baseline:** main [`d1b20ac`](https://github.com/annrey/Preview-Traceability/commit/d1b20ac) after [#34](https://github.com/annrey/Preview-Traceability/pull/34), [#35](https://github.com/annrey/Preview-Traceability/pull/35), and [#36](https://github.com/annrey/Preview-Traceability/pull/36)
+
 **Purpose:** close the next V2 gap without overstating execution evidence.
 
 ## 1. Problem
