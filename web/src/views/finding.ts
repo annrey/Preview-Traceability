@@ -134,7 +134,9 @@ export function renderFinding() {
       savedSection.innerHTML = items.length === 0
         ? '<p class="muted">No findings stored in this workbench yet.</p>'
         : `<p class="muted">${items.length} stored finding(s). Persistence is not verification of their claims.</p>` +
-          items.map(meta => `<button type="button" class="saved-finding-row" data-id="${esc(meta.findingId)}">
+          items.map(meta => meta.damaged
+            ? `<div class="saved-finding-damaged"><strong>Stored finding cannot be read</strong><code>${esc(meta.findingId)}</code></div>`
+            : `<button type="button" class="saved-finding-row" data-id="${esc(meta.findingId)}">
             <strong>${esc(meta.title ?? '(untitled)')}</strong>
             <code>${esc(meta.snapshotId)} / ${esc(meta.objectId)}</code>
           </button>`).join('');
@@ -145,7 +147,7 @@ export function renderFinding() {
             const claims = saved.finding as Record<string, unknown>;
             row.insertAdjacentHTML('afterend', `<div class="saved-finding-detail">
               <p><strong>${esc(String(claims.title ?? ''))}</strong></p>
-              <p class="muted">${esc(saved.meta.snapshotId)} / ${esc(saved.meta.objectId)} · bundle ${esc(saved.meta.bundleDigest.slice(0, 12))}… · original bundle ${saved.meta.originalBundleAvailable ? 'archived' : 'NOT available'}</p>
+              <p class="muted">${esc(saved.meta.snapshotId)} / ${esc(saved.meta.objectId)} · bundle ${esc((saved.meta.bundleDigest ?? "").slice(0, 12))}… · original bundle ${saved.meta.originalBundleAvailable ? 'archived' : 'NOT available'}</p>
               <p><em>Reproduction:</em> ${esc(String(claims.reproduction ?? ''))}</p>
               <p><em>Expected:</em> ${esc(String(claims.expected ?? ''))}</p>
               <p><em>Actual:</em> ${esc(String(claims.actual ?? ''))}</p>

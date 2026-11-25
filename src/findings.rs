@@ -236,9 +236,14 @@ pub fn load_finding(root: &Path, id: &str) -> Result<Value, LoadError> {
     serde_json::from_slice(&bytes).map_err(|e| LoadError::Corrupt(e.to_string()))
 }
 
-pub fn list_findings(root: &Path) -> Vec<Value> {
-    let Ok(entries) = fs::read_dir(findings_dir(root)) else {
-        return Vec::new();
+/// Err means the store itself cannot be enumerated — a permission or IO
+/// failure is never the same answer as an empty store.
+pub fn list_findings(root: &Path) -> Result<Vec<Value>, String> {
+    let entries = match fs::read_dir(findings_dir(root)) {
+        Ok(entries) => entries,
+        // No store directory yet is a genuinely empty store.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("finding store cannot be enumerated: {e}")),
     };
     let mut out = Vec::new();
     for entry in entries.flatten() {
@@ -246,16 +251,31 @@ pub fn list_findings(root: &Path) -> Vec<Value> {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(bytes) = fs::read(&path) {
-            if let Ok(envelope) = serde_json::from_slice::<Value>(&bytes) {
-                if let Some(meta) = envelope["meta"].as_object() {
-                    out.push(json!(meta));
+        // An unreadable entry is not absence: surface it as damaged rather
+        // than flattening the store to a clean-looking list.
+        let damaged = || {
+            json!({
+                "findingId": path.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown"),
+                "damaged": true,
+                "title": "(stored finding cannot be read)",
+            })
+        };
+        match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(envelope) => {
+                    if let Some(meta) = envelope["meta"].as_object() {
+                        out.push(json!(meta));
+                    } else {
+                        out.push(damaged());
+                    }
                 }
-            }
+                Err(_) => out.push(damaged()),
+            },
+            Err(_) => out.push(damaged()),
         }
     }
     out.sort_by(|a, b| a["findingId"].as_str().cmp(&b["findingId"].as_str()));
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -307,7 +327,7 @@ mod tests {
         assert_eq!(archived_bundle(&root, &digest).as_deref(), Ok(&bundle[..]));
         let loaded = load_finding(&root, &first).unwrap();
         assert_eq!(loaded["finding"]["title"], json!("Start fails"));
-        let list = list_findings(&root);
+        let list = list_findings(&root).unwrap();
         assert_eq!(list.len(), 1, "a retried save never duplicates the finding");
         assert_eq!(list[0]["bundleDigest"], json!(digest));
         let _ = fs::remove_dir_all(&root);

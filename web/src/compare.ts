@@ -125,7 +125,17 @@ export function evidenceCheckRows(version: Version, objectId: string): CheckRow[
     const direction: 'incoming' | 'outgoing' = edge.from === objectId ? 'outgoing' : 'incoming';
     const state = edgeState(edge);
     const current = attachments.get(other);
-    if (!current || rank(state) < rank(current.edgeState)) {
+    // Forward support is the attachment the evidence question is about:
+    // it outranks every non-support relation at any confirmation state, so
+    // confirmed documentation can never hide even an unconfirmed candidate.
+    // Within the same support-relevance, the more confirmed state wins.
+    const supportRank = (type: string, dir: string) => (type === 'supportedBy' && dir === 'outgoing' ? 0 : 1);
+    const better =
+      !current
+      || supportRank(edge.type, direction) < supportRank(current.relation, current.direction)
+      || (supportRank(edge.type, direction) === supportRank(current.relation, current.direction)
+        && rank(state) < rank(current.edgeState));
+    if (better) {
       attachments.set(other, { relation: edge.type, direction, edgeState: state });
     }
   }

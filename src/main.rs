@@ -1210,10 +1210,22 @@ async fn save_finding(
 
 async fn list_findings() -> impl IntoResponse {
     let root = findings::store_root();
-    serde_json::to_string_pretty(&serde_json::json!({
-        "findings": findings::list_findings(&root),
-    }))
-    .unwrap()
+    match findings::list_findings(&root) {
+        Ok(list) => serde_json::to_string_pretty(&serde_json::json!({
+            "findings": list,
+        }))
+        .unwrap()
+        .into_response(),
+        Err(error) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "status": "unreadable",
+                "error": error,
+            }))
+            .unwrap(),
+        )
+            .into_response(),
+    }
 }
 
 async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
