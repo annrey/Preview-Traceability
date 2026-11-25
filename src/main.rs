@@ -77,6 +77,7 @@ use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
 
 mod adapters;
+mod confirm;
 mod capture;
 mod impact;
 mod path_query;
@@ -95,6 +96,7 @@ const USAGE: &str = "Usage:
   preview-provenance import claudecode <transcript.jsonl>
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json]
+  preview-provenance confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
   preview-provenance --help
@@ -908,6 +910,39 @@ fn review<'a>(
     })
 }
 
+/// `confirm` edits the bundle file in place as a JSON value tree, so
+/// hand-authored formatting of untouched content and unknown fields survive.
+/// The command never writes anything but the bundle it was given.
+fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let strs: Vec<&str> = args.iter().filter_map(|a| a.to_str()).collect();
+    let (path, snapshot, from, to, relation, all) = match strs.as_slice() {
+        ["confirm", path, snapshot, "--all"] => (path, snapshot, None, None, None, true),
+        ["confirm", path, snapshot, from, to] => {
+            (path, snapshot, Some(from), Some(to), None, false)
+        }
+        ["confirm", path, snapshot, from, to, "--type", relation] => {
+            (path, snapshot, Some(from), Some(to), Some(relation), false)
+        }
+        _ => return Err(USAGE.into()),
+    };
+    let bundle_path = Path::new(path);
+    let bytes = read_bundle(bundle_path)?;
+    let mut bundle: Value = serde_json::from_slice(&bytes)?;
+    let changed = confirm::confirm_edges(&mut bundle, snapshot, from.copied(), to.copied(), relation.copied(), all)
+        .map_err(io::Error::other)?;
+    fs::write(bundle_path, serde_json::to_string_pretty(&bundle)?)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "status": if changed > 0 { "confirmed" } else { "noChange" },
+            "snapshot": snapshot,
+            "edgesConfirmed": changed,
+            "scope": "Confirmation records a reviewer's decision; it is not verification of the linked behavior.",
+        }))?
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -982,6 +1017,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             })?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
+        (Some("confirm"), _) => {
+            confirm_command(&args)?;
             return Ok(());
         }
         (Some("import"), _) => {
