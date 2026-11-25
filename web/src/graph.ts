@@ -72,6 +72,7 @@ const nodeChanged=(a:Node,b:Node):boolean=>
   ||(a.content??'')!==(b.content??'')||(a.source??'')!==(b.source??'')
   ||stableJson(channelValue(a.pluginData))!==stableJson(channelValue(b.pluginData))
   ||stableJson(channelValue(a.codeLinks))!==stableJson(channelValue(b.codeLinks))
+  ||stableJson(a.check??null)!==stableJson(b.check??null)
   ||displayContextLabel(a.contextLabel)!==displayContextLabel(b.contextLabel);
 
 function diffNodes(from:Version,to:Version):NodeDiff{
