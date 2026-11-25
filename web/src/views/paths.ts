@@ -1,5 +1,6 @@
 import { nodeCaption } from '../graph';
 import { esc } from '../inspector';
+import { explicitNodeLinks } from '../canvas';
 import { createPathQuery, loadPath } from '../path-query';
 import { state } from '../state';
 import { renderLogicMap, renderRelationships } from './graph-view';
@@ -25,13 +26,25 @@ export const pathQuery = createPathQuery(
   },
 );
 
+function noPathMarkup(): string {
+  const links = explicitNodeLinks(state.version, state.selected);
+  const neighbors = [
+    ...links.outgoing.map(e => e.to + ' (' + e.type + ')'),
+    ...links.incoming.map(e => e.from + ' (' + e.type + ', incoming)'),
+  ];
+  const list = neighbors.length
+    ? '<p>Confirmed direct links on the selected object: <code>' + neighbors.map(esc).join('</code> · <code>') + '</code></p>'
+    : '<p>The selected object has no confirmed direct links in this snapshot.</p>';
+  return 'No direct call found (1 hop).' + list + '<p>Unconfirmed candidates are never counted as a path.</p>';
+}
+
 export function renderPathPanel() {
   const panel=viewer.querySelector<HTMLElement>('#path-panel');
   if(!panel)return;
   panel.classList.toggle('collapsed',ui.pathPanelCollapsed??viewer.clientHeight<300);
   const result=state.pathResult;
   const collapsed=panel.classList.contains('collapsed');
-  panel.innerHTML=`<header class="path-head"><span>PATH QUERY</span><button type="button" id="path-toggle" aria-expanded="${!collapsed}" aria-label="${collapsed?'Expand':'Collapse'} path query">${collapsed?'+':'–'}</button></header><div class="path-body"><form id="path-form"><label>One-hop calls from <code>${esc(state.selected)}</code> to <select id="path-to" aria-label="Path destination">${state.version.nodes.filter(n=>n.id!==state.selected).map(n=>`<option value="${esc(n.id)}" ${n.id===result?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${result ? result.status==='found' ? `<strong>Declared calls path</strong><p><code>${esc(result.fromId)}</code> → calls → <code>${esc(result.toId)}</code></p>${result.nodes.map(n=>(n.source!=null?`<p>${esc(n.id)} source: ${esc(typeof n.source==='string'?n.source:JSON.stringify(n.source))}</p>`:'')+(n.codeLinks??[]).map(l=>`<p>${esc(n.id)} code link: ${esc(l.path)} :: ${esc(l.symbol)}${l.language||l.revision?` (${esc([l.language,l.revision?`rev ${l.revision}`:''].filter(Boolean).join(', '))})`:''}</p>`).join('')).join('')}<p>${result.gaps.map(g=>esc((g.nodeId ? g.nodeId+': ' : '')+g.kind)).join(' · ')}</p><p>Declared links do not verify source authenticity or causality.</p>` : result.status==='inferred_only' ? 'Only unconfirmed calls edges exist; none is confirmed.' : 'No declared one-hop calls path.' : 'Select a destination to query the local bundle.'}</div></div>`;
+  panel.innerHTML=`<header class="path-head"><span>PATH QUERY</span><button type="button" id="path-toggle" aria-expanded="${!collapsed}" aria-label="${collapsed?'Expand':'Collapse'} path query">${collapsed?'+':'–'}</button></header><div class="path-body"><form id="path-form"><label>One-hop calls from <code>${esc(state.selected)}</code> to <select id="path-to" aria-label="Path destination">${state.version.nodes.filter(n=>n.id!==state.selected).map(n=>`<option value="${esc(n.id)}" ${n.id===result?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${result ? result.status==='found' ? `<strong>Declared calls path</strong><p><code>${esc(result.fromId)}</code> → calls → <code>${esc(result.toId)}</code></p>${result.nodes.map(n=>(n.source!=null?`<p>${esc(n.id)} source: ${esc(typeof n.source==='string'?n.source:JSON.stringify(n.source))}</p>`:'')+(n.codeLinks??[]).map(l=>`<p>${esc(n.id)} code link: ${esc(l.path)} :: ${esc(l.symbol)}${l.language||l.revision?` (${esc([l.language,l.revision?`rev ${l.revision}`:''].filter(Boolean).join(', '))})`:''}</p>`).join('')).join('')}<p>${result.gaps.map(g=>esc((g.nodeId ? g.nodeId+': ' : '')+g.kind)).join(' · ')}</p><p>Declared links do not verify source authenticity or causality.</p>` : result.status==='inferred_only' ? 'Only unconfirmed calls edges exist; none is confirmed.' : noPathMarkup() : 'Select a destination to query the local bundle.'}</div></div>`;
   panel.querySelector<HTMLButtonElement>('#path-toggle')!.onclick=()=>{
     const nowCollapsed=ui.pathPanelCollapsed=panel.classList.toggle('collapsed');
     const toggle=panel.querySelector<HTMLButtonElement>('#path-toggle')!;
