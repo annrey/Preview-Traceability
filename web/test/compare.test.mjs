@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows } from '../src/compare.ts';
+
+const target = { id: 'target:start-control', label: 'Start', kind: 'target' };
+
+function version(id, nodes, edges) {
+  return { id, label: id, nodes, edges };
+}
+
+test('field diffs separate added, removed, changed, and unchanged values', () => {
+  const before = { ...target, description: 'old', source: 'src/a.ts' };
+  const after = { ...target, description: 'new', contextLabel: 'Launcher' };
+  const rows = Object.fromEntries(diffNodeFields(before, after).map(row => [row.field, row]));
+  assert.equal(rows.label.state, 'unchanged');
+  assert.equal(rows.description.state, 'changed');
+  assert.equal(rows.description.before, 'old');
+  assert.equal(rows.description.after, 'new');
+  assert.equal(rows.contextLabel.state, 'added');
+  assert.equal(rows.source.state, 'removed');
+  assert.equal(rows.status.state, 'unchanged');
+});
+
+test('codeLinks compare as a set, so reordering is not a change', () => {
+  const one = { path: 'a.ts', symbol: 'x' };
+  const two = { path: 'b.ts', symbol: 'y', revision: 'v2' };
+  const before = { ...target, codeLinks: [one, two] };
+  const reordered = { ...target, codeLinks: [two, one] };
+  assert(diffCodeLinks(before, reordered).every(row => row.state === 'unchanged'));
+  const dropped = { ...target, codeLinks: [two] };
+  const rows = diffCodeLinks(before, dropped);
+  assert.equal(rows.find(row => row.key.startsWith('a.ts')).state, 'removed');
+  const added = diffCodeLinks(dropped, before);
+  assert.equal(added.find(row => row.key.startsWith('a.ts')).state, 'added');
+});
+
+test('link diffs keep direction and type, independent of edge order', () => {
+  const shared = { from: 'target:start-control', to: 'service:launcher', type: 'dependsOn' };
+  const dropped = { from: 'service:launcher', to: 'data:health-response', type: 'readsFrom' };
+  const gained = { from: 'service:launcher', to: 'service:process-identity', type: 'dependsOn' };
+  const nodes = [
+    target,
+    { id: 'service:launcher', label: 'Launcher', kind: 'service' },
+    { id: 'data:health-response', label: 'Health', kind: 'data' },
+    { id: 'service:process-identity', label: 'Process identity', kind: 'service' },
+  ];
+  const v1 = version('v1', nodes, [shared, dropped]);
+  const v2 = version('v2', nodes, [gained, shared]);
+  const rows = diffLinks(v1, v2, 'service:launcher');
+  const key = row => `${row.direction}|${row.type}|${row.otherId}`;
+  const byKey = Object.fromEntries(rows.map(row => [key(row), row.state]));
+  assert.equal(byKey['incoming|dependsOn|target:start-control'], 'unchanged');
+  assert.equal(byKey['outgoing|readsFrom|data:health-response'], 'removed');
+  assert.equal(byKey['outgoing|dependsOn|service:process-identity'], 'added');
+  assert.deepEqual(diffLinks(v1, v2, 'target:start-control').map(key), diffLinks(v1, v2, 'target:start-control').map(key));
+});
+
+test('evidence check rows keep unchecked records visible as Not-tested rows', () => {
+  const checked = {
+    id: 'evidence:reject', label: 'Reject incompatible instance', kind: 'evidence',
+    check: { revision: 'v2', method: 'cli', expected: 'rejected', observed: 'rejected as expected' },
+  };
+  const unchecked = { id: 'evidence:walkthrough', label: 'Browser walkthrough', kind: 'evidence' };
+  const unrelated = { id: 'evidence:other', label: 'Other', kind: 'evidence' };
+  const v = version('v2', [target, checked, unchecked, unrelated], [
+    { from: 'target:start-control', to: 'evidence:reject', type: 'supportedBy' },
+    { from: 'target:start-control', to: 'evidence:walkthrough', type: 'supportedBy' },
+  ]);
+  const rows = evidenceCheckRows(v, 'target:start-control');
+  assert.deepEqual(rows.map(row => row.evidenceId), ['evidence:reject', 'evidence:walkthrough']);
+  assert.equal(rows[0].check.method, 'cli');
+  assert.equal(rows[1].check, undefined);
+  assert.equal(rows[0].snapshot, 'v2');
+});
