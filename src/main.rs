@@ -80,6 +80,7 @@ mod adapters;
 mod confirm;
 mod scan;
 mod capture;
+mod findings;
 mod impact;
 mod path_query;
 mod project_index;
@@ -1094,6 +1095,66 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     serve(root, read_bundle(&path)?, mode).await
 }
 
+// The finding store is the workbench's own local memory: saving archives
+// the exact original bundle bytes beside the finding so a later reviewer
+// can reopen the original object in the original bytes after a restart.
+// Nothing here writes anywhere but the store root.
+async fn save_finding(
+    State(state): State<ServerState>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let root = findings::store_root();
+    match findings::save_finding(&root, &body, &state.sha256, &state.bytes, sha256_hex) {
+        Ok(id) => (
+            axum::http::StatusCode::OK,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "status": "saved",
+                "findingId": id,
+                "bundleDigest": state.sha256,
+                "scope": "Saved locally with the exact original bundle bytes. Persistence is not verification of the finding's claims.",
+            })).unwrap(),
+        )
+            .into_response(),
+        Err(error) => (
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "status": "rejected",
+                "error": error,
+            })).unwrap(),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_findings() -> impl IntoResponse {
+    let root = findings::store_root();
+    serde_json::to_string_pretty(&serde_json::json!({
+        "findings": findings::list_findings(&root),
+    }))
+    .unwrap()
+}
+
+async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
+    if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() != 64 {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            "finding id must be a sha256 hex digest".to_string(),
+        )
+            .into_response();
+    }
+    let root = findings::store_root();
+    match findings::load_finding(&root, &id) {
+        Some(envelope) => {
+            let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("").to_string();
+            let mut value = envelope;
+            value["meta"]["originalBundleAvailable"] =
+                serde_json::json!(findings::archived_bundle(&root, &digest).is_some());
+            serde_json::to_string_pretty(&value).unwrap().into_response()
+        }
+        None => (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response(),
+    }
+}
+
 async fn serve(
     root: &Path,
     bytes: Vec<u8>,
@@ -1106,6 +1167,8 @@ async fn serve(
         .route("/api/project-index", get(project_index::get_index))
         .route("/api/impact", get(impact::get_impact))
         .route("/api/path", get(path_query::get_path))
+        .route("/api/findings", get(list_findings).post(save_finding))
+        .route("/api/findings/{id}", get(get_finding))
         .fallback_service(ServeDir::new(root.join("web/dist")))
         .with_state(ServerState {
             bytes: Bytes::from(bytes),
