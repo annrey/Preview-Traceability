@@ -1483,6 +1483,11 @@ mod tests {
                 .to_string()
                 .contains("private-metadata"));
         }
+
+        // Duplicate keys cannot be expressed through a Value fixture — raw
+        // bytes only. They are strict failures, never last-key-wins.
+        let duplicate = br#"{"schemaVersion":1,"anchor":{"snapshotId":"v1","objectId":"a","objectId":"c"},"title":"t","reproduction":"r","expected":"e","actual":"a"}"#;
+        assert!(review(&bundle, &bundle_bytes, duplicate).is_err());
     }
 
     #[test]
