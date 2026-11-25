@@ -39,10 +39,19 @@ export type SaveOutcome =
   | { kind: 'rejected'; error: string }
   | { kind: 'uncertain'; findingId: string };
 
+function anchorOf(findingJson: string): { snapshotId?: string; objectId?: string } {
+  try {
+    return JSON.parse(findingJson)?.anchor ?? {};
+  } catch {
+    return {};
+  }
+}
+
 export async function saveFinding(findingJson: string): Promise<SaveOutcome> {
   // The ID is derivable locally, so an uncertain write can always be settled
   // by looking the ID up instead of saving again.
   const findingId = await sha256Hex(findingJson);
+  const anchor = anchorOf(findingJson);
   let response: Response;
   try {
     response = await fetch('/api/findings', {
@@ -51,13 +60,13 @@ export async function saveFinding(findingJson: string): Promise<SaveOutcome> {
       body: findingJson,
     });
   } catch {
-    return settleUncertain(findingId);
+    return settleUncertain(findingId, anchor);
   }
   let payload: Record<string, unknown> = {};
   try {
     payload = await response.json();
   } catch {
-    return settleUncertain(findingId);
+    return settleUncertain(findingId, anchor);
   }
   // An acknowledgement is only authoritative for the bytes we sent: an id
   // that does not match the locally derived one acknowledges something else.
@@ -69,19 +78,25 @@ export async function saveFinding(findingJson: string): Promise<SaveOutcome> {
       scope: String(payload.scope ?? ''),
     };
   }
-  if (response.ok) return settleUncertain(findingId);
+  if (response.ok) return settleUncertain(findingId, anchor);
   if (payload.status === 'rejected') return { kind: 'rejected', error: String(payload.error ?? 'rejected') };
-  return settleUncertain(findingId);
+  return settleUncertain(findingId, anchor);
 }
 
-async function settleUncertain(findingId: string): Promise<SaveOutcome> {
+async function settleUncertain(findingId: string, anchor: { snapshotId?: string; objectId?: string }): Promise<SaveOutcome> {
   try {
     const probe = await fetch(`/api/findings/${findingId}`, { headers: { Accept: 'application/json' } });
     if (probe.ok) {
       const body = await probe.json().catch(() => null);
       // A 200 alone proves nothing: the body must be the stored envelope for
       // this exact finding id, or the recovery stays uncertain.
-      if (body?.meta?.findingId === findingId && body?.finding) {
+      // The recovery must be this finding, not just a record at this id:
+      // anchor identity is the cheapest exact check.
+      const bodyAnchor = body?.finding?.anchor ?? {};
+      if (body?.meta?.findingId === findingId
+        && body?.finding
+        && bodyAnchor.snapshotId === anchor.snapshotId
+        && bodyAnchor.objectId === anchor.objectId) {
         return {
           kind: 'saved',
           findingId,

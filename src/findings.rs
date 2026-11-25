@@ -236,9 +236,14 @@ pub fn load_finding(root: &Path, id: &str) -> Result<Value, LoadError> {
     serde_json::from_slice(&bytes).map_err(|e| LoadError::Corrupt(e.to_string()))
 }
 
-pub fn list_findings(root: &Path) -> Vec<Value> {
-    let Ok(entries) = fs::read_dir(findings_dir(root)) else {
-        return Vec::new();
+/// Err means the store itself cannot be enumerated — a permission or IO
+/// failure is never the same answer as an empty store.
+pub fn list_findings(root: &Path) -> Result<Vec<Value>, String> {
+    let entries = match fs::read_dir(findings_dir(root)) {
+        Ok(entries) => entries,
+        // No store directory yet is a genuinely empty store.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("finding store cannot be enumerated: {e}")),
     };
     let mut out = Vec::new();
     for entry in entries.flatten() {
@@ -270,7 +275,7 @@ pub fn list_findings(root: &Path) -> Vec<Value> {
         }
     }
     out.sort_by(|a, b| a["findingId"].as_str().cmp(&b["findingId"].as_str()));
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -322,7 +327,7 @@ mod tests {
         assert_eq!(archived_bundle(&root, &digest).as_deref(), Ok(&bundle[..]));
         let loaded = load_finding(&root, &first).unwrap();
         assert_eq!(loaded["finding"]["title"], json!("Start fails"));
-        let list = list_findings(&root);
+        let list = list_findings(&root).unwrap();
         assert_eq!(list.len(), 1, "a retried save never duplicates the finding");
         assert_eq!(list[0]["bundleDigest"], json!(digest));
         let _ = fs::remove_dir_all(&root);

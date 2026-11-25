@@ -63,7 +63,7 @@ test('a lost acknowledgement recovers only through a valid stored envelope', asy
 
   const restore2 = mockFetch(async (url, init) => {
     if (init?.method === 'POST') throw new Error('network down');
-    return new Response(JSON.stringify({ meta: { findingId: id }, finding: { schemaVersion: 1 } }), { status: 200 });
+    return new Response(JSON.stringify({ meta: { findingId: id }, finding: { schemaVersion: 1, anchor: { snapshotId: 'v2', objectId: 'target:start-control' } } }), { status: 200 });
   });
   try {
     const outcome = await saveFinding(findingJson);

@@ -135,7 +135,7 @@ export function renderFinding() {
         ? '<p class="muted">No findings stored in this workbench yet.</p>'
         : `<p class="muted">${items.length} stored finding(s). Persistence is not verification of their claims.</p>` +
           items.map(meta => meta.damaged
-            ? `<div class="saved-finding-row damaged"><strong>Stored finding cannot be read</strong><code>${esc(meta.findingId)}</code></div>`
+            ? `<div class="saved-finding-damaged"><strong>Stored finding cannot be read</strong><code>${esc(meta.findingId)}</code></div>`
             : `<button type="button" class="saved-finding-row" data-id="${esc(meta.findingId)}">
             <strong>${esc(meta.title ?? '(untitled)')}</strong>
             <code>${esc(meta.snapshotId)} / ${esc(meta.objectId)}</code>

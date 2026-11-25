@@ -158,3 +158,16 @@ test('documentation never masks forward support regardless of edge order', () =>
     assert.equal(rows[0].relation, 'supportedBy');
   }
 });
+
+test('confirmed documentation never hides a candidate support association', () => {
+  const evidence = { id: 'evidence:one', label: 'One', kind: 'evidence' };
+  const tgt = { id: 'target:x', label: 'X', kind: 'target' };
+  const candidateSupport = { from: 'target:x', to: 'evidence:one', type: 'supportedBy', confirmation: { state: 'unresolved' } };
+  const confirmedDoc = { from: 'target:x', to: 'evidence:one', type: 'documentedBy', confirmation: { state: 'confirmed' } };
+  for (const edges of [[candidateSupport, confirmedDoc], [confirmedDoc, candidateSupport]]) {
+    const v = { id: 'v1', label: 'V', nodes: [tgt, evidence], edges };
+    const rows = evidenceCheckRows(v, 'target:x');
+    assert.equal(rows[0].support, 'candidate', 'candidate stays visible as candidate');
+    assert.equal(rows[0].relation, 'supportedBy');
+  }
+});
