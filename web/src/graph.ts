@@ -1,6 +1,7 @@
 export type CodeLink = {path:string;symbol:string;language?:string;revision?:string};
 export type Confirmation = {state:'confirmed'|'unresolved'|'stale';note?:string;sinceVersion?:string};
-export type Node = {id:string;label:string;kind:string;contextLabel?:string;description?:string;status?:string;content?:string;source?:string;pluginData?:Record<string,string>;codeLinks?:CodeLink[]};
+export type Check = {revision:string;method:string;expected:string;observed:string};
+export type Node = {id:string;label:string;kind:string;contextLabel?:string;description?:string;status?:string;content?:string;source?:string;pluginData?:Record<string,string>;codeLinks?:CodeLink[];check?:Check};
 export type Edge = {from:string;to:string;type:string;inferred?:boolean;confirmation?:Confirmation};
 export type Version = {id:string;label:string;nodes:Node[];edges:Edge[]};
 export type GraphFilter = 'all'|'logic'|'evidence';

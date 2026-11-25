@@ -267,6 +267,24 @@ struct Node {
         skip_serializing
     )]
     code_links: Option<Vec<CodeLink>>,
+    /// One recorded verification of the object this evidence links to,
+    /// bound to a single revision. Valid only on evidence nodes.
+    #[serde(
+        default,
+        rename = "check",
+        deserialize_with = "object_option",
+        skip_serializing
+    )]
+    check: Option<Check>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Check {
+    revision: String,
+    method: String,
+    expected: String,
+    observed: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -444,7 +462,7 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
         }
         let nodes = node_kinds(version)?;
         for node in &version.nodes {
-            validate_node_channels(&version.id, node)?;
+            validate_node_channels(&version.id, node, &version_ids_all)?;
         }
         if let Some(capture) = &version.capture {
             capture
@@ -486,8 +504,36 @@ fn node_kinds(version: &Version) -> Result<HashMap<&str, &NodeKind>, String> {
 }
 
 /// The controlled adapter channels on one node: namespaced pluginData
-/// and structured codeLinks.
-fn validate_node_channels(version_id: &str, node: &Node) -> Result<(), String> {
+/// and structured codeLinks, plus the evidence-only check record.
+fn validate_node_channels(
+    version_id: &str,
+    node: &Node,
+    version_ids: &HashSet<&str>,
+) -> Result<(), String> {
+    if let Some(check) = &node.check {
+        if !matches!(node.kind, NodeKind::Evidence) {
+            return Err(format!(
+                "version {version_id} node {} check is valid only on evidence nodes",
+                node.id
+            ));
+        }
+        for (field, value, max) in [
+            ("revision", check.revision.as_str(), 128),
+            ("method", check.method.as_str(), 120),
+            ("expected", check.expected.as_str(), 500),
+            ("observed", check.observed.as_str(), 500),
+        ] {
+            if !single_line_text(value, max) {
+                return Err(format!("version {version_id} node {} check.{field} must be 1 to {max} characters on one line", node.id));
+            }
+        }
+        if !version_ids.contains(check.revision.as_str()) {
+            return Err(format!(
+                "version {version_id} node {} check.revision is not a snapshot in this bundle: {}",
+                node.id, check.revision
+            ));
+        }
+    }
     if let Some(data) = &node.plugin_data {
         if data.len() > 50 {
             return Err(format!("version {version_id} node {} pluginData exceeds 50 entries", node.id));
@@ -1479,6 +1525,57 @@ mod tests {
         assert!(validate(&serde_json::to_vec(&bad).unwrap())
             .unwrap_err()
             .contains("duplicate version"));
+    }
+
+    #[test]
+    fn validates_check_records_on_evidence_nodes_only() {
+        let fixture = || {
+            serde_json::json!({"schemaVersion":1,"versions":[
+                {"id":"v1","label":"Before","nodes":[
+                    {"id":"target:start","label":"Start","kind":"target"},
+                    {"id":"evidence:health","label":"Health check","kind":"evidence",
+                     "check":{"revision":"v1","method":"cli","expected":"rejects an incompatible instance","observed":"rejected as expected"}}],
+                 "edges":[{"from":"target:start","to":"evidence:health","type":"supportedBy"}]},
+                {"id":"v2","label":"After","nodes":[
+                    {"id":"target:start","label":"Start","kind":"target"}],
+                 "edges":[]}
+            ]})
+        };
+        assert!(validate(&serde_json::to_vec(&fixture()).unwrap()).is_ok());
+
+        let mut bad = fixture();
+        bad["versions"][0]["nodes"][1]["kind"] = "service".into();
+        assert!(validate(&serde_json::to_vec(&bad).unwrap())
+            .unwrap_err()
+            .contains("evidence"));
+
+        let mut bad = fixture();
+        bad["versions"][0]["nodes"][1]["check"]["revision"] = "v9".into();
+        assert!(validate(&serde_json::to_vec(&bad).unwrap())
+            .unwrap_err()
+            .contains("not a snapshot"));
+
+        let mut bad = fixture();
+        bad["versions"][0]["nodes"][1]["check"]["revision"] = "v2".into();
+        assert!(validate(&serde_json::to_vec(&bad).unwrap()).is_ok());
+
+        for (field, value) in [
+            ("method", serde_json::json!("")),
+            ("method", serde_json::json!("cli\nsimulated")),
+            ("expected", serde_json::json!("x".repeat(501))),
+            ("observed", serde_json::json!("  ")),
+        ] {
+            let mut bad = fixture();
+            bad["versions"][0]["nodes"][1]["check"][field] = value;
+            assert!(
+                validate(&serde_json::to_vec(&bad).unwrap()).is_err(),
+                "{field}"
+            );
+        }
+
+        let mut bad = fixture();
+        bad["versions"][0]["nodes"][1]["check"]["verdict"] = "pass".into();
+        assert!(validate(&serde_json::to_vec(&bad).unwrap()).is_err());
     }
 
     #[test]
