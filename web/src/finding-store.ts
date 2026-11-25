@@ -1,0 +1,88 @@
+// Client for the workbench-owned finding store. Saving is idempotent by
+// content: the finding ID is the sha256 of the exact bytes, so a retry after
+// a lost acknowledgement is checked by ID before being repeated — never
+// blindly re-posted (per docs/task-contract-audit.md).
+
+export interface FindingMeta {
+  findingId: string;
+  bundleDigest: string;
+  snapshotId: string;
+  objectId: string;
+  title?: string;
+}
+
+export interface SavedFinding {
+  meta: FindingMeta & { originalBundleAvailable: boolean };
+  finding: Record<string, unknown>;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function listFindings(): Promise<FindingMeta[]> {
+  const response = await fetch('/api/findings', { headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Error(`finding list unavailable (${response.status})`);
+  return (await response.json()).findings ?? [];
+}
+
+export async function loadFinding(id: string): Promise<SavedFinding> {
+  const response = await fetch(`/api/findings/${id}`, { headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Error(`finding ${id.slice(0, 12)}… unavailable (${response.status})`);
+  return response.json();
+}
+
+export type SaveOutcome =
+  | { kind: 'saved'; findingId: string; bundleDigest: string; scope: string }
+  | { kind: 'rejected'; error: string }
+  | { kind: 'uncertain'; findingId: string };
+
+export async function saveFinding(findingJson: string): Promise<SaveOutcome> {
+  // The ID is derivable locally, so an uncertain write can always be settled
+  // by looking the ID up instead of saving again.
+  const findingId = await sha256Hex(findingJson);
+  let response: Response;
+  try {
+    response = await fetch('/api/findings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: findingJson,
+    });
+  } catch {
+    return settleUncertain(findingId);
+  }
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = await response.json();
+  } catch {
+    return settleUncertain(findingId);
+  }
+  if (response.ok && payload.status === 'saved') {
+    return {
+      kind: 'saved',
+      findingId: String(payload.findingId),
+      bundleDigest: String(payload.bundleDigest),
+      scope: String(payload.scope ?? ''),
+    };
+  }
+  if (payload.status === 'rejected') return { kind: 'rejected', error: String(payload.error ?? 'rejected') };
+  return settleUncertain(findingId);
+}
+
+async function settleUncertain(findingId: string): Promise<SaveOutcome> {
+  try {
+    const probe = await fetch(`/api/findings/${findingId}`, { headers: { Accept: 'application/json' } });
+    if (probe.ok) {
+      return {
+        kind: 'saved',
+        findingId,
+        bundleDigest: '',
+        scope: 'The acknowledgement was lost, but the finding was already stored — recovered by ID instead of re-saving.',
+      };
+    }
+  } catch {
+    // store unreachable
+  }
+  return { kind: 'uncertain', findingId };
+}

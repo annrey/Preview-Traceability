@@ -1,0 +1,360 @@
+//! Workbench-owned finding store: findings and the exact original bundle
+//! bytes they anchor to, persisted locally so a review survives restarts.
+//!
+//! A finding's ID is the SHA-256 of its canonical bytes — saving is
+//! idempotent, so a retry after a lost acknowledgement lands on the same
+//! ID the first attempt used, which is exactly how a caller checks whether
+//! the save already happened. Writes follow the same discipline as
+//! `confirm`: unique temp file, never clobber, rename into place, clean up
+//! on failure.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+/// Root of the workbench-owned store. `PREVIEW_TRACEABILITY_HOME` overrides
+/// the default for tests and isolated runs; the store never writes anywhere
+/// else.
+pub fn store_root() -> PathBuf {
+    if let Ok(custom) = std::env::var("PREVIEW_TRACEABILITY_HOME") {
+        return PathBuf::from(custom);
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".preview-traceability")
+}
+
+fn findings_dir(root: &Path) -> PathBuf {
+    root.join("findings")
+}
+
+fn bundles_dir(root: &Path) -> PathBuf {
+    root.join("bundles")
+}
+
+/// Write `bytes` to `target` atomically: unique temp file, fsync-free but
+/// crash-tolerant rename, cleanup of our own temp on failure, never removing
+/// a file we did not create.
+fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    if target.exists() {
+        // Content-addressed stores are write-once; the same bytes under the
+        // same name are a successful no-op, different bytes are corruption.
+        let existing = fs::read(target)?;
+        if existing == bytes {
+            return Ok(());
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "{} already exists with different content — the store is corrupted or the ID collided",
+                target.display()
+            ),
+        ));
+    }
+    let tmp = target.with_extension(format!("{}-tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = (|| -> io::Result<()> {
+        std::io::Write::write_all(&mut file, bytes)?;
+        drop(file);
+        fs::rename(&tmp, target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Archive the exact bundle bytes a finding anchors to, keyed by digest.
+/// The same bytes are stored once no matter how many findings reference
+/// them — the digest is the deduplication key.
+/// The store holds byte-exact copies of private bundles — restrict it to the
+/// owner regardless of the inherited umask.
+fn restrict_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn archive_bundle(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
+    let dir = bundles_dir(root);
+    fs::create_dir_all(&dir)?;
+    restrict_dir(&dir)?;
+    atomic_write(&dir.join(format!("{digest}.json")), bytes)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum VerifiedArchive {
+    Missing,
+    Unreadable(String),
+    DigestMismatch,
+}
+
+/// Availability of the original bundle means present AND byte-consistent with
+/// its digest — a restore under the wrong filename is not availability.
+pub fn verified_archive(
+    root: &Path,
+    digest: &str,
+    sha256: impl Fn(&[u8]) -> String,
+) -> Result<Vec<u8>, VerifiedArchive> {
+    let bytes = archived_bundle(root, digest).map_err(|e| match e {
+        ArchiveError::NotFound => VerifiedArchive::Missing,
+        ArchiveError::Unreadable(error) => VerifiedArchive::Unreadable(error),
+    })?;
+    if sha256(&bytes) != digest {
+        return Err(VerifiedArchive::DigestMismatch);
+    }
+    Ok(bytes)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ArchiveError {
+    NotFound,
+    Unreadable(String),
+}
+
+/// A missing archive and an unreadable one are different outcomes — a
+/// permission or IO failure must never masquerade as absence.
+pub fn archived_bundle(root: &Path, digest: &str) -> Result<Vec<u8>, ArchiveError> {
+    fs::read(bundles_dir(root).join(format!("{digest}.json"))).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            ArchiveError::NotFound
+        } else {
+            ArchiveError::Unreadable(e.to_string())
+        }
+    })
+}
+
+/// The anchor must resolve in the exact bundle being archived — a finding
+/// pinned to a snapshot or object the bundle does not contain could never be
+/// re-read against it.
+pub fn validate_anchor(bundle_bytes: &[u8], finding: &Value) -> Result<(), String> {
+    let bundle: Value = serde_json::from_slice(bundle_bytes)
+        .map_err(|e| format!("workbench bundle failed to parse: {e}"))?;
+    let snapshot = finding["anchor"]["snapshotId"].as_str().unwrap_or_default();
+    let object = finding["anchor"]["objectId"].as_str().unwrap_or_default();
+    let empty = Vec::new();
+    let versions = bundle["versions"].as_array().unwrap_or(&empty);
+    let Some(version) = versions
+        .iter()
+        .find(|v| v["id"].as_str() == Some(snapshot))
+    else {
+        return Err(format!(
+            "finding anchor references snapshot '{snapshot}', which the current bundle does not contain"
+        ));
+    };
+    let nodes_empty = Vec::new();
+    let known: Vec<&str> = version["nodes"]
+        .as_array()
+        .unwrap_or(&nodes_empty)
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    if !known.contains(&object) {
+        return Err(format!(
+            "finding anchor references object '{object}', which snapshot '{snapshot}' does not contain"
+        ));
+    }
+    Ok(())
+}
+
+/// Save a finding and the original bundle bytes it was exported from.
+/// Returns the stable finding ID.
+pub fn save_finding(
+    root: &Path,
+    finding_bytes: &[u8],
+    bundle_digest: &str,
+    bundle_bytes: &[u8],
+    sha256: impl Fn(&[u8]) -> String,
+) -> Result<String, String> {
+    // The finding must at least parse and carry the anchor shape — the store
+    // does not re-validate semantics (that is `review`'s job), but it never
+    // archives bytes that cannot be a finding at all.
+    let finding: Value = serde_json::from_slice(finding_bytes)
+        .map_err(|e| format!("finding is not valid JSON: {e}"))?;
+    if finding["schemaVersion"].as_u64() != Some(1)
+        || finding["anchor"]["snapshotId"].as_str().is_none()
+        || finding["anchor"]["objectId"].as_str().is_none()
+    {
+        return Err("finding must carry schemaVersion 1 and an anchor with snapshotId and objectId".into());
+    }
+    validate_anchor(bundle_bytes, &finding)?;
+    // A finding bound to a different bundle's digest must not be archived
+    // against this one — the archived bytes would fail its own digest check.
+    if let Some(bound) = finding["anchor"]["bundleSha256"].as_str() {
+        if bound != bundle_digest {
+            return Err(
+                "finding is bound to a different bundle digest; load that bundle before saving it"
+                    .into(),
+            );
+        }
+    }
+    archive_bundle(root, bundle_digest, bundle_bytes).map_err(|e| e.to_string())?;
+    let id = sha256(finding_bytes);
+    let envelope = json!({
+        "finding": finding,
+        "meta": {
+            "findingId": id,
+            "bundleDigest": bundle_digest,
+            "snapshotId": finding["anchor"]["snapshotId"],
+            "objectId": finding["anchor"]["objectId"],
+            "title": finding["title"],
+        },
+    });
+    let dir = findings_dir(root);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    restrict_dir(&dir).map_err(|e| e.to_string())?;
+    atomic_write(
+        &dir.join(format!("{id}.json")),
+        serde_json::to_string_pretty(&envelope).unwrap().as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+#[derive(Debug)]
+pub enum LoadError {
+    NotFound,
+    Corrupt(String),
+}
+
+/// A missing finding and an unreadable one are different outcomes — a corrupt
+/// stored finding must never look like absence.
+pub fn load_finding(root: &Path, id: &str) -> Result<Value, LoadError> {
+    let path = findings_dir(root).join(format!("{id}.json"));
+    let bytes = fs::read(&path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            LoadError::NotFound
+        } else {
+            LoadError::Corrupt(e.to_string())
+        }
+    })?;
+    serde_json::from_slice(&bytes).map_err(|e| LoadError::Corrupt(e.to_string()))
+}
+
+pub fn list_findings(root: &Path) -> Vec<Value> {
+    let Ok(entries) = fs::read_dir(findings_dir(root)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(bytes) = fs::read(&path) {
+            if let Ok(envelope) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(meta) = envelope["meta"].as_object() {
+                    out.push(json!(meta));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a["findingId"].as_str().cmp(&b["findingId"].as_str()));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sha256(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        format!("{:x}", sha2::Sha256::digest(bytes))
+    }
+
+    fn test_root() -> PathBuf {
+        // Tests in one process share the pid and run in parallel — unique
+        // roots per test or they trample each other's files.
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "pt-findings-test-{}-{unique}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn finding() -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "anchor": {"snapshotId": "v1", "objectId": "target:start"},
+            "title": "Start fails",
+            "reproduction": "click",
+            "expected": "starts",
+            "actual": "fails",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn saving_is_idempotent_and_archives_original_bytes() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest = sha256(bundle);
+        let first = save_finding(&root, &finding(), &digest, bundle, sha256).unwrap();
+        let second = save_finding(&root, &finding(), &digest, bundle, sha256).unwrap();
+        assert_eq!(first, second, "same finding bytes land on the same ID");
+        assert_eq!(archived_bundle(&root, &digest).as_deref(), Ok(&bundle[..]));
+        let loaded = load_finding(&root, &first).unwrap();
+        assert_eq!(loaded["finding"]["title"], json!("Start fails"));
+        let list = list_findings(&root);
+        assert_eq!(list.len(), 1, "a retried save never duplicates the finding");
+        assert_eq!(list[0]["bundleDigest"], json!(digest));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_bytes_that_cannot_be_a_finding() {
+        let root = test_root();
+        assert!(save_finding(&root, b"not json", "d", b"{}", sha256).is_err());
+        assert!(save_finding(&root, b"{}", "d", b"{}", sha256).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn conflicting_content_at_an_existing_id_is_an_error_not_overwrite() {
+        let root = test_root();
+        let bundle = br#"{"versions":[{"id":"v1","nodes":[{"id":"target:start"}]}]}"#;
+        let digest = sha256(bundle);
+        let id = save_finding(&root, &finding(), &digest, bundle, sha256).unwrap();
+        // Corrupt the stored file, then retry the same save: the store must
+        // refuse rather than silently overwrite.
+        let path = findings_dir(&root).join(format!("{id}.json"));
+        fs::write(&path, b"corrupted").unwrap();
+        assert!(save_finding(&root, &finding(), &digest, bundle, sha256).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verified_archive_distinguishes_missing_mismatch_and_valid() {
+        let root = test_root();
+        let bundle = br#"{"versions":[{"id":"v1","nodes":[{"id":"target:start"}]}]}"#;
+        let digest = sha256(bundle);
+        save_finding(&root, &finding(), &digest, bundle, sha256).unwrap();
+        assert!(verified_archive(&root, &digest, sha256).is_ok());
+        // Missing archive is distinct.
+        let missing = "00".repeat(32);
+        assert!(matches!(
+            verified_archive(&root, &missing, sha256),
+            Err(VerifiedArchive::Missing)
+        ));
+        // Bytes restored under the wrong digest are not availability.
+        let wrong = bundles_dir(&root).join(format!("{digest}.json"));
+        fs::write(&wrong, b"corrupted bytes").unwrap();
+        assert!(matches!(
+            verified_archive(&root, &digest, sha256),
+            Err(VerifiedArchive::DigestMismatch)
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
+}

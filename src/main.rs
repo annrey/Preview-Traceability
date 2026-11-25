@@ -77,8 +77,10 @@ use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
 
 mod adapters;
+mod confirm;
 mod scan;
 mod capture;
+mod findings;
 mod impact;
 mod path_query;
 mod project_index;
@@ -97,6 +99,7 @@ const USAGE: &str = "Usage:
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json]
   preview-provenance scan <source-dir> [snapshot-id]
+  preview-provenance confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
   preview-provenance --help
@@ -754,13 +757,36 @@ fn review<'a>(
     bundle_bytes: &[u8],
     finding_bytes: &[u8],
 ) -> Result<ReviewReport<'a>, ReviewError> {
-    let finding: Finding = serde_json::from_slice(finding_bytes).map_err(|e| {
-        ReviewError::InvalidFinding(format!(
-            "finding does not match the schema (line {}, column {})",
-            e.line(),
-            e.column()
-        ))
-    })?;
+    // Direct parse first: duplicate keys and unknown fields are strict
+    // failures, never silently collapsed. A stored-finding envelope
+    // ({finding, meta}) unwraps to the finding it carries — a reviewer
+    // opening the store file directly must not be rejected for the
+    // container shape. Envelopes are machine-written from bytes already
+    // validated at save time.
+    let finding: Finding = match serde_json::from_slice::<Finding>(finding_bytes) {
+        Ok(finding) => finding,
+        Err(_) => {
+            let raw: serde_json::Value = serde_json::from_slice(finding_bytes).map_err(|e| {
+                ReviewError::InvalidFinding(format!(
+                    "finding does not match the schema (line {}, column {})",
+                    e.line(),
+                    e.column()
+                ))
+            })?;
+            if raw.get("finding").is_some() && raw.get("meta").is_some() && raw.get("schemaVersion").is_none() {
+                serde_json::from_value(raw["finding"].clone()).map_err(|_| {
+                    // The serde detail is deliberately dropped: it echoes the
+                    // finding's own field names and values back, and a finding
+                    // is private content.
+                    ReviewError::InvalidFinding("finding does not match the schema".into())
+                })?
+            } else {
+                return Err(ReviewError::InvalidFinding(
+                    "finding does not match the schema".into(),
+                ));
+            }
+        }
+    };
     if finding.schema_version != 1 {
         return Err(ReviewError::InvalidFinding(
             "unsupported finding schemaVersion; expected 1".into(),
@@ -910,6 +936,89 @@ fn review<'a>(
     })
 }
 
+/// `confirm` edits the bundle file in place as a JSON value tree, so
+/// hand-authored formatting of untouched content and unknown fields survive.
+/// The command never writes anything but the bundle it was given.
+fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let strs: Vec<&str> = args.iter().filter_map(|a| a.to_str()).collect();
+    let (path, snapshot, from, to, relation, all) = match strs.as_slice() {
+        ["confirm", path, snapshot, "--all"] => (path, snapshot, None, None, None, true),
+        ["confirm", path, snapshot, from, to] => {
+            (path, snapshot, Some(from), Some(to), None, false)
+        }
+        ["confirm", path, snapshot, from, to, "--type", relation] => {
+            (path, snapshot, Some(from), Some(to), Some(relation), false)
+        }
+        _ => return Err(USAGE.into()),
+    };
+    let bundle_path = Path::new(path);
+    let bytes = read_bundle(bundle_path)?;
+    let mut bundle: Value = serde_json::from_slice(&bytes)?;
+    let changed = confirm::confirm_edges(&mut bundle, snapshot, from.copied(), to.copied(), relation.copied(), all)
+        .map_err(io::Error::other)?;
+    if changed > 0 {
+        let written = serde_json::to_string_pretty(&bundle)?;
+        if written.len() as u64 > MAX_BUNDLE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "confirmed bundle would exceed the {} MiB readable ceiling; nothing was written",
+                    MAX_BUNDLE_BYTES / (1024 * 1024)
+                ),
+            )
+            .into());
+        }
+        // Write through the canonical path so a bundle reached through a
+        // symlink is replaced at its target — the link itself must survive.
+        let target = fs::canonicalize(bundle_path).unwrap_or_else(|_| bundle_path.to_path_buf());
+        // Write-then-rename: a failed write must never truncate the only
+        // copy of the bundle. Permissions carry over — replacing a 0600
+        // bundle with a umask-default file would widen its readership.
+        let tmp = target.with_extension(format!("confirm-{}-tmp", std::process::id()));
+        // Creation is separate from the rest: if create_new fails because
+        // the path already exists, that file is not ours and must survive.
+        let created = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp);
+        let mut file = created?;
+        let result = (|| -> io::Result<()> {
+            // Restrict before any content lands: the temp copy holds private
+            // bundle bytes and must never be wider than the original.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+            }
+            std::io::Write::write_all(&mut file, written.as_bytes())?;
+            drop(file);
+            if let Ok(metadata) = fs::metadata(&target) {
+                let _ = fs::set_permissions(&tmp, metadata.permissions());
+            }
+            fs::rename(&tmp, &target)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            // A failed write must not litter the directory with stale copies
+            // that a later retry under a different process id cannot see.
+            // Only files this command created are removed — never one that
+            // already existed at the temp path.
+            let _ = fs::remove_file(&tmp);
+        }
+        result?;
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "status": if changed > 0 { "confirmed" } else { "noChange" },
+            "snapshot": snapshot,
+            "edgesConfirmed": changed,
+            "scope": "Confirmation records a reviewer's decision; it is not verification of the linked behavior.",
+        }))?
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -996,6 +1105,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&bundle)?);
             return Ok(());
         }
+        (Some("confirm"), _) => {
+            confirm_command(&args)?;
+            return Ok(());
+        }
         (Some("import"), _) => {
             adapters::run(&args[1..])?;
             return Ok(());
@@ -1012,6 +1125,161 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     serve(root, read_bundle(&path)?, mode).await
 }
 
+// The finding store is the workbench's own local memory: saving archives
+// the exact original bundle bytes beside the finding so a later reviewer
+// can reopen the original object in the original bytes after a restart.
+// Nothing here writes anywhere but the store root.
+/// Everything this server exposes is local-review data; a browser tricked
+/// into reaching it through DNS rebinding must not read it. Only loopback
+/// hostnames are served.
+async fn loopback_host_guard(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let host = request
+        .headers()
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    if matches!(host, "localhost" | "127.0.0.1" | "[::1]") || host.is_empty() {
+        next.run(request).await
+    } else {
+        (
+            axum::http::StatusCode::FORBIDDEN,
+            "this workbench only serves loopback clients",
+        )
+            .into_response()
+    }
+}
+
+async fn save_finding(
+    State(state): State<ServerState>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    // Requiring a JSON content type is also the cross-site write barrier:
+    // a browser cannot send one cross-origin without a preflight this server
+    // never answers.
+    let json_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.starts_with("application/json"))
+        .unwrap_or(false);
+    if !json_type {
+        return (
+            axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "findings must be posted as application/json".to_string(),
+        )
+            .into_response();
+    }
+    let root = findings::store_root();
+    match findings::save_finding(&root, &body, &state.sha256, &state.bytes, sha256_hex) {
+        Ok(id) => (
+            axum::http::StatusCode::OK,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "status": "saved",
+                "findingId": id,
+                "bundleDigest": state.sha256,
+                "scope": "Saved locally with the exact original bundle bytes. Persistence is not verification of the finding's claims.",
+            })).unwrap(),
+        )
+            .into_response(),
+        Err(error) => (
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "status": "rejected",
+                "error": error,
+            })).unwrap(),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_findings() -> impl IntoResponse {
+    let root = findings::store_root();
+    serde_json::to_string_pretty(&serde_json::json!({
+        "findings": findings::list_findings(&root),
+    }))
+    .unwrap()
+}
+
+async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
+    if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() != 64 {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            "finding id must be a sha256 hex digest".to_string(),
+        )
+            .into_response();
+    }
+    let root = findings::store_root();
+    match findings::load_finding(&root, &id) {
+        Ok(envelope) => {
+            let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("").to_string();
+            let mut value = envelope;
+            value["meta"]["originalBundleAvailable"] =
+                serde_json::json!(findings::verified_archive(&root, &digest, sha256_hex).is_ok());
+            serde_json::to_string_pretty(&value).unwrap().into_response()
+        }
+        Err(findings::LoadError::NotFound) => {
+            (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response()
+        }
+        Err(findings::LoadError::Corrupt(error)) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("stored finding exists but cannot be read: {error}"),
+        )
+            .into_response(),
+    }
+}
+
+/// Serve the archived original bundle bytes for a finding — reopening the
+/// original object requires the original bundle, not whichever one happens
+/// to be loaded now.
+async fn get_finding_bundle(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
+    if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() != 64 {
+        return (axum::http::StatusCode::BAD_REQUEST, "finding id must be a sha256 hex digest".to_string()).into_response();
+    }
+    let root = findings::store_root();
+    let envelope = match findings::load_finding(&root, &id) {
+        Ok(envelope) => envelope,
+        Err(findings::LoadError::NotFound) => {
+            return (axum::http::StatusCode::NOT_FOUND, "finding not found".to_string()).into_response();
+        }
+        Err(findings::LoadError::Corrupt(error)) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("stored finding exists but cannot be read: {error}"),
+            )
+                .into_response();
+        }
+    };
+    let digest = envelope["meta"]["bundleDigest"].as_str().unwrap_or("").to_string();
+    match findings::verified_archive(&root, &digest, sha256_hex) {
+        Ok(bytes) => (
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            bytes,
+        )
+            .into_response(),
+        Err(findings::VerifiedArchive::Missing) => (
+            axum::http::StatusCode::NOT_FOUND,
+            "the original bundle bytes are not archived for this finding".to_string(),
+        )
+            .into_response(),
+        Err(findings::VerifiedArchive::DigestMismatch) => (
+            axum::http::StatusCode::CONFLICT,
+            "archived bundle bytes do not match their digest; the archive is not trustworthy".to_string(),
+        )
+            .into_response(),
+        Err(findings::VerifiedArchive::Unreadable(error)) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("archived bundle exists but cannot be read: {error}"),
+        )
+            .into_response(),
+    }
+}
+
 async fn serve(
     root: &Path,
     bytes: Vec<u8>,
@@ -1024,7 +1292,11 @@ async fn serve(
         .route("/api/project-index", get(project_index::get_index))
         .route("/api/impact", get(impact::get_impact))
         .route("/api/path", get(path_query::get_path))
+        .route("/api/findings", get(list_findings).post(save_finding))
+        .route("/api/findings/{id}", get(get_finding))
+        .route("/api/findings/{id}/bundle", get(get_finding_bundle))
         .fallback_service(ServeDir::new(root.join("web/dist")))
+        .layer(axum::middleware::from_fn(loopback_host_guard))
         .with_state(ServerState {
             bytes: Bytes::from(bytes),
             bundle,
@@ -1211,6 +1483,11 @@ mod tests {
                 .to_string()
                 .contains("private-metadata"));
         }
+
+        // Duplicate keys cannot be expressed through a Value fixture — raw
+        // bytes only. They are strict failures, never last-key-wins.
+        let duplicate = br#"{"schemaVersion":1,"anchor":{"snapshotId":"v1","objectId":"a","objectId":"c"},"title":"t","reproduction":"r","expected":"e","actual":"a"}"#;
+        assert!(review(&bundle, &bundle_bytes, duplicate).is_err());
     }
 
     #[test]
