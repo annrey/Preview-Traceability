@@ -1,48 +1,30 @@
 # Original-run receipt design draft
 
-**Status:** decision draft, not approved or implemented
+**Status** — Acceptance plan for the built-in assembly simulation. Implementation and V2 sign-off are pending.
 
-**Baseline:** main [`d1b20ac`](https://github.com/annrey/Preview-Traceability/commit/d1b20ac) after [#34](https://github.com/annrey/Preview-Traceability/pull/34), [#35](https://github.com/annrey/Preview-Traceability/pull/35), and [#36](https://github.com/annrey/Preview-Traceability/pull/36)
-
-**Purpose:** close the next V2 gap without overstating execution evidence.
+**Reviewed baseline** — Main at `0c68284` on 2026-11-25. PR #37 merged the design draft and its RPD link. This revision still writes finding schema v1. [Main revision](https://github.com/annrey/Preview-Traceability/tree/0c68284e0aaf535244a88cfe45024cf7d32e69fd) · [PR #37 files](https://github.com/annrey/Preview-Traceability/pull/37/files)
 
 ## 1. Problem
 
-A finding can currently carry `anchor.runId` and `anchor.candidateId`, but those values are only identifiers:
+The browser keeps one live assembly run per snapshot. A draft can reference a run and candidate by ID. Resetting the simulation clears both references on the next render. The export omits the observations and the CLI checks only the shape of the runtime IDs. [Run and reset](../web/src/views/assembly.ts) · [Draft and export](../web/src/views/finding.ts) · [Rust review](../src/main.rs)
 
-- the assembly run lives only in browser memory;
-- the exported finding does not contain the observed cells, candidate outcomes, installed candidate, or occupied cells;
-- the Rust CLI validates identifier shape but does not resolve or authenticate the identifiers;
-- after reload or restart there is no way to tell whether a later run resembles the original observation;
-- the identifiers reuse deterministic labels such as `local-run-001` across browser sessions, so even the identifier is weak evidence of a distinct run.
+**Observed on the baseline.** A headless Chromium 156 test selected `local-run-001` and candidate A on `v2` / `target:cta`, filled the draft, reset and ran again. Both runs rejected A at `[0,0]` and placed B at `[1,0]` and `[2,0]`. After `local-run-002`, the text remained and both selectors were empty. The download matched the POST body byte for byte and its SHA-256 matched the saved ID. After a server restart, a fresh browser reopened the object. Rust reviewed both the download and the stored envelope against the archived bundle. Both reports confirmed the bundle match. The saved finding omitted the run ID, candidate ID and observations.
 
-The gap is not merely missing UI copy. The handoff lacks a durable representation of what was observed when the finding was authored.
+## 2. Scope and ownership
 
-## 2. Goal and non-goals
+“Original” identifies the workbench simulation the reviewer selected while writing the finding. Its receipt can explain a rejection or placement. Evidence of target execution, source causality or agent authorship would have to come from another source. This milestone uses the built-in fixture and the workbench's local store.
 
-### Goal
+| Owner | Responsibility in the proposed flow |
+| --- | --- |
+| Browser | Copy the selected `AssemblyRun` into the draft. Serialize the edited finding once for Download or Save. On readback, render the results returned by Rust. [Assembly model](../web/src/assembly.ts) · [Finding editor](../web/src/views/finding.ts) |
+| Rust store | Recover the submitted bytes and check their ID. Supply the parsed finding to list, detail and archive lookup. Preserve the HTTP client's existing `finding` and `meta` fields. [Store](../src/findings.rs) · [Browser client](../web/src/finding-store.ts) |
+| Rust review | Decode each supported finding version strictly from its bytes. Use the same decoder for POST, CLI files and stored findings. Compute receipt consistency once for CLI and HTTP consumers. Reuse the existing bundle and object checks and direct-link classification. [Review and routes](../src/main.rs) |
 
-A reviewer must be able to distinguish, as separate outcomes:
+The browser can validate form fields locally. A standalone browser download needs no server round trip. The saved-finding UI and agents consume Rust's evidence verdicts. The [design references](design-references.md#finding-receipt-decisions) show the precedent for each boundary.
 
-1. no runtime reference was supplied;
-2. a runtime reference exists but no original-run receipt was supplied;
-3. a self-reported original-run receipt is present and consistent with the anchor;
-4. a supplied receipt conflicts with the anchor or cannot support the claimed candidate;
-5. a later reproduction exists and is separate evidence, never a reclassification of the original run.
+## 3. Finding and receipt format
 
-### Non-goals
-
-- No cryptographic proof that code executed.
-- No claim that the synthetic assembly fixture is a target application runtime.
-- No target instrumentation or hook implementation.
-- No causal claim from runtime observation to source, agent action, or revision authorship.
-- No general-purpose log ingestion in this slice.
-
-The receipt is evidence transport and consistency checking, not attestation.
-
-## 3. Recommended design: embedded, versioned, self-reported receipt
-
-Add an optional `runReceipt` to a new finding schema version. Use schema version 2 only when the receipt is present; existing schema-version-1 findings remain valid and unchanged.
+Use finding schema v2 for a finding with an embedded `runReceipt`. It carries the reviewer's self-reported observation from the workbench simulation selected while writing the finding. Object-only findings and older identifier-only findings use schema v1. The finding remains the only handoff file in addition to the reviewed bundle. The example below is bound to the [synthetic demo bundle](../examples/demo.bundle.json).
 
 ```json
 {
@@ -52,7 +34,7 @@ Add an optional `runReceipt` to a new finding schema version. Use schema version
     "objectId": "target:cta",
     "runId": "run-9f2e1f70-1f3f-4d67-9f1c-6a1b0dbddf6d",
     "candidateId": "A",
-    "bundleSha256": "<64 lowercase hex>"
+    "bundleSha256": "db28581e3c5848a7b70be1edf8a3988a394b83d5c008826eaf7ea45f4b4b9251"
   },
   "runReceipt": {
     "schemaVersion": 1,
@@ -87,145 +69,139 @@ Add an optional `runReceipt` to a new finding schema version. Use schema version
 }
 ```
 
-### Field rules
+### Decode the shape
 
-- `runReceipt.kind` starts with exactly one supported value: `assembly-simulation`.
-- `runReceipt.runId` must match `anchor.runId` when both are present.
-- `runReceipt.snapshotId` must match `anchor.snapshotId` when both are present.
-- If `anchor.candidateId` is present, that candidate must appear in `runReceipt.observations`.
-- `installed`, when present, must identify an observed candidate whose result is `placed`; a rejected or unevaluated candidate is never installed.
-- `result` is limited to the existing assembly outcomes: `overlap`, `no-edge-contact`, `placed`.
-- Cell arrays are bounded and validated as integer coordinate pairs.
-- `capturedAt` is the author machine's self-reported clock, not trusted time.
-- `provenance` is fixed and displayed verbatim enough to prevent misreading: `self-reported-workbench-observation`.
-- Unknown fields remain rejected. Unsupported receipt kinds or receipt schema versions are explicit failures, not silently ignored.
+- Finding v2 requires `anchor.runId` and `runReceipt`. Receipt schema v1 requires the fields shown above except `installed`, which the writer omits when nothing was placed. Use the existing nonblank, 128-character ID limit for run, snapshot and candidate IDs.
+- Accept kind `assembly-simulation`, provenance `self-reported-workbench-observation` and the three result values `overlap`, `no-edge-contact` and `placed`. Write `capturedAt` once when the run is created, as a UTC timestamp with milliseconds (`YYYY-MM-DDThh:mm:ss.sssZ`). It is display context.
+- For this small receipt, allow up to 64 observations and 64 cells per cell array. A cell is a pair of signed 32-bit integers. The fixture uses two observations and at most three cells per array. Exceeding a limit or supplying an unknown or duplicate JSON member is invalid input. These bounds apply to the receipt alone.
 
-### Why embedded is the recommended carrier
+### Check the decoded observation
 
-| Option | Portable in one finding? | Survives reload? | Can be consistency-checked by CLI? | Main weakness |
-| --- | --- | --- | --- | --- |
-| A. Embed in finding JSON | Yes | Yes, with finding persistence | Yes | Self-reported; schema-version work required |
-| B. Separate receipt in workbench store | No, unless a second file is handed off | Yes locally | Only if both artifacts are supplied | Easy to lose or mismatch the companion artifact |
-| C. Add receipt as bundle evidence node | No, not naturally tied to one finding | Yes, but mutates the reviewed artifact | Indirectly | Confuses immutable artifact evidence with per-finding observation |
-| D. Explicit status only, no receipt | Yes | Yes | Only reports absence | Does not close original-vs-reproduction distinction |
+- Match the receipt's run and snapshot IDs to the anchor. A named anchor candidate must occur in the observations. All rows for one candidate ID must agree on cells, result and overlap cells. Compare cell collections as coordinate sets. `observationCount` counts submitted rows.
+- Check each rejection against the supplied cells. `overlaps` equals the intersection of candidate and core cells. A nonempty intersection gives `overlap`. With an empty intersection, sharing a horizontal or vertical edge gives `placed`, otherwise `no-edge-contact`. These are the fixture's existing placement rules. [Assembly algorithm](../web/src/assembly.ts)
+- The first placed candidate ends evaluation. Its ID and cells must match `installed`. With no placement, omit `installed`. The occupied set must equal the core plus exactly the installed cells, or just the core when nothing was placed.
 
-Embedding is the smallest design that keeps author → export → agent handoff → readback in one artifact. A future store-side copy can still be added, but it should not be the only carrier.
+A disagreement here is `receiptInconsistent`. Preserve the supplied observation and identify the conflicting field paths. The alternatives to embedding the receipt are recorded in the [original carrier decision](https://github.com/annrey/Preview-Traceability/blob/06ecceadb3c35642a557e0d4d9bd6f78d4e92461/docs/original-run-receipt-design.md#why-embedded-is-the-recommended-carrier).
 
 ## 4. Runtime evidence outcomes
 
-Rust `review` should add a separate `runtimeEvidence` object. It must not be folded into `linkStatus` or `bundleVerification`.
+Rust `review` and browser readback should give distinct answers for **Original bundle match** (`bundleVerification`), **Authoring receipt consistency** (`runtimeEvidence`) and **Later reproduction**. Keep the resolved object and its `linkStatus` available. Each exit-0 case below assumes the bundle and object checks allowed the review to proceed.
 
 | Condition | `runtimeEvidence.status` | CLI behavior |
 | --- | --- | --- |
-| No `runId`, no receipt | `notReferenced` | Exit 0 if the rest of review succeeds |
-| `runId` present, no receipt | `receiptUnavailable` | Exit 0; explicit original-run content is unavailable |
-| Receipt present and consistent | `selfReportedConsistent` | Exit 0; consistency only, never execution proof |
-| Well-formed receipt conflicts with anchor/candidate/install | `receiptInconsistent` | Exit 0 with the conflict reported separately |
-| Receipt malformed, unsupported kind/version, or impossible field shape | no report; invalid finding | Nonzero, because the input cannot be interpreted safely |
-| Receipt present without `anchor.runId` | `receiptInconsistent` or invalid input; decision needed below | Must never be treated as consistent |
+| v1 without a run reference | `notReferenced` | Exit 0 |
+| v1 with a run ID only, optionally naming a candidate | `receiptUnavailable` | Exit 0. The original observations are unavailable. |
+| v2 receipt satisfies the field and consistency rules | `selfReportedConsistent` | Exit 0. Include the original run ID and observation summary. |
+| Well-formed v2 conflicts with its anchor, observations, installation or occupied cells | `receiptInconsistent` | Exit 0. Retain the resolved object and bundle result. Return the conflicting JSON Pointers in `runtimeEvidence.conflicts`, for example `["/runReceipt/occupied"]`. |
+| Missing required field, malformed shape or unsupported kind/version | No runtime result | CLI exits nonzero. HTTP POST returns 422 before writing. A well-formed inconsistent receipt can be saved and read back. |
 
 Example successful report fragment:
 
 ```json
-"runtimeEvidence": {
-  "status": "selfReportedConsistent",
-  "runId": "run-9f2e1f70-1f3f-4d67-9f1c-6a1b0dbddf6d",
-  "candidateId": "A",
-  "receiptKind": "assembly-simulation",
-  "receiptSummary": {
-    "observationCount": 2,
-    "installedCandidateId": "B",
-    "candidateResult": "overlap"
+{
+  "bundleVerification": "verified",
+  "runtimeEvidence": {
+    "status": "selfReportedConsistent",
+    "runId": "run-9f2e1f70-1f3f-4d67-9f1c-6a1b0dbddf6d",
+    "candidateId": "A",
+    "receiptKind": "assembly-simulation",
+    "receiptSummary": {
+      "observationCount": 2,
+      "installedCandidateId": "B",
+      "candidateResult": "overlap"
+    },
+    "limits": "Self-reported observation of the built-in workbench assembly simulation. Checks cover the internal consistency of this receipt."
   },
-  "limits": "Self-reported authoring receipt checked for internal consistency only. It does not prove execution, target behavior, source authenticity, or causality."
+  "laterReproduction": { "status": "notSupplied" }
 }
 ```
 
-The report may continue to echo the finding itself, as it already does. The summary exists so an agent does not need to infer meaning from raw receipt fields.
+### An optional later run
+
+Keep `review <bundle> <A>` as the ordinary handoff. The proposed comparison takes `--reproduction <B>` in the CLI or `?reproduction=<B-id>` on the existing `GET /api/findings/{A-id}` route. Both call the same Rust comparison with A first. Nothing about B is written into A.
+
+| `laterReproduction.status` | Meaning |
+| --- | --- |
+| `notSupplied` | Only A was requested. Nothing is inferred about other runs. |
+| `supplied` | B's own receipt is self-reported and consistent. Both findings bind to the same bundle digest, snapshot and object. A's anchor identifies one run (its receipt, if present, agrees on that ID) and B identifies a different run. Return B's `runId` and `receiptSummary` under `laterReproduction`. |
+| `notComparable` | B was requested but could not be read, lacks a consistent receipt, or the bindings or distinct run IDs cannot be established. Put a readable explanation in `laterReproduction.reason`. |
+
+Evaluate A first. If A's review succeeds, an unusable B changes only the comparison result. If A's bundle or object fails to resolve, use the existing review error. An explicitly supplied B can accompany an identifier-only A or an occupancy conflict in A. A later attempt may have a different outcome. Matching results and timestamps alone establish no association.
 
 ## 5. Browser behavior
 
-1. Auto-assemble run IDs become cryptographically random or UUID-like, not `local-run-001` counters reused after reload.
-2. When the user selects a runtime reference, the current in-memory run is snapshotted into the finding at export/save time.
-3. The UI labels it as an original authoring receipt, not a replay and not execution proof.
-4. The receipt is included in both **Download finding JSON** and **Save to workbench** so the two paths do not diverge.
-5. Saved-finding readback displays:
-   - receipt present and consistent;
-   - receipt absent/not supplied;
-   - receipt inconsistent;
-   - or legacy finding with identifier-only reference.
-6. Starting or resetting Auto-assemble after a finding is saved creates a separate later run. It never mutates or upgrades the saved original receipt.
-7. Archived-finding readback continues to say it is byte-verified bundle readback, not original-run replay.
+1. Give each Auto-assemble run a fresh ID at creation by prefixing `crypto.randomUUID()` with `run-`. Two runs can produce identical observations.
+2. **Freeze on selection.** When a reviewer selects a run, copy its ID, snapshot, capture time, core, observations, installation and occupied cells into the draft for that bundle, snapshot and object. Offer candidate choices from this frozen receipt. Resetting, starting another run or reopening the draft in the same page preserves the reference and selected candidate.
+3. Show which run the draft references even while another run is on the board. Switching to that run or clearing the reference requires an explicit edit. Clear the old candidate on replacement and let the reviewer choose from the replacement receipt. Clearing the reference produces an ordinary v1 finding.
+4. Build and serialize the completed draft through one path for **Download finding JSON** and **Save to workbench**. Use the same UTF-8 bytes, including whitespace and the trailing newline. For an unchanged draft, the downloaded bytes must equal the POST body and their SHA-256 must equal the acknowledged finding ID. Subsequent edits produce a new submission and cannot change a saved finding.
+5. On archived readback, display the original authoring receipt and any separately supplied later reproduction with their own run IDs. The archived board is read-only. A reviewer can read the rejection reason and installed cells directly from the receipt.
 
 ## 6. Persistence integrity dependency
 
-Embedding a receipt makes alteration resistance more important. The current store computes the finding ID from the submitted bytes, but the stored envelope contains a parsed/reserialized JSON value rather than a byte-exact copy of the original finding. That means later readback cannot independently recompute the original submitted-byte hash from the envelope alone.
+On the reviewed baseline, the store hashes the POST body, then writes a parsed finding and repeats its title and snapshot/object IDs in `meta`. Listing reads `meta` directly, the archive endpoint uses its bundle digest, and CLI review of a store file unwraps the parsed finding. Those readers lack the bytes needed to rehash the original submission. [Save, list and load](../src/findings.rs) · [HTTP and CLI readers](../src/main.rs) · [Browser saved list and detail](../web/src/views/finding.ts)
 
-This is a pre-existing store limitation, but it directly affects a receipt whose value is “the original observation did not change.”
+In a temporary store at `0c68284`, two submissions of the demo finding with different whitespace produced distinct IDs and identical parsed findings. Changing just the cached title of one test record made the HTTP list return the edited title while Rust review of the same envelope still returned the submitted title.
 
-Two possible fixes:
+Keep `findingId = SHA-256(submitted finding bytes)`. For new writes, use one envelope file per ID with `envelopeVersion: 2`, a `submittedJson` string containing the exact UTF-8 request text, and the current `meta.findingId` and `meta.bundleDigest` store association. Escaping that string in the outer JSON preserves the inner whitespace, escapes and final newline. Decode the outer string, hash its UTF-8 bytes, then strictly parse those same bytes. This applies to both finding versions and retains the existing atomic file write.
 
-| Fix | Effect | Cost |
+| Stored record | Required readback |
+| --- | --- |
+| New envelope, bytes match the stored ID and the lookup key when supplied | Report `findingIntegrity: "rehashed"`. Derive title, claims and anchor from the verified bytes for list, detail, archive lookup and CLI envelope review. Build the existing HTTP `finding` and display metadata from this parse. |
+| New envelope, submitted bytes missing, unreadable or hash mismatch | Surface a damaged row in the list and fail detail, bundle lookup and CLI envelope review. A cached title, anchor or parsed finding cannot rescue the entry. |
+| Readable historical `{finding, meta}` envelope holding a v1 finding | Report `findingIntegrity: "legacy-unrehashable"` (“original submitted bytes unavailable for rehash”). Preserve the entry on read and same-ID retry. A fresh submission with different bytes gets its own ID and integrity result. |
+
+The legacy shape has no envelope version or new byte field. An unknown envelope version fails explicitly. If a retry finds an intact legacy entry at the same ID, return its existing ID and keep its historical integrity label. For a bound finding, use the digest from the parsed anchor to select and rehash the archive. For an unbound finding the stored bundle association can locate bytes, but the bundle status stays `legacyUnverified`. A missing archive still permits reading the saved claims and receipt. Only a successful bundle check can say that the original bundle matched.
+
+Use the same top-level `findingIntegrity`, `runtimeEvidence` and `laterReproduction` fields in finding-detail GET and CLI envelope review. Keep the existing `finding` and `meta` response fields on GET. A bare downloaded finding has no expected store ID, so its CLI report omits `findingIntegrity`. Preserve the POST acknowledgement and lost-response GET-by-ID recovery. The existing `/bundle` route distinguishes an absent archive (404), digest mismatch (409) and unreadable archive (500).
+
+## 7. Planned compatibility and schema versioning
+
+- Discriminate the finding version before strict decoding. Decode that variant from the original bytes so duplicate fields cannot disappear in a JSON map conversion. Unsupported versions get an explicit error. A malformed bare finding must never be retried as a permissive store envelope. Existing binaries may give a generic schema error for v2.
+- Preserve v1's optional/null run and candidate handling, including the existing rule that a candidate requires a run. The writer emits lowercase hex. At every lookup, accept the CLI's existing mixed-case 64-hex bundle digest and compare by digest value. Normalize the lookup key only. On `0c68284`, the same uppercase digest in a v1 finding gives CLI `verified` and HTTP 422 against the original demo bundle.
+- The bundle, finding, embedded receipt, store envelope and CLI report have separate version fields. The additive report stays at `schemaVersion: 1`. Read `finding.schemaVersion` for the finding format. Preserve the current fields, including `linkStatus` and `unconfirmedRecordIds`. An older report that omits `runtimeEvidence` has made no receipt assessment. Evidence-node `check` records continue to describe checks about a revision.
+
+## 8. Acceptance on the synthetic assembly
+
+### Two runs with the same result
+
+1. Start the built-in demo with `preview-provenance serve` and a temporary `PREVIEW_TRACEABILITY_HOME`. Run Auto-assemble on snapshot `v2`. Mark `target:cta`, select the first run (Run A) and candidate A, and start writing. Record the first run ID and the observed overlap at `[0,0]`.
+2. Before downloading or saving, reset and run again (Run B). Check that its ID differs, candidate A has the same rejection and candidate B occupies the same two cells. Finish the original draft. It must still show Run A, candidate A and the first receipt.
+3. Download the finding and save it without editing. Compare the downloaded file with the actual POST body and hash the file independently. The bytes must match and the digest must equal the returned finding ID. Retain that ID. For the later-comparison check, explicitly switch the draft to Run B and save B as a separate finding.
+4. Restart the workbench on the same store and open Run A's saved finding in a fresh browser session. Run Rust `review` against the archived bundle with both A's download and A's stored envelope. All three reads must identify `v2` / `target:cta`, Run A, candidate A's overlap and candidate B's placement at `[1,0]` and `[2,0]`.
+5. First read A alone. Then explicitly supply the separately retained B as a comparison in each reader. Only the **Later reproduction** result should change, from “not supplied” to Run B. A's bytes, ID and authoring receipt must agree across both reads.
+
+### A matching bundle with a contradictory receipt
+
+Use the same bundle digest, object and run IDs as in a valid receipt. Remove `[2,0]` from `occupied` while leaving candidate B's installation and observation intact. Submit these well-formed finding bytes to the store under their own hash. In browser readback and Rust `review`, require a matching bundle, the resolved object, and `receiptInconsistent` identifying the occupancy conflict. Rust exits 0. Supplying the later successful Run B must leave that conflict visible.
+
+**Baseline result at `0c68284`.** With this missing-cell input bound to the demo bundle, the current CLI exited 1 and the HTTP store returned 422. Receipt-aware readback is an acceptance target.
+
+### Automated controls
+
+Use one set of synthetic finding bytes across the Rust CLI and HTTP tests. Feed the HTTP results to the browser and check the visible labels. Reuse the repository's existing [CLI/HTTP parity runner](../tests/cli-http-parity.mjs) and [assembly fixture](../web/src/assembly.ts).
+
+| Change one input at a time | Required result |
+| --- | --- |
+| Read v1 first without a run, then with a run ID and no receipt | `notReferenced`, then `receiptUnavailable`. Both findings resolve the object. |
+| Omit `anchor.runId` or the receipt from v2. Try malformed coordinates, a duplicate or unknown member, or an unsupported result, kind or version. Exercise each 64-entry limit at and just above the bound. | CLI and POST use the same shape rules. Invalid input fails before a report or write. A supported value at the limit can proceed to consistency checking. |
+| Change the receipt's run or snapshot ID, or name an unobserved anchor candidate | `receiptInconsistent`. Preserve the independent bundle and object results. |
+| Give one candidate ID conflicting results, cells or overlap cells. Separately install a missing, rejected or differently shaped candidate. | `receiptInconsistent` with the offending candidate identified. A matching ID alone cannot establish placement. |
+| Keep the IDs and claimed outcome but change the reported overlap cell or give a placed candidate only diagonal contact | `receiptInconsistent` identifies the false observation even when each candidate ID appears only once. |
+| Request B with A's own run ID, another anchor, an inconsistent receipt or an unreadable finding | `laterReproduction.status` is `notComparable`. A's bundle, object, links and original receipt results match the review of A alone. |
+| Add an extra occupied cell, omit an installed cell, or include an installed cell when there was no placement | `receiptInconsistent`. As positive controls, reordered cells represent the same set, and no placement with just the core occupied is consistent. |
+| Keep submitted bytes intact and change cached title, snapshot, object or bundle digest | List, detail, archive selection and Rust envelope review all use the title and anchor from the verified bytes. |
+| Alter or remove a new envelope's submitted bytes under the original key. Separately open a genuine legacy envelope. | The new record is damaged. The legacy record remains readable as `legacy-unrehashable` and retains its ID and contents after reading. |
+| Retry identical bytes after a lost acknowledgement, then vary whitespace, CRLF or a Unicode escape while preserving the parsed value | Recovery uses the original ID. Each byte sequence gets its own hash and round-trips through `submittedJson` exactly. |
+| Change only the letter case of a bound v1 bundle digest. Also exercise omitted and explicit null optional IDs. | CLI and HTTP resolve the same original bundle and preserve the submitted finding bytes. |
+| Supply the wrong original bundle, then try a v1 finding with no bound digest | The first review fails bundle verification. The second remains `legacyUnverified`. Neither outcome establishes runtime evidence. |
+
+## 9. Implementation and sign-off order
+
+| Order | Deliverable | Evidence required before sign-off |
 | --- | --- | --- |
-| D1. Canonicalize findings before hashing and store canonical bytes | Stable semantic IDs independent of formatting | Changes finding-ID semantics; migration/compatibility design needed |
-| D2. Store the exact submitted finding bytes alongside metadata | Preserves existing IDs and enables direct rehash verification | Internal store format becomes slightly more complex |
+| 1 | Exact submitted-byte storage and one read path for listing, detail, archive selection and CLI envelopes | Exercise new and legacy v1 records, metadata drift, byte damage and retries in a temporary store. |
+| 2 | Version-aware Rust decoding and receipt checks shared by review and HTTP readback | Run the same valid, malformed and contradictory fixtures through standalone review, stored-envelope review and the API. Preserve existing bundle, object and link outcomes. |
+| 3 | Browser run selection, frozen draft, shared serialization and separate readback results | Exercise reset, explicit replacement and clearing. Compare the download, POST body and acknowledged ID. |
+| 4 | Browser-to-Rust handoff on one pinned build | Record both acceptance scenarios above with distinct run IDs, the finding ID, bundle digest and observed results after restart. |
 
-**Recommendation for this milestone:** D2. It is smaller and avoids redefining existing finding IDs. Canonicalization can be part of the broader V3 schema/migration work.
-
-Readback should recompute the hash from the exact stored bytes and treat mismatch as damaged/corrupt, not as a valid original receipt.
-
-Legacy envelopes written before exact-byte retention do not contain enough information for that rehash. They must be a distinct `legacy-unrehashable` integrity state: neither corruption nor proof that the receipt is unchanged. They must not be silently rewritten to a new ID; if the user exports or saves the finding again, the new bytes can use the hardened format under their own ID.
-
-## 7. Compatibility and schema versioning
-
-- Existing schema-version-1 findings remain accepted.
-- A version-1 finding with `runId` but no receipt reports `receiptUnavailable`; this is an explicit, valid outcome.
-- A version-2 finding is used when `runReceipt` exists.
-- Existing old binaries fail closed on a version-2 finding, but because strict field decoding currently runs before version handling they may report only a generic schema mismatch rather than a version-specific error. New version-aware binaries must check the version before unknown-field strictness, or otherwise report unsupported versions explicitly; silently dropping the receipt is not acceptable.
-- The workbench store accepts both supported finding versions.
-- No bundle schema migration is required for this slice.
-- Evidence-node `check` records remain separate: they record checks about revisions, not authoring-time runtime observations.
-
-## 8. Negative cases required
-
-Automated tests must cover at least:
-
-1. version-1 finding without runtime reference → `notReferenced`;
-2. version-1 finding with `runId` but no receipt → `receiptUnavailable`;
-3. valid version-2 receipt matching run, snapshot, candidate, and installed candidate → `selfReportedConsistent`;
-4. receipt `runId` differs from anchor → `receiptInconsistent`;
-5. receipt `snapshotId` differs from anchor → `receiptInconsistent`;
-6. anchor candidate absent from receipt observations → `receiptInconsistent`;
-7. installed candidate not present in observations, or present only as `overlap`/`no-edge-contact` → `receiptInconsistent`;
-8. malformed coordinate shape, unsupported result, unsupported receipt kind, or unsupported receipt schema → nonzero invalid finding with a version/kind-specific error where the input shape permits one;
-9. unknown fields still rejected;
-10. receiptless findings continue to work exactly as before;
-11. a new browser run after saving does not alter the stored finding;
-12. edited stored receipt bytes are detected as corrupt rather than read back as original;
-13. downloaded JSON and saved-to-workbench JSON carry the same receipt semantics;
-14. a legacy envelope without exact original bytes reports `legacy-unrehashable`, distinctly from both a successful rehash and a damaged exact-byte envelope.
-
-Browser validation, if this design is approved, should show original readback after reload/restart and a fresh reproduction remaining visibly separate. A synthetic negative should use a mismatched or missing receipt rather than relying only on copy inspection.
-
-## 9. Implementation order if approved
-
-1. Harden finding-store readback to preserve/rehash exact submitted bytes.
-2. Add the TypeScript receipt type, validation, UUID-like run IDs, and export/save embedding.
-3. Add Rust schema-version-2 parsing, receipt consistency checks, and `runtimeEvidence` output.
-4. Add saved-finding UI status/readback copy.
-5. Update CLI/HTTP parity and docs, keeping all trust-limit wording explicit.
-6. Browser-test the durable loop only after the automated and CLI/HTTP negatives pass.
-
-## 10. Decisions needed before implementation
-
-1. **Receipt carrier:** approve embedded `runReceipt` in finding schema v2?
-2. **Inconsistent receipt semantics:** should anchor/receipt mismatch be exit 0 with `receiptInconsistent`, or nonzero invalid finding?
-3. **Store hardening:** use exact-submitted-byte storage now (recommended), or defer integrity hardening?
-4. **Receipt inclusion:** automatic whenever a runtime reference is selected (recommended for the synthetic assembly flow), or behind an explicit checkbox?
-
-## 11. Recommended answers
-
-- Carrier: **embedded v2 receipt**.
-- Mismatch: **exit 0 with `receiptInconsistent`**, because bundle/object resolution and runtime evidence are independent outcomes; malformed or unsupported receipt shape remains nonzero.
-- Store: **exact-submitted-byte storage now**.
-- Inclusion: **automatic with the selected runtime reference**, because the synthetic assembly receipt contains no target secrets and selecting the reference already expresses intent to hand off that run context.
+Passing these checks closes the synthetic authoring-receipt slice. The complete V2 handoff still requires release-candidate evidence. The broader authoring, contract, real-project and packaging work is tracked in the [v1.0 milestone plan](rpd.md#milestone-order-toward-v10).

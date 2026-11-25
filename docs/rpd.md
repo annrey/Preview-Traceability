@@ -2,7 +2,7 @@
 
 **Status:** Product requirements. Requirements below describe intended behavior; delivery status is listed separately.
 
-**Current stage:** Post-foundations v1 hardening. Implementation baseline: main [`952ea0e`](https://github.com/annrey/Preview-Traceability/commit/952ea0e1f548ed3ba58cd137f5a2990432c0d70e), 2026-11-25. The synthetic review loop and comparison slice are implemented; the workbench can review a supplied, pre-mapped artifact. v1.0 is still held because first-time authoring, the complete durable handoff, contract hardening, real-world proof, and portable release engineering are not yet closed.
+**Current stage** — v1.0 remains on hold. Main at `0c68284` on 2026-11-25 supports review of a pre-mapped artifact, comparison between snapshots and reopening a saved finding against archived bundle bytes. Product code matches `952ea0e`. PR #37 merged two documentation changes for a proposed authoring-run receipt. Finding v2 is the next planned implementation. [Reviewed revision](https://github.com/annrey/Preview-Traceability/tree/0c68284e0aaf535244a88cfe45024cf7d32e69fd) · [PR #37 files](https://github.com/annrey/Preview-Traceability/pull/37/files)
 
 ## Goal
 
@@ -65,6 +65,8 @@ Hooks may fill a concrete evidence gap only after considering read-only artifact
 
 ## v1.0 release criteria
 
+V1–V5 below are release criteria. Finding v2 is a file format, and `v2` in the assembly demo is a snapshot ID. Passing the synthetic receipt scenarios contributes evidence to the V2 review-loop criterion.
+
 The v1.0 bar is benchmarked against adjacent high-adoption open-source tools (Storybook, Penpot, buf, BackstopJS) and the failure mode of Sourcetrail, which stalled despite 16.5k stars because building its index was slow and error-prone. Each criterion is verifiable.
 
 | # | Criterion | Pass condition | Benchmark |
@@ -77,25 +79,22 @@ The v1.0 bar is benchmarked against adjacent high-adoption open-source tools (St
 
 ## Current v1.0 readiness
 
-Baseline: main [`952ea0e`](https://github.com/annrey/Preview-Traceability/commit/952ea0e1f548ed3ba58cd137f5a2990432c0d70e), 2026-11-25. The [independent release-readiness review](reviews/2026-11-25-v1-release-readiness.md) held v1.0 at `e305826`; its R1 and R2 blockers were subsequently closed in [#33](https://github.com/annrey/Preview-Traceability/pull/33) with focused tests. Closing those blockers does not close V1-V5.
+At `0c68284`, 50 Rust tests and 76 web tests passed, along with both builds, Clippy and the existing path, impact and index CLI/HTTP parity checks. A fresh Chromium check on the built-in assembly reproduced loss of the selected run before export. The earlier release review's R1 and R2 findings were closed with focused tests in #33. [Assembly baseline observation](original-run-receipt-design.md#1-problem) · [Earlier release review](reviews/2026-11-25-v1-release-readiness.md) · [PR #33](https://github.com/annrey/Preview-Traceability/pull/33)
 
 | Criterion | Current state | Evidence still required |
 | --- | --- | --- |
 | V1. Minutes to first value | **Partial.** `scan` drafts TS/JS relative-import candidates and `confirm` can promote reviewed links. First-time visual mapping and fresh-user timing are not established. | Time an unfamiliar reviewer from selected capture/source input to a confirmed symptom-to-source link and usable finding. Record assistance and corrections, not just file or edge counts. |
-| V2. Complete review loop | **Partial.** The local store archives exact original bundle bytes, uses content-derived finding IDs, verifies acknowledgements/recovery against the intended anchor, and distinguishes missing, unreadable, and damaged store states. The synthetic overlap ready-choice export now has browser-to-Rust readback, wrong/legacy digest controls, and archived browser reopening after restart at main `952ea0e`; unavailable and damaged archive browser negatives were verified separately in [#35](https://github.com/annrey/Preview-Traceability/pull/35#issuecomment-7158351265) at `a99940a`. Original-runtime receipt verification is still not closed. | Prove original-run availability distinctly from later reproduction, then repeat the durable handoff on a portable release candidate. |
+| V2. Complete review loop | **Partial.** The store archives exact bundle bytes, keys findings by submission hash and checks the ID when recovering a lost acknowledgement. The browser-to-Rust overlap ready-choice and restart passed at `952ea0e`. Archive failure cases passed at `a99940a`. A v1 finding can name a run and candidate. Its observations and the submitted finding bytes are missing on readback. [Ready-choice receipt](https://github.com/annrey/Preview-Traceability/pull/36#issuecomment-7159324632) · [Archive failure receipt](https://github.com/annrey/Preview-Traceability/pull/35#issuecomment-7158351265) | Pass the two-run and contradictory-receipt cases, check readback of unresolved mapping candidates, and repeat the complete handoff on a portable release candidate. |
 | V3. Trustworthy contract | **Not met.** Relation lifecycle, digest parity, candidate separation, and exact-byte review improved, but machine-readable CLI failures, revision-aware source resolution, schema migration, import-mapping basis, and the stale async error case remain open. | Shared negative cases for confirmed vs candidate, documented vs supported, missing check vs not run, invalid vs unavailable source, wrong vs absent digest, and legacy or unsupported schema. |
 | V4. Real-world proof | **Not established.** The Windows field report demonstrates review value and recurring cost drivers, not the complete gate. | One consented local workflow with a real symptom, real agent export, and a second reviewer reopening the evidence unassisted. Keep originals local; document only sanitized conclusions. |
 | V5. Release engineering | **Not established.** The documented path is still a source build; portable packaging, asset lookup outside the checkout, upgrade/rollback, and promised-platform coverage are not demonstrated. | Start a portable package outside its source checkout; verify launch, assets, persistence, restart, release notes, and rollback while preserving local records. |
 
-Immediate sign-off order: close explicit original-run availability for the durable handoff, then a fresh-user authoring pilot with one real local agent handoff, then portability qualification. Do not mark a dependent conclusion verified past its earliest untested premise.
-
 ## Milestone order toward v1.0
 
-1. **Semi-automatic graph authoring** (V1) — still the largest item and the main adoption risk; prove it with a timed fresh-user pilot rather than more fixture counts.
-2. **Finding readback and persistence** (V2) — explicit original-run availability; synthetic overlap ready-choice readback is now verified at main `952ea0e`.
-3. **Contract hardening** (V3) — machine-readable failure shapes, revision-aware source resolution, schema migration, import candidate basis, strict validation semantics, and stale async error handling.
-4. **Real-world proof** (V4) — one consented, redacted project and agent handoff that a second reviewer can reopen.
-5. **Release engineering** (V5) — portable install/run, version tags, release notes, upgrade and rollback discipline.
+1. **Preserve the authoring simulation (V2 slice).** Retain the submitted finding bytes and make all readers use them. Add the Rust receipt contract, then connect the browser's frozen run selection and single serializer. Sign off this slice when a restarted browser and Rust recover the selected first run after an identical second run, and both can resolve the object while reporting a contradictory receipt. [Implementation order and acceptance scenarios](original-run-receipt-design.md#8-acceptance-on-the-synthetic-assembly)
+2. **Prove first-time authoring (V1) and harden its contracts (V3).** Time an unfamiliar reviewer from selected capture and source to a confirmed symptom-to-source link and a finding. The target is ten minutes. Record help and corrections. In parallel, exercise version compatibility, source resolution, machine-readable failures and candidate mapping. Reopen a finding with an unresolved mapping and check that both the browser and CLI still identify it as unconfirmed.
+3. **Prove the real handoff (V4).** Use the authoring and readback path with one consented local project and a real agent export. A second reviewer must locate the symptom, object and available evidence unassisted. Keep original inputs local and record only sanitized conclusions in the project.
+4. **Qualify the portable release (V5 and final V2 readback).** Install outside the checkout on the promised platform. Repeat author → mark → export → agent review → restart on that build, including the original bundle, receipt and legacy controls. Record the release-candidate revision, install/upgrade/rollback results, and the B1 wording check before signing off v1.0.
 
 A5 hooks remain optional scope, considered only when a specific review cannot be resolved with selected artifacts or simulation.
 
@@ -106,5 +105,5 @@ A5 hooks remain optional scope, considered only when a specific review cannot be
 - [Canvas workbench](canvas-workbench.md) and [classified graph](classified-graph.md)
 - [Review workflow](review-workflow.md) and [agent integration proposal](agent-integration.md)
 - [Relation consistency contract](relation-consistency.md) and [task-contract audit](task-contract-audit.md)
-- [Original-run receipt design draft](original-run-receipt-design.md) — decision draft only; not approved or implemented
+- [Original-run receipt design and acceptance plan](original-run-receipt-design.md) — planned synthetic V2 slice
 - [Windows workspace field report](windows-workspace-field-report.md) and [v1 release-readiness review](reviews/2026-11-25-v1-release-readiness.md)

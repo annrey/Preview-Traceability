@@ -1,6 +1,6 @@
 # Preview & Provenance web demo
 
-The included sources are **synthetic**. The assembly v2 prototype runs a deterministic local placement algorithm. Its runtime receipts and the archived development records are separate, and neither is a verified audit trail.
+The included sources are **synthetic**. The prototype on snapshot `v2` runs a deterministic local placement algorithm. Its in-memory observations describe one workbench run. The development records come from the selected bundle.
 
 ```sh
 npm install --cache /tmp/preview-npm-cache
@@ -26,4 +26,4 @@ Run `npm test` for the graph traversal and scope tests.
 
 ## Run the assembly prototype
 
-The known assembly v2 demo opens as a runnable HTML prototype. Select **Auto-assemble** to evaluate the supplied candidates and install the first valid part. **Inspect Logic** opens the separate graph view. The 2D Logic Map and 3D Context display the same local runtime receipt and run ID. Return to the HTML preview to see the installed grid, or select **Reset** to restore the original grid. Runs are in-memory and are not linked to development evidence. Other snapshots and imported bundles are non-executing previews.
+Open **Preview** on the built-in demo's `v2` snapshot. Select **Auto-assemble** to evaluate the supplied candidates and install the first valid part. **Inspect Logic** opens the separate graph view. The 2D Logic Map and 3D Context display the same live observations and run ID. Return to the HTML preview to see the installed grid, or select **Reset** to restore the original grid. Finding v1 exports only the selected run and candidate IDs as runtime references. Other snapshots and imported bundles are non-executing previews.
