@@ -1,3 +1,4 @@
+import { edgeState } from './graph.ts';
 import type { Edge, Version } from './graph';
 
 export type CanvasTool = 'use' | 'select' | 'mark' | 'hand';
@@ -14,15 +15,23 @@ export function explicitNodeLinks(version: Version, nodeId: string): {incoming: 
   const outgoing: Edge[] = [];
   if (!known.has(nodeId)) return { incoming, outgoing };
 
-  const seen = new Set<string>();
+  // Duplicate edges for one (from, to, type) collapse to the most confirmed
+  // state, so the result never depends on the bundle's edge order.
+  const rank = (edge: Edge) => {
+    const state = edgeState(edge);
+    return state === 'confirmed' ? 0 : state === 'declared' ? 1 : 2;
+  };
+  const best = new Map<string, Edge>();
   for (const edge of version.edges) {
     const { from, to, type } = edge;
     if ((from !== nodeId && to !== nodeId) || !known.has(from) || !known.has(to)) continue;
     const key = JSON.stringify([from, to, type]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (from === nodeId) outgoing.push(edge);
-    if (to === nodeId) incoming.push(edge);
+    const current = best.get(key);
+    if (!current || rank(edge) < rank(current)) best.set(key, edge);
+  }
+  for (const edge of best.values()) {
+    if (edge.from === nodeId) outgoing.push(edge);
+    if (edge.to === nodeId) incoming.push(edge);
   }
 
   incoming.sort((a, b) => compare(a.from, b.from) || compare(a.type, b.type));
