@@ -930,7 +930,24 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
     let mut bundle: Value = serde_json::from_slice(&bytes)?;
     let changed = confirm::confirm_edges(&mut bundle, snapshot, from.copied(), to.copied(), relation.copied(), all)
         .map_err(io::Error::other)?;
-    fs::write(bundle_path, serde_json::to_string_pretty(&bundle)?)?;
+    if changed > 0 {
+        let written = serde_json::to_string_pretty(&bundle)?;
+        if written.len() as u64 > MAX_BUNDLE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "confirmed bundle would exceed the {} MiB readable ceiling; nothing was written",
+                    MAX_BUNDLE_BYTES / (1024 * 1024)
+                ),
+            )
+            .into());
+        }
+        // Write-then-rename: a failed write must never truncate the only
+        // copy of the bundle.
+        let tmp = bundle_path.with_extension("confirm-tmp");
+        fs::write(&tmp, &written)?;
+        fs::rename(&tmp, bundle_path)?;
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({

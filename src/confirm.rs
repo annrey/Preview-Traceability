@@ -31,6 +31,32 @@ pub fn confirm_edges(
         .as_array_mut()
         .ok_or_else(|| format!("snapshot {snapshot} edges must be an array"))?;
 
+    // sinceVersion must survive validation: a snapshot id that is not a
+    // single line can never be written into a confirmation.
+    if snapshot.contains('\n') || snapshot.contains('\r') || snapshot.contains('\t') {
+        return Err(format!(
+            "snapshot id {snapshot:?} cannot anchor a confirmation (must be single-line, no tabs)"
+        ));
+    }
+
+    // Ambiguity guard: endpoints shared by edges of different types need an
+    // explicit --type, or one approval would silently promote parallel links.
+    if let (Some(from), Some(to), None) = (from, to, relation) {
+        let mut types = edges
+            .iter()
+            .filter(|edge| {
+                edge["from"].as_str() == Some(from) && edge["to"].as_str() == Some(to)
+            })
+            .filter_map(|edge| edge["type"].as_str())
+            .collect::<std::collections::HashSet<_>>();
+        if types.len() > 1 {
+            return Err(format!(
+                "multiple link types exist between {from} and {to} ({}); name one with --type",
+                types.drain().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+
     let mut changed = 0;
     for edge in edges.iter_mut() {
         let matches_endpoints = match (from, to) {
@@ -46,17 +72,29 @@ pub fn confirm_edges(
         if !(all_inferred || (matches_endpoints && matches_type)) {
             continue;
         }
-        if all_inferred && !matches_endpoints && (from.is_some() || to.is_some()) {
+        // Only candidates need a decision: an edge neither importer-asserted
+        // nor carrying an unresolved/stale review state already stands as
+        // declared mapping, and confirming it is meaningless noise.
+        let is_candidate = edge["inferred"].as_bool() == Some(true)
+            || matches!(
+                edge["confirmation"]["state"].as_str(),
+                Some("unresolved") | Some("stale")
+            );
+        if !is_candidate {
             continue;
         }
-        let state = edge["confirmation"]["state"].as_str();
-        if state == Some("confirmed") {
+        if edge["confirmation"]["state"].as_str() == Some("confirmed") {
             continue;
         }
-        edge["confirmation"] = json!({
-            "state": "confirmed",
-            "sinceVersion": snapshot,
-        });
+        // Merge into the existing lifecycle object: an importer's note is the
+        // only record of why the link was asserted and must survive the flip.
+        let mut confirmation = edge["confirmation"].clone();
+        if !confirmation.is_object() {
+            confirmation = json!({});
+        }
+        confirmation["state"] = json!("confirmed");
+        confirmation["sinceVersion"] = json!(snapshot);
+        edge["confirmation"] = confirmation;
         changed += 1;
     }
     Ok(changed)
