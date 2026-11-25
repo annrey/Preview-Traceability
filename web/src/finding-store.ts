@@ -5,10 +5,11 @@
 
 export interface FindingMeta {
   findingId: string;
-  bundleDigest: string;
-  snapshotId: string;
-  objectId: string;
+  bundleDigest?: string;
+  snapshotId?: string;
+  objectId?: string;
   title?: string;
+  damaged?: boolean;
 }
 
 export interface SavedFinding {
@@ -58,14 +59,17 @@ export async function saveFinding(findingJson: string): Promise<SaveOutcome> {
   } catch {
     return settleUncertain(findingId);
   }
-  if (response.ok && payload.status === 'saved') {
+  // An acknowledgement is only authoritative for the bytes we sent: an id
+  // that does not match the locally derived one acknowledges something else.
+  if (response.ok && payload.status === 'saved' && payload.findingId === findingId) {
     return {
       kind: 'saved',
-      findingId: String(payload.findingId),
+      findingId,
       bundleDigest: String(payload.bundleDigest),
       scope: String(payload.scope ?? ''),
     };
   }
+  if (response.ok) return settleUncertain(findingId);
   if (payload.status === 'rejected') return { kind: 'rejected', error: String(payload.error ?? 'rejected') };
   return settleUncertain(findingId);
 }
@@ -74,12 +78,17 @@ async function settleUncertain(findingId: string): Promise<SaveOutcome> {
   try {
     const probe = await fetch(`/api/findings/${findingId}`, { headers: { Accept: 'application/json' } });
     if (probe.ok) {
-      return {
-        kind: 'saved',
-        findingId,
-        bundleDigest: '',
-        scope: 'The acknowledgement was lost, but the finding was already stored — recovered by ID instead of re-saving.',
-      };
+      const body = await probe.json().catch(() => null);
+      // A 200 alone proves nothing: the body must be the stored envelope for
+      // this exact finding id, or the recovery stays uncertain.
+      if (body?.meta?.findingId === findingId && body?.finding) {
+        return {
+          kind: 'saved',
+          findingId,
+          bundleDigest: '',
+          scope: 'The acknowledgement was lost, but the finding was already stored — recovered by ID instead of re-saving.',
+        };
+      }
     }
   } catch {
     // store unreachable

@@ -145,3 +145,16 @@ test('absence wording is narrow: no check vs identified-but-not-run', () => {
   assert(html.includes('Not run'), 'identified-but-unexecuted wording');
   assert(!html.includes('Not tested'), 'vague wording retired');
 });
+
+test('documentation never masks forward support regardless of edge order', () => {
+  const evidence = { id: 'evidence:one', label: 'One', kind: 'evidence' };
+  const tgt = { id: 'target:x', label: 'X', kind: 'target' };
+  const support = { from: 'target:x', to: 'evidence:one', type: 'supportedBy', confirmation: { state: 'confirmed' } };
+  const doc = { from: 'target:x', to: 'evidence:one', type: 'documentedBy', confirmation: { state: 'confirmed' } };
+  for (const edges of [[support, doc], [doc, support]]) {
+    const v = { id: 'v1', label: 'V', nodes: [tgt, evidence], edges };
+    const rows = evidenceCheckRows(v, 'target:x');
+    assert.equal(rows[0].support, 'confirmed', `order ${edges[0].type} first`);
+    assert.equal(rows[0].relation, 'supportedBy');
+  }
+});

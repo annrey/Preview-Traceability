@@ -125,7 +125,14 @@ export function evidenceCheckRows(version: Version, objectId: string): CheckRow[
     const direction: 'incoming' | 'outgoing' = edge.from === objectId ? 'outgoing' : 'incoming';
     const state = edgeState(edge);
     const current = attachments.get(other);
-    if (!current || rank(state) < rank(current.edgeState)) {
+    const better =
+      !current
+      || rank(state) < rank(current.edgeState)
+      || (rank(state) === rank(current.edgeState)
+        && edge.type === 'supportedBy'
+        && direction === 'outgoing'
+        && !(current.relation === 'supportedBy' && current.direction === 'outgoing'));
+    if (better) {
       attachments.set(other, { relation: edge.type, direction, edgeState: state });
     }
   }

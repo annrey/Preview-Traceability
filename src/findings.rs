@@ -246,12 +246,27 @@ pub fn list_findings(root: &Path) -> Vec<Value> {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(bytes) = fs::read(&path) {
-            if let Ok(envelope) = serde_json::from_slice::<Value>(&bytes) {
-                if let Some(meta) = envelope["meta"].as_object() {
-                    out.push(json!(meta));
+        // An unreadable entry is not absence: surface it as damaged rather
+        // than flattening the store to a clean-looking list.
+        let damaged = || {
+            json!({
+                "findingId": path.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown"),
+                "damaged": true,
+                "title": "(stored finding cannot be read)",
+            })
+        };
+        match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(envelope) => {
+                    if let Some(meta) = envelope["meta"].as_object() {
+                        out.push(json!(meta));
+                    } else {
+                        out.push(damaged());
+                    }
                 }
-            }
+                Err(_) => out.push(damaged()),
+            },
+            Err(_) => out.push(damaged()),
         }
     }
     out.sort_by(|a, b| a["findingId"].as_str().cmp(&b["findingId"].as_str()));
