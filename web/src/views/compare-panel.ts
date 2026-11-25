@@ -58,12 +58,17 @@ function codeLinkRowsMarkup(rows: CodeLinkDiff[]): string {
 // record without a check is the explicit Not-tested case.
 function checkStripMarkup(rows: CheckRow[]): string {
   if (!rows.length) return '<p class="muted">No evidence records linked to this object in either snapshot.</p>';
+  const SUPPORT_LABEL: Record<string, string> = {
+    confirmed: 'confirmed support',
+    candidate: 'candidate association — unconfirmed',
+    adjacent: 'adjacent context — not support',
+  };
   return `<table class="compare-table check-strip"><thead><tr><th>Record</th><th>Revision</th><th>Method</th><th>Expected</th><th>Observed</th></tr></thead><tbody>${rows.map(row => `<tr>
-    <td>${esc(row.evidenceLabel)}<br><code>${esc(row.evidenceId)}</code> <small>in ${esc(row.snapshot)}</small></td>
+    <td>${esc(row.evidenceLabel)}<br><code>${esc(row.evidenceId)}</code> <small>in ${esc(row.snapshot)}</small><br><small class="support-${esc(row.support)}">${esc(row.relation)} · ${esc(row.direction)} · ${esc(SUPPORT_LABEL[row.support] ?? row.support)}</small></td>
     ${row.check
       ? `<td>${esc(row.check.revision)}</td><td>${esc(row.check.method)}</td><td>${esc(row.check.expected)}</td><td>${esc(row.check.observed)}</td>`
       : '<td colspan="4" class="not-tested">Not tested</td>'}
-  </tr>`).join('')}</tbody></table><p class="muted">Recorded results as supplied — never a computed verdict.</p>`;
+  </tr>`).join('')}</tbody></table><p class="muted">Recorded results as supplied — never a computed verdict. Candidate or adjacent records do not close an evidence gap.</p>`;
 }
 
 function columnHead(version: Version, node: Node | undefined, side: 'Before' | 'After'): string {
