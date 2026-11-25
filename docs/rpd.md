@@ -106,4 +106,5 @@ A5 hooks remain optional scope, considered only when a specific review cannot be
 - [Canvas workbench](canvas-workbench.md) and [classified graph](classified-graph.md)
 - [Review workflow](review-workflow.md) and [agent integration proposal](agent-integration.md)
 - [Relation consistency contract](relation-consistency.md) and [task-contract audit](task-contract-audit.md)
+- [Original-run receipt design draft](original-run-receipt-design.md) — decision draft only; not approved or implemented
 - [Windows workspace field report](windows-workspace-field-report.md) and [v1 release-readiness review](reviews/2026-11-25-v1-release-readiness.md)
