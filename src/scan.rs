@@ -27,6 +27,29 @@ const SKIP_DIRS: [&str; 9] = [
 /// package specifiers name external dependencies, not project structure.
 pub fn import_specifiers(text: &str) -> Vec<String> {
     let mut specs = Vec::new();
+    // One pass up front: first `//` byte offset per line, so the per-specifier
+    // comment check is a constant lookup instead of a growing prefix scan
+    // (a generated barrel on one line would otherwise scan quadratically).
+    let mut line_comment_at: Vec<(usize, usize)> = Vec::new();
+    let mut line_start = 0usize;
+    let mut first_comment: Option<usize> = None;
+    let mut pos = 0usize;
+    let raw = text.as_bytes();
+    while pos < raw.len() {
+        if raw[pos] == b'\n' {
+            if let Some(at) = first_comment {
+                line_comment_at.push((line_start, at));
+            }
+            line_start = pos + 1;
+            first_comment = None;
+        } else if first_comment.is_none() && raw[pos] == b'/' && raw.get(pos + 1) == Some(&b'/') {
+            first_comment = Some(pos);
+        }
+        pos += 1;
+    }
+    if let Some(at) = first_comment {
+        line_comment_at.push((line_start, at));
+    }
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
@@ -57,10 +80,13 @@ pub fn import_specifiers(text: &str) -> Vec<String> {
                         || compact.ends_with("require(")
                         || compact.ends_with("import(")
                         || compact.ends_with("import");
-                    // A `//` between the last newline and the keyword means the
-                    // import is commented out and produces no dependency.
+                    // A `//` earlier on the same line means the import is
+                    // commented out and produces no dependency.
                     let line_start = before.rfind('\n').map(|p| p + 1).unwrap_or(0);
-                    let commented = before[line_start..].contains("//");
+                    let commented = line_comment_at
+                        .binary_search_by_key(&line_start, |(start, _)| *start)
+                        .map(|idx| line_comment_at[idx].1 < i)
+                        .unwrap_or(false);
                     if introduces_link && !commented {
                         specs.push(spec.to_string());
                     }
@@ -117,14 +143,27 @@ fn resolve_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
     // TypeScript ESM sources import the compiled name: `./helper.js` in the
     // source means `helper.ts` on disk (and .mjs/.cjs the .mts/.cts twins).
     if let Some(name) = candidate.file_name().and_then(|n| n.to_str()) {
-        let swap = [(".js", ".ts"), (".jsx", ".tsx"), (".mjs", ".mts"), (".cjs", ".cts")]
-            .into_iter()
-            .find(|(js, _)| name.ends_with(js));
-        if let Some((js, ts)) = swap {
-            let twin = candidate.with_file_name(format!("{}{}", &name[..name.len() - js.len()], ts));
-            let full = root.join(&twin);
-            if full.is_file() {
-                return Some(full);
+        // `.js` may compile from either `.ts` or `.tsx` (react-jsx emits
+        // components as plain .js), so the twin probe tries both in order.
+        let swap: Option<(&str, &[&str])> = if name.ends_with(".jsx") {
+            Some((".jsx", &[".tsx"]))
+        } else if name.ends_with(".mjs") {
+            Some((".mjs", &[".mts"]))
+        } else if name.ends_with(".cjs") {
+            Some((".cjs", &[".cts"]))
+        } else if name.ends_with(".js") {
+            Some((".js", &[".ts", ".tsx"]))
+        } else {
+            None
+        };
+        if let Some((js, twins)) = swap {
+            for ts in twins {
+                let twin = candidate
+                    .with_file_name(format!("{}{}", &name[..name.len() - js.len()], ts));
+                let full = root.join(&twin);
+                if full.is_file() {
+                    return Some(full);
+                }
             }
         }
     }
