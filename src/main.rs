@@ -757,26 +757,36 @@ fn review<'a>(
     bundle_bytes: &[u8],
     finding_bytes: &[u8],
 ) -> Result<ReviewReport<'a>, ReviewError> {
-    // A stored-finding envelope ({finding, meta}) unwraps to the finding it
-    // carries — a reviewer opening the store file directly must not be
-    // rejected for the container shape.
-    let raw: serde_json::Value = serde_json::from_slice(finding_bytes).map_err(|e| {
-        ReviewError::InvalidFinding(format!(
-            "finding does not match the schema (line {}, column {})",
-            e.line(),
-            e.column()
-        ))
-    })?;
-    let unwrapped = if raw.get("finding").is_some() && raw.get("meta").is_some() && raw.get("schemaVersion").is_none() {
-        raw["finding"].clone()
-    } else {
-        raw
+    // Direct parse first: duplicate keys and unknown fields are strict
+    // failures, never silently collapsed. A stored-finding envelope
+    // ({finding, meta}) unwraps to the finding it carries — a reviewer
+    // opening the store file directly must not be rejected for the
+    // container shape. Envelopes are machine-written from bytes already
+    // validated at save time.
+    let finding: Finding = match serde_json::from_slice::<Finding>(finding_bytes) {
+        Ok(finding) => finding,
+        Err(_) => {
+            let raw: serde_json::Value = serde_json::from_slice(finding_bytes).map_err(|e| {
+                ReviewError::InvalidFinding(format!(
+                    "finding does not match the schema (line {}, column {})",
+                    e.line(),
+                    e.column()
+                ))
+            })?;
+            if raw.get("finding").is_some() && raw.get("meta").is_some() && raw.get("schemaVersion").is_none() {
+                serde_json::from_value(raw["finding"].clone()).map_err(|_| {
+                    // The serde detail is deliberately dropped: it echoes the
+                    // finding's own field names and values back, and a finding
+                    // is private content.
+                    ReviewError::InvalidFinding("finding does not match the schema".into())
+                })?
+            } else {
+                return Err(ReviewError::InvalidFinding(
+                    "finding does not match the schema".into(),
+                ));
+            }
+        }
     };
-    let finding: Finding = serde_json::from_value(unwrapped).map_err(|_| {
-        // The serde detail is deliberately dropped: it echoes the finding's
-        // own field names and values back, and a finding is private content.
-        ReviewError::InvalidFinding("finding does not match the schema".into())
-    })?;
     if finding.schema_version != 1 {
         return Err(ReviewError::InvalidFinding(
             "unsupported finding schemaVersion; expected 1".into(),
