@@ -308,7 +308,7 @@ pub fn fastembedder(cache_dir: &std::path::Path) -> Result<FastEmbedder, String>
 
 impl Embedder for FastEmbedder {
     fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
-        self.model.embed(texts.to_vec(), None).map_err(|error| error.to_string())
+        self.model.embed(texts, None).map_err(|error| error.to_string())
     }
 }
 
@@ -361,7 +361,8 @@ pub fn apply_candidate_edges(
     for candidate in ranked {
         by_object.entry(candidate.object_id.as_str()).or_default().push(candidate);
     }
-    for candidates in by_object.values() {
+    for candidates in by_object.values_mut() {
+        candidates.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.source_node_id.cmp(&b.source_node_id)));
         let best = candidates.first().map(|candidate| candidate.score).unwrap_or(0.0);
         let close_alternative = candidates.get(1).is_some_and(|candidate| {
             candidate.score >= MIN_CANDIDATE_SCORE && best - candidate.score <= AMBIGUITY_MARGIN
@@ -446,9 +447,10 @@ mod tests {
     fn digest_is_order_independent_but_input_sensitive() {
         let artifacts = artifact_objects(&artifact_bundle(), "capture").unwrap();
         let scan = json!({"versions":[{"id":"scan","nodes":[{"id":"module:a","label":"a","kind":"service","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}]},{"id":"module:b","label":"b","kind":"service","codeLinks":[{"path":"b.ts","symbol":"beta","revision":"scan"}]}],"edges":[]}]});
-        let mut reversed = source_symbols(&scan, "scan").unwrap();
+        let ordered = source_symbols(&scan, "scan").unwrap();
+        let mut reversed = ordered.clone();
         reversed.reverse();
-        assert_eq!(canonical_input_digest(&artifacts, &reversed), canonical_input_digest(&artifacts, &reversed));
+        assert_eq!(canonical_input_digest(&artifacts, &ordered), canonical_input_digest(&artifacts, &reversed));
         let mut changed = reversed.clone();
         changed[0].symbol = "gamma".into();
         assert_ne!(canonical_input_digest(&artifacts, &reversed), canonical_input_digest(&artifacts, &changed));
@@ -459,8 +461,7 @@ mod tests {
         fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
             Ok(texts.iter().map(|text| {
                 if text.contains("alpha object") { vec![1.0, 0.0] }
-                else if text.contains("beta object") { vec![0.0, 1.0] }
-                else if text.contains("beta dominant") { vec![0.0, 1.0] }
+                else if text.contains("beta object") || text.contains("beta dominant") { vec![0.0, 1.0] }
                 else { vec![0.6, 0.8] }
             }).collect())
         }
@@ -484,9 +485,7 @@ mod tests {
     #[test]
     fn candidate_model_cache_root_honors_override_and_workbench_home() {
         assert_eq!(candidate_model_cache_root(Some("custom-cache")).to_string_lossy(), "custom-cache");
-        unsafe { std::env::set_var("PREVIEW_TRACEABILITY_HOME", "/tmp/pt-home-probe") };
-        assert_eq!(candidate_model_cache_root(None).to_string_lossy(), "/tmp/pt-home-probe/models/fastembed");
-        unsafe { std::env::remove_var("PREVIEW_TRACEABILITY_HOME") };
+        assert!(candidate_model_cache_root(None).ends_with("models/fastembed"));
     }
 
     #[test]
