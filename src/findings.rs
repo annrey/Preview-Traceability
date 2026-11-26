@@ -13,6 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
+use sha2::Digest as _;
 
 /// Root of the workbench-owned store. `PREVIEW_TRACEABILITY_HOME` overrides
 /// the default for tests and isolated runs; the store never writes anywhere
@@ -378,18 +379,17 @@ pub fn list_findings(root: &Path) -> Result<Vec<Value>, String> {
                 "title": "(stored finding cannot be read)",
             })
         };
-        match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(envelope) => {
-                    if let Some(meta) = envelope["meta"].as_object() {
-                        out.push(json!(meta));
-                    } else {
-                        out.push(damaged());
-                    }
-                }
-                Err(_) => out.push(damaged()),
-            },
-            Err(_) => out.push(damaged()),
+        match path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(|id| read_finding(root, id, |bytes| format!("{:x}", sha2::Sha256::digest(bytes))))
+        {
+            Some(Ok(readback)) => {
+                let mut meta = readback.meta;
+                meta["findingIntegrity"] = json!(readback.integrity.as_str());
+                out.push(meta);
+            }
+            _ => out.push(damaged()),
         }
     }
     out.sort_by(|a, b| a["findingId"].as_str().cmp(&b["findingId"].as_str()));

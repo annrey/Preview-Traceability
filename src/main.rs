@@ -1383,6 +1383,22 @@ async fn list_findings() -> impl IntoResponse {
     }
 }
 
+fn finding_archive_digest(root: &Path, id: &str) -> Result<String, findings::LoadError> {
+    Ok(findings::read_finding(root, id, sha256_hex)?.bundle_digest)
+}
+
+fn finding_detail_value(root: &Path, id: &str) -> Result<Value, findings::LoadError> {
+    let readback = findings::read_finding(root, id, sha256_hex)?;
+    let digest = readback.bundle_digest.clone();
+    let mut value = readback.envelope;
+    value["finding"] = readback.finding;
+    value["meta"] = readback.meta;
+    value["meta"]["originalBundleAvailable"] =
+        serde_json::json!(findings::verified_archive(root, &digest, sha256_hex).is_ok());
+    value["findingIntegrity"] = serde_json::json!(readback.integrity.as_str());
+    Ok(value)
+}
+
 async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
     if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() != 64 {
         return (
@@ -1392,19 +1408,10 @@ async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> im
             .into_response();
     }
     let root = findings::store_root();
-    match findings::load_finding(&root, &id) {
-        Ok(envelope) => {
-            let digest = envelope["meta"]["bundleDigest"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            let mut value = envelope;
-            value["meta"]["originalBundleAvailable"] =
-                serde_json::json!(findings::verified_archive(&root, &digest, sha256_hex).is_ok());
-            serde_json::to_string_pretty(&value)
-                .unwrap()
-                .into_response()
-        }
+    match finding_detail_value(&root, &id) {
+        Ok(value) => serde_json::to_string_pretty(&value)
+            .unwrap()
+            .into_response(),
         Err(findings::LoadError::NotFound) => (
             axum::http::StatusCode::NOT_FOUND,
             "finding not found".to_string(),
@@ -1432,8 +1439,8 @@ async fn get_finding_bundle(
             .into_response();
     }
     let root = findings::store_root();
-    let envelope = match findings::load_finding(&root, &id) {
-        Ok(envelope) => envelope,
+    let digest = match finding_archive_digest(&root, &id) {
+        Ok(digest) => digest,
         Err(findings::LoadError::NotFound) => {
             return (
                 axum::http::StatusCode::NOT_FOUND,
@@ -1449,10 +1456,6 @@ async fn get_finding_bundle(
                 .into_response();
         }
     };
-    let digest = envelope["meta"]["bundleDigest"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
     match findings::verified_archive(&root, &digest, sha256_hex) {
         Ok(bytes) => (
             [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -2173,5 +2176,89 @@ mod tests {
         let error = read_bundle(&path).unwrap_err();
         assert!(error.to_string().contains("over the"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn http_test_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "pt-http-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    fn http_fixture() -> (Vec<u8>, String, Vec<u8>) {
+        let bundle = serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}))
+            .unwrap();
+        let digest = sha256_hex(&bundle);
+        let finding = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1,
+            "anchor":{"snapshotId":"v1","objectId":"target:start","bundleSha256":digest},
+            "title":"Start fails","reproduction":"click","expected":"starts","actual":"fails"
+        }))
+        .unwrap();
+        (bundle, digest, finding)
+    }
+
+    #[test]
+    fn finding_detail_uses_verified_bytes_and_reports_integrity() {
+        let root = http_test_root("detail");
+        let (bundle, digest, finding) = http_fixture();
+        let id = super::findings::save_finding(&root, &finding, &digest, &bundle, sha256_hex).unwrap();
+        let path = root.join("findings").join(format!("{id}.json"));
+        let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["meta"]["title"] = serde_json::json!("edited cache");
+        std::fs::write(&path, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
+
+        let detail = super::finding_detail_value(&root, &id).unwrap();
+        assert_eq!(detail["finding"]["title"], serde_json::json!("Start fails"));
+        assert_eq!(detail["meta"]["title"], serde_json::json!("Start fails"));
+        assert_eq!(detail["findingIntegrity"], serde_json::json!("rehashed"));
+        assert_eq!(detail["meta"]["originalBundleAvailable"], serde_json::json!(true));
+        let list = super::findings::list_findings(&root).unwrap();
+        assert_eq!(list[0]["title"], serde_json::json!("Start fails"));
+        assert_eq!(list[0]["findingIntegrity"], serde_json::json!("rehashed"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finding_bundle_uses_digest_from_verified_anchor_not_cached_meta() {
+        let root = http_test_root("bundle-digest");
+        let (bundle, digest, finding) = http_fixture();
+        let id = super::findings::save_finding(&root, &finding, &digest, &bundle, sha256_hex).unwrap();
+        let path = root.join("findings").join(format!("{id}.json"));
+        let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["meta"]["bundleDigest"] = serde_json::json!("0".repeat(64));
+        std::fs::write(&path, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
+
+        assert_eq!(super::finding_archive_digest(&root, &id).unwrap(), digest);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn damaged_v2_detail_and_bundle_lookup_fail_instead_of_using_cache() {
+        let root = http_test_root("damaged");
+        let (bundle, digest, finding) = http_fixture();
+        let id = super::findings::save_finding(&root, &finding, &digest, &bundle, sha256_hex).unwrap();
+        let path = root.join("findings").join(format!("{id}.json"));
+        let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["submittedJson"] = serde_json::json!(stored["submittedJson"].as_str().unwrap().replace("Start fails", "Changed claim"));
+        std::fs::write(&path, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
+
+        assert!(matches!(
+            super::finding_detail_value(&root, &id),
+            Err(super::findings::LoadError::Corrupt(_))
+        ));
+        assert!(matches!(
+            super::finding_archive_digest(&root, &id),
+            Err(super::findings::LoadError::Corrupt(_))
+        ));
+        let list = super::findings::list_findings(&root).unwrap();
+        assert_eq!(list[0]["damaged"], serde_json::json!(true));
+        let _ = std::fs::remove_dir_all(root);
     }
 }
