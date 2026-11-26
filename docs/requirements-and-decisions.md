@@ -18,6 +18,7 @@ Support two starting points: **try a new feature** and **inspect a selected arti
 | Work from a visual canvas | Take the canvas and bottom tool dock as interaction references. Give the preview room; reveal object details and graph context on demand. Preserve the selection when switching views when that object still exists. |
 | Review existing work without touching it | Map only user-selected artifacts or exports. Keep mappings and findings outside the reviewed project. Prefer explicit object keys and confirmed mappings. Geometry, labels, and static syntax can locate or suggest; they do not independently prove execution or authorship. |
 | Distinguish two controls with the same visible label | Preserve the original pixels, label, and ID. Add a reviewer-facing purpose such as **Queue draft** or **Open ready order**. Use that context in discovery and findings without making it a new identity or an automatic match. |
+| Build mapping with local small models | Adopt the cognee pattern of small-model candidate generation inside a deterministic trust boundary: local extraction and embedding ranking propose candidates, ambiguous endpoints stay unresolved, and no model output is ever auto-confirmed. Borrow the pattern, not the Python platform. See [local-model-candidate-mapping](local-model-candidate-mapping.md); accepted as the current milestone direction on 2026-11-26. |
 
 ## Agreed product requirements
 
