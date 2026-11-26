@@ -328,21 +328,50 @@ pub fn download_candidate_model(cache_dir: &std::path::Path) -> Result<String, S
     download_files()?;
     // Opening the cached files once is part of the explicit cache check. A
     // corrupt cache hit is not repairable through hf-hub's existence check,
-    // so remove only this model repository and download it again once.
+    // so remove only the pinned revision's snapshot and referenced blobs once.
     match fastembedder(cache_dir) {
         Ok(embedder) => Ok(embedder.model_revision),
         Err(first_error) => {
-            let model_cache = cache_dir.join("models--Xenova--all-MiniLM-L6-v2");
-            if model_cache.exists() {
-                std::fs::remove_dir_all(&model_cache)
-                    .map_err(|error| format!("could not remove corrupt candidate model cache: {error}"))?;
-            }
+            remove_pinned_candidate_cache(cache_dir)?;
             download_files()?;
             fastembedder(cache_dir)
                 .map(|embedder| embedder.model_revision)
                 .map_err(|second_error| format!("cached model remained unusable after repair (first: {first_error}; second: {second_error})"))
         }
     }
+}
+
+fn remove_pinned_candidate_cache(cache_dir: &std::path::Path) -> Result<(), String> {
+    let repo = cache_dir.join("models--Xenova--all-MiniLM-L6-v2");
+    let snapshot = repo.join("snapshots").join(CANDIDATE_MODEL_REVISION);
+    let blobs = repo.join("blobs");
+    let canonical_blobs = std::fs::canonicalize(&blobs).unwrap_or_else(|_| blobs.clone());
+    for file in REQUIRED_MODEL_FILES {
+        let link = snapshot.join(file);
+        let is_symlink = std::fs::symlink_metadata(&link)
+            .map(|metadata| metadata.file_type().is_symlink())
+            .unwrap_or(false);
+        if !is_symlink { continue }
+        if let Ok(target) = std::fs::canonicalize(&link) {
+            if target.starts_with(&canonical_blobs) {
+                match std::fs::remove_file(&target) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("could not remove corrupt cached model blob {}: {error}", target.display())),
+                }
+            }
+        }
+    }
+    if snapshot.exists() {
+        std::fs::remove_dir_all(&snapshot)
+            .map_err(|error| format!("could not remove corrupt pinned model snapshot: {error}"))?;
+    }
+    let revision_ref = repo.join("refs").join(CANDIDATE_MODEL_REVISION);
+    if revision_ref.exists() {
+        std::fs::remove_file(&revision_ref)
+            .map_err(|error| format!("could not remove corrupt pinned model revision ref: {error}"))?;
+    }
+    Ok(())
 }
 
 fn cached_model_snapshot(cache_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {

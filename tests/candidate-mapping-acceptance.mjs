@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -62,12 +62,18 @@ assert.equal(cacheResult.modelRevision, PINNED_MODEL_REVISION);
 assert.equal(existsSync(join(cache, 'models--Xenova--all-MiniLM-L6-v2')), true);
 assert.equal(existsSync(join(wrongHfHome, 'models--Xenova--all-MiniLM-L6-v2')), false);
 
-// Explicit cache setup repairs a damaged cached tokenizer instead of repeating a cache hit.
-const cachedTokenizer = join(cache, 'models--Xenova--all-MiniLM-L6-v2', 'snapshots', cacheResult.modelRevision, 'tokenizer.json');
+// Explicit cache setup repairs a damaged cached tokenizer instead of repeating a cache hit,
+// without deleting unrelated healthy revisions that share the cache root.
+const modelCache = join(cache, 'models--Xenova--all-MiniLM-L6-v2');
+const healthySnapshot = join(modelCache, 'snapshots', 'healthy-other-revision');
+mkdirSync(healthySnapshot, { recursive: true });
+writeFileSync(join(healthySnapshot, 'keep.txt'), 'healthy');
+const cachedTokenizer = join(modelCache, 'snapshots', cacheResult.modelRevision, 'tokenizer.json');
 writeFileSync(cachedTokenizer, 'not-json');
 const repaired = runJson(['cache-candidate-model', '--cache-dir', cache]);
 assert.equal(repaired.status, 'cached');
 assert.notEqual(readFileSync(cachedTokenizer, 'utf8'), 'not-json');
+assert.equal(readFileSync(join(healthySnapshot, 'keep.txt'), 'utf8'), 'healthy');
 
 const draft = mapWithScan(scanPath, 'draft.json');
 const perObject = {};
