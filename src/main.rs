@@ -1316,6 +1316,17 @@ fn compare_later_reproduction(
     let (Some(original_run), Some(reproduction_run)) = (original_run, reproduction_run) else {
         return not_comparable("the findings do not both identify original runs");
     };
+    if finding.schema_version == 2 {
+        let original_receipt_run = finding
+            .run_receipt
+            .as_ref()
+            .and_then(|receipt| receipt.as_ref())
+            .and_then(|receipt| receipt.get("runId"))
+            .and_then(Value::as_str);
+        if original_receipt_run != Some(original_run) {
+            return not_comparable("the original finding's receipt does not agree with its original run reference");
+        }
+    }
     if original_run == reproduction_run {
         return not_comparable("the later reproduction does not identify a distinct run");
     }
@@ -3052,6 +3063,25 @@ mod tests {
         assert_eq!(later["status"], "supplied");
         assert_eq!(later["runId"], "run-2");
         assert_eq!(later["receiptSummary"]["observationCount"], 2);
+    }
+
+    #[test]
+    fn later_reproduction_rejects_original_receipt_run_mismatch() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let digest = sha256_hex(&bundle_bytes);
+        let mut a: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        a["anchor"]["bundleSha256"] = digest.clone().into();
+        a["anchor"]["runId"] = "anchor-run".into();
+        let mut b = a.clone();
+        b["anchor"]["runId"] = "run-1".into();
+        let report = review_with_reproduction(
+            &bundle,
+            &bundle_bytes,
+            &serde_json::to_vec(&a).unwrap(),
+            Some((&serde_json::to_vec(&b).unwrap(), None)),
+        ).unwrap();
+        let later = serde_json::to_value(&report).unwrap()["laterReproduction"].clone();
+        assert_eq!(later["status"], "notComparable");
     }
 
     #[test]
