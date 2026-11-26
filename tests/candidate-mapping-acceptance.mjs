@@ -244,6 +244,12 @@ assert.deepEqual(readFileSync(proofPath), beforeLedgerBundle, 'ledger recording 
 const duplicateDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', correctSource, '--decision', 'confirmed'], { encoding: 'utf8' });
 assert.notEqual(duplicateDecision.status, 0);
 assert.match(duplicateDecision.stderr, /duplicate candidate decision/);
+const lockPath = ledgerPath.replace(/\.json$/, '.lock');
+writeFileSync(lockPath, 'locked');
+const lockedDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--decision', 'rejected', '--note', 'wrong semantic match'], { encoding: 'utf8' });
+assert.notEqual(lockedDecision.status, 0);
+assert.match(lockedDecision.stderr, /ledger is locked/);
+spawnSync('rm', [lockPath]);
 
 const report = {
   status: 'measured',

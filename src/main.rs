@@ -1806,6 +1806,11 @@ fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<(), 
     let decision=decision.ok_or("missing --decision")?;
     if !matches!(decision,"confirmed"|"rejected") { return Err("--decision must be confirmed or rejected".into()) }
     if decision=="rejected" && note.is_none_or(|n|n.trim().is_empty()) { return Err("rejected decisions require a non-empty --note".into()) }
+    let lock_path=ledger_path.with_extension("lock");
+    let _lock=fs::OpenOptions::new().write(true).create_new(true).open(&lock_path).map_err(|_|io::Error::other("ledger is locked by another writer"))?;
+    struct LockCleanup(PathBuf);
+    impl Drop for LockCleanup { fn drop(&mut self){ let _=fs::remove_file(&self.0); } }
+    let _cleanup=LockCleanup(lock_path);
     let bytes=read_bundle(bundle_path)?;
     let bundle:Value=serde_json::from_slice(&bytes)?;
     let version=bundle["versions"].as_array().into_iter().flatten().find(|v|v["id"].as_str()==Some(snapshot)).ok_or_else(||io::Error::other("snapshot not found"))?;
