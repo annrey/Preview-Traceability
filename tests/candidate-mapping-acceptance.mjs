@@ -12,6 +12,7 @@ import { join } from 'node:path';
 const binary = 'target/debug/preview-provenance';
 const artifact = 'examples/captured-orders.bundle.json';
 const expected = JSON.parse(readFileSync('examples/candidate-mapping.expected.json', 'utf8'));
+const PINNED_MODEL_REVISION = '751bff37182d3f1213fa05d7196b954e230abad9';
 const dir = mkdtempSync(join(tmpdir(), 'pt-candidate-map-'));
 const cache = join(dir, 'model-cache');
 const scanPath = join(dir, 'scan.json');
@@ -46,7 +47,7 @@ function assertProvenance(edge) {
   const candidate = edge.mappingCandidate;
   assert.equal(candidate.extractor, 'fastembed-rs');
   assert.equal(candidate.model, 'AllMiniLML6V2Q');
-  assert.match(candidate.modelRevision, /^[0-9a-f]{40}$/);
+  assert.equal(candidate.modelRevision, PINNED_MODEL_REVISION);
   assert.match(candidate.inputDigest, /^[0-9a-f]{64}$/);
   assert.equal(typeof candidate.score, 'number');
   assert.ok(Array.isArray(candidate.matchedFields));
@@ -57,7 +58,7 @@ writeFileSync(scanPath, scanJson);
 const wrongHfHome = join(dir, 'wrong-hf-home');
 const cacheResult = runJson(['cache-candidate-model', '--cache-dir', cache], { env: { HF_HOME: wrongHfHome } });
 assert.equal(cacheResult.status, 'cached');
-assert.match(cacheResult.modelRevision, /^[0-9a-f]{40}$/);
+assert.equal(cacheResult.modelRevision, PINNED_MODEL_REVISION);
 assert.equal(existsSync(join(cache, 'models--Xenova--all-MiniLM-L6-v2')), true);
 assert.equal(existsSync(join(wrongHfHome, 'models--Xenova--all-MiniLM-L6-v2')), false);
 
