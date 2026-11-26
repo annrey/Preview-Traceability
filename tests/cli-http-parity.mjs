@@ -4,7 +4,10 @@
 // Rust/TS relation rules cannot drift unnoticed.
 import { spawn, execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { pathGraph, sameEdge } from '../web/src/path-query.ts';
 import { candidates, sourceLabel, trace } from '../web/src/graph.ts';
 
@@ -117,4 +120,45 @@ async function serve(bundle) {
     assert.equal(bad.status, 404); assert.equal((await bad.json()).error.code, 'snapshot_not_found');
     console.log('index: CLI and HTTP JSON match; source locator rule agrees per item.');
   } finally { kill(); }
+}
+
+// --- review: an explicit later reproduction is compared without changing A ---
+{
+  const dir = mkdtempSync(join(tmpdir(), 'pt-review-parity-'));
+  const digest = createHash('sha256').update(readFileSync(parityBundle)).digest('hex');
+  const receipt = runId => ({
+    schemaVersion: 1,
+    kind: 'assembly-simulation',
+    provenance: 'self-reported-workbench-observation',
+    capturedAt: '2026-11-25T09:30:00.000Z',
+    runId,
+    snapshotId: 'parity-v1',
+    core: [[0, 0]],
+    installed: { id: 'B', cells: [[1, 0], [2, 0]] },
+    occupied: [[0, 0], [1, 0], [2, 0]],
+    observations: [
+      { candidate: { id: 'A', cells: [[0, 0], [1, 0]] }, result: 'overlap', overlaps: [[0, 0]] },
+      { candidate: { id: 'B', cells: [[1, 0], [2, 0]] }, result: 'placed', overlaps: [] },
+    ],
+  });
+  const finding = runId => JSON.stringify({
+    schemaVersion: 2,
+    anchor: { snapshotId: 'parity-v1', objectId: 'service:pricing', runId, candidateId: 'A', bundleSha256: digest },
+    runReceipt: receipt(runId),
+    title: 'Receipt finding',
+    reproduction: 'run',
+    expected: 'visible',
+    actual: 'hidden',
+  });
+  const aPath = join(dir, 'a.json');
+  const bPath = join(dir, 'b.json');
+  writeFileSync(aPath, finding('run-a'));
+  writeFileSync(bPath, finding('run-b'));
+  const report = JSON.parse(execFileSync(binary, ['review', parityBundle, aPath, '--reproduction', bPath], { encoding: 'utf8' }));
+  assert.equal(report.runtimeEvidence.status, 'selfReportedConsistent');
+  assert.deepEqual(report.laterReproduction.status, 'supplied');
+  assert.equal(report.laterReproduction.runId, 'run-b');
+  const alone = JSON.parse(execFileSync(binary, ['review', parityBundle, aPath], { encoding: 'utf8' }));
+  assert.equal(alone.laterReproduction.status, 'notSupplied');
+  console.log('review: distinct later reproduction is supplied only when explicitly requested.');
 }
