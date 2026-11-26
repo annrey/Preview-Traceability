@@ -331,8 +331,15 @@ pub fn apply_candidate_edges(
                 "mappingCandidate": metadata,
             });
             let revision_matches = candidate.revision.as_deref() == Some(scan_snapshot);
+            let preferred_elsewhere = ranked.iter().any(|other| {
+                other.object_id != candidate.object_id
+                    && other.source_node_id == candidate.source_node_id
+                    && other.score > candidate.score
+            });
             let (state, reason) = if !revision_matches {
                 (Some("stale"), format!("source revision {} does not match scan snapshot {scan_snapshot}", candidate.revision.as_deref().unwrap_or("missing")))
+            } else if preferred_elsewhere {
+                (Some("unresolved"), "source scores higher for another visible object".to_string())
             } else if candidate.score < MIN_CANDIDATE_SCORE {
                 (Some("unresolved"), format!("candidate score {:.3} is below threshold {:.3}", candidate.score, MIN_CANDIDATE_SCORE))
             } else if close_alternative {
@@ -425,7 +432,7 @@ mod tests {
     }
 
     fn artifact_value() -> Value {
-        json!({"schemaVersion":1,"versions":[{"id":"capture","label":"capture","nodes":[{"id":"target:draft","kind":"target","label":"Review"}],"edges":[]}]})
+        json!({"schemaVersion":1,"versions":[{"id":"capture","label":"capture","nodes":[{"id":"target:draft","kind":"target","label":"Review"},{"id":"target:ready","kind":"target","label":"Review"}],"edges":[]}]})
     }
     fn scan_value() -> Value {
         json!({"versions":[{"id":"scan","label":"scan","nodes":[
@@ -457,6 +464,20 @@ mod tests {
         assert_eq!(mappings[1]["confirmation"]["state"],"unresolved");
         assert_eq!(mappings[0]["mappingCandidate"]["model"],"AllMiniLML6V2Q");
         assert!((mappings[0]["mappingCandidate"]["score"].as_f64().unwrap()-0.8).abs()<0.0001);
+    }
+
+    #[test]
+    fn source_preferred_by_another_object_is_not_a_confident_mapping() {
+        let mut artifact=artifact_value();
+        let mut competing=candidate(0.47,"module:a","scan");
+        let mut preferred=candidate(0.52,"module:a","scan");
+        preferred.object_id="target:ready".into();
+        let ranked=vec![competing.clone(),preferred];
+        apply_candidate_edges(&mut artifact,"capture",&scan_value(),"scan",&ranked,&provenance()).unwrap();
+        let edges=artifact["versions"][0]["edges"].as_array().unwrap();
+        let draft_edge=edges.iter().find(|e|e["from"]=="target:draft" && e["to"]=="module:a").unwrap();
+        assert_eq!(draft_edge["confirmation"]["state"],"unresolved");
+        assert!(draft_edge["confirmation"]["note"].as_str().unwrap().contains("another visible object"));
     }
 
     #[test]

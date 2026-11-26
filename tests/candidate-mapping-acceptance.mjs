@@ -1,0 +1,128 @@
+// Run after `cargo build --locked`: node tests/candidate-mapping-acceptance.mjs
+// Synthetic acceptance for the local candidate-mapping prototype. The cache
+// command is the only network-permitted setup step; mapping itself is invoked
+// with HF_HUB_OFFLINE=1 and also enforces offline mode internally.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const binary = 'target/debug/preview-provenance';
+const artifact = 'examples/captured-orders.bundle.json';
+const expected = JSON.parse(readFileSync('examples/candidate-mapping.expected.json', 'utf8'));
+const dir = mkdtempSync(join(tmpdir(), 'pt-candidate-map-'));
+const cache = join(dir, 'model-cache');
+const scanPath = join(dir, 'scan.json');
+
+function run(args, options = {}) {
+  return execFileSync(binary, args, {
+    encoding: 'utf8',
+    env: { ...process.env, ...(options.env ?? {}) },
+  });
+}
+function runJson(args, options = {}) {
+  return JSON.parse(run(args, options));
+}
+function mapWithScan(inputScanPath, name) {
+  const output = runJson([
+    'map-candidates', artifact, expected.snapshot, inputScanPath, expected.scanSnapshot,
+    '--cache-dir', cache, '--top', String(expected.top),
+  ], { env: { HF_HUB_OFFLINE: '1' } });
+  const outputPath = join(dir, name);
+  writeFileSync(outputPath, JSON.stringify(output, null, 2));
+  run(['validate', outputPath]);
+  return output;
+}
+function mappingEdges(bundle, objectId) {
+  const version = bundle.versions.find(v => v.id === expected.snapshot);
+  return version.edges
+    .filter(edge => edge.from === objectId && edge.type === 'calls' && edge.mappingCandidate)
+    .sort((a, b) => b.mappingCandidate.score - a.mappingCandidate.score);
+}
+function assertProvenance(edge) {
+  assert.equal(edge.inferred, true);
+  const candidate = edge.mappingCandidate;
+  assert.equal(candidate.extractor, 'fastembed-rs');
+  assert.equal(candidate.model, 'AllMiniLML6V2Q');
+  assert.match(candidate.inputDigest, /^[0-9a-f]{64}$/);
+  assert.equal(typeof candidate.score, 'number');
+  assert.ok(Array.isArray(candidate.matchedFields));
+}
+
+const scanJson = run(['scan', 'examples/candidate-mapping-src', expected.scanSnapshot]);
+writeFileSync(scanPath, scanJson);
+const cacheResult = runJson(['cache-candidate-model', '--cache-dir', cache]);
+assert.equal(cacheResult.status, 'cached');
+
+const draft = mapWithScan(scanPath, 'draft.json');
+const perObject = {};
+let correctWithinTop = 0;
+for (const [objectId, expectedSource] of Object.entries(expected.mappings)) {
+  const edges = mappingEdges(draft, objectId);
+  assert.ok(edges.length > 0, `${objectId} produced no candidate rows`);
+  edges.forEach(assertProvenance);
+  const rank = edges.findIndex(edge => edge.to === expectedSource) + 1;
+  perObject[objectId] = { expectedSource, rank: rank || null, top: edges.map(edge => ({ id: edge.to, score: edge.mappingCandidate.score, state: edge.confirmation?.state ?? 'candidate' })) };
+  if (rank > 0 && rank <= expected.top) correctWithinTop += 1;
+  const confidentWrong = edges.filter(edge => !edge.confirmation && edge.to !== expectedSource);
+  assert.deepEqual(confidentWrong, [], `${objectId} produced a confident wrong mapping`);
+}
+const precisionAt3 = correctWithinTop / Object.keys(expected.mappings).length;
+
+// Same-label controls may be ambiguous, but ambiguity must be explicit rather than a confident wrong choice.
+for (const objectId of expected.negativeCases.sameLabel) {
+  const confidentWrong = mappingEdges(draft, objectId).filter(edge => !edge.confirmation && edge.to !== expected.mappings[objectId]);
+  assert.deepEqual(confidentWrong, [], `${objectId} same-label control produced a confident wrong mapping`);
+}
+
+// Renamed source: remove the original module and rename only its identity. No confident edge may survive.
+const renamedScan = JSON.parse(scanJson);
+for (const node of renamedScan.versions[0].nodes) {
+  if (node.id === expected.negativeCases.renamedSource.original) {
+    node.id = expected.negativeCases.renamedSource.renamed;
+    node.label = 'workflowEntry';
+    node.codeLinks[0].path = 'src/workflowEntry.ts';
+    node.codeLinks[0].symbol = 'workflowEntry';
+  }
+}
+const renamedPath = join(dir, 'renamed-scan.json');
+writeFileSync(renamedPath, JSON.stringify(renamedScan));
+const renamedDraft = mapWithScan(renamedPath, 'renamed-draft.json');
+const renamedEdges = mappingEdges(renamedDraft, expected.negativeCases.renamedSource.object);
+assert.ok(renamedEdges.length > 0, 'renamed-source negative produced no reviewer-visible candidates');
+assert.ok(renamedEdges.every(edge => ['unresolved', 'stale'].includes(edge.confirmation?.state)), 'renamed source produced a confident mapping');
+
+// Wrong revision: the same source identity is present, but its anchor belongs to another revision and must be stale.
+const wrongRevisionScan = JSON.parse(scanJson);
+for (const node of wrongRevisionScan.versions[0].nodes) {
+  for (const link of node.codeLinks ?? []) link.revision = 'wrong-revision';
+}
+const wrongRevisionPath = join(dir, 'wrong-revision-scan.json');
+writeFileSync(wrongRevisionPath, JSON.stringify(wrongRevisionScan));
+const wrongRevisionDraft = mapWithScan(wrongRevisionPath, 'wrong-revision-draft.json');
+const wrongEdges = mappingEdges(wrongRevisionDraft, expected.negativeCases.wrongRevision.object);
+const wrongEdge = wrongEdges.find(edge => edge.to === expected.negativeCases.wrongRevision.source);
+assert.equal(wrongEdge?.confirmation?.state, 'stale');
+
+// Trust boundary: impact traversal exposes the target as an unconfirmed candidate of the module, never a confirmed dependent.
+const impact = runJson(['impact', join(dir, 'draft.json'), expected.snapshot, expected.mappings['target:review-draft']]);
+assert.equal(impact.items.some(item => item.id === 'target:review-draft'), false);
+assert.equal(impact.candidates.some(item => item.id === 'target:review-draft'), true);
+
+const report = {
+  status: 'measured',
+  model: 'AllMiniLML6V2Q',
+  precisionAt3,
+  correctWithinTop,
+  objectsMeasured: Object.keys(expected.mappings).length,
+  perObject,
+  negativeCases: {
+    sameLabel: 'no confident wrong mappings',
+    renamedSource: 'all reviewer-visible candidates unresolved or stale',
+    wrongRevision: 'stale',
+    trustBoundary: 'impact separates candidates from confirmed dependents',
+  },
+};
+console.log(JSON.stringify(report, null, 2));
+assert.ok(precisionAt3 >= 0.5, `precision@3 too low for even the synthetic smoke gate: ${precisionAt3}`);
