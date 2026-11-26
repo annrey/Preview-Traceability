@@ -230,7 +230,7 @@ assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== reranked
 
 const zeroProof = spawnSync(binary, ['check-mapping-proof', join(dir, 'draft.json'), expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
 assert.equal(zeroProof.status, 1);
-assert.deepEqual(JSON.parse(zeroProof.stdout).failures, ['zeroConfirmedSourceEdges']);
+assert.deepEqual(JSON.parse(zeroProof.stdout).failures, ['zeroConfirmedCandidateSourceEdges']);
 
 const proofPath = join(dir, 'proof.json');
 writeFileSync(proofPath, draftBytes);
@@ -245,8 +245,8 @@ const proofFindingPath = join(dir, 'proof-finding.json');
 writeFileSync(proofFindingPath, JSON.stringify(proofFinding));
 const proof = JSON.parse(run(['check-mapping-proof', proofPath, expected.snapshot, 'target:review-draft', '--finding', proofFindingPath]));
 assert.equal(proof.status, 'passed');
-assert.equal(proof.confirmedSourceLinkCount, 1);
-assert.equal(proof.confirmedSourceLinks[0].to, correctSource);
+assert.equal(proof.confirmedCandidateSourceLinkCount, 1);
+assert.equal(proof.confirmedCandidateSourceLinks[0].to, correctSource);
 
 const multiplePath = join(dir, 'proof-multiple.json');
 writeFileSync(multiplePath, proofBytes);
@@ -254,7 +254,7 @@ const wrongCandidate = mappingEdges(JSON.parse(readFileSync(multiplePath, 'utf8'
 run(['confirm', multiplePath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--type', 'calls']);
 const multipleProof = spawnSync(binary, ['check-mapping-proof', multiplePath, expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
 assert.equal(multipleProof.status, 1);
-assert.ok(JSON.parse(multipleProof.stdout).failures.includes('multipleConfirmedSourceEdges'));
+assert.ok(JSON.parse(multipleProof.stdout).failures.includes('multipleConfirmedCandidateSourceEdges'));
 
 const ledgerPath = join(dir, 'candidate-ledger.json');
 const beforeLedgerBundle = readFileSync(proofPath);

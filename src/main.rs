@@ -1775,8 +1775,8 @@ fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<(), Box<dy
             }
         }
     }
-    if confirmed.is_empty() { failures.push("zeroConfirmedSourceEdges".into()) }
-    if confirmed.len()>1 { failures.push("multipleConfirmedSourceEdges".into()) }
+    if confirmed.is_empty() { failures.push("zeroConfirmedCandidateSourceEdges".into()) }
+    if confirmed.len()>1 { failures.push("multipleConfirmedCandidateSourceEdges".into()) }
     if confirmed.iter().any(|e| e.get("mappingCandidate").is_none()) { failures.push("missingCandidateProvenance".into()) }
     let mut review_status=Value::Null;
     if let Some(path)=finding_path {
@@ -1795,7 +1795,7 @@ fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<(), Box<dy
     let links:Vec<_>=confirmed.iter().map(|e|serde_json::json!({"from":e["from"],"to":e["to"],"type":e["type"],"path":e["mappingCandidate"]["path"],"score":e["mappingCandidate"]["score"]})).collect();
     println!("{}",serde_json::to_string_pretty(&serde_json::json!({
         "schemaVersion":1,"status":if passed{"passed"}else{"failed"},"snapshotId":snapshot,"objectId":object_id,
-        "confirmedSourceLinkCount":confirmed.len(),"confirmedSourceLinks":links,"unresolvedCandidateCount":unresolved,
+        "confirmedCandidateSourceLinkCount":confirmed.len(),"confirmedCandidateSourceLinks":links,"unresolvedCandidateCount":unresolved,
         "failures":failures,"findingReview":review_status,
         "scope":"Checks candidate proof shape and digest-bound finding readback; runtime behavior and source execution are not verified."
     }))?);
