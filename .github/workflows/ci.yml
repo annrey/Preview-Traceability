@@ -19,6 +19,8 @@ jobs:
         run: cargo build --locked
       - name: CLI/HTTP parity
         run: node tests/cli-http-parity.mjs
+      - name: Candidate mapping acceptance
+        run: node tests/candidate-mapping-acceptance.mjs
 
   web:
     runs-on: ubuntu-latest

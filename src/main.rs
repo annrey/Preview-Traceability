@@ -1670,10 +1670,21 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().and_then(|arg| arg.to_str()) == Some("map-candidates") {
+        // SAFETY: candidate generation must never download. This is set at process
+        // startup, before the Tokio runtime or model worker threads are created.
+        unsafe { env::set_var("HF_HUB_OFFLINE", "1") };
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(async_main(args))
+}
+
+async fn async_main(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let command = args.first().and_then(|arg| arg.to_str());
     let (path, mode) = match (command, args.as_slice()) {
         (Some("-h" | "--help"), [_]) => {
@@ -1775,8 +1786,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let scan_bundle: Value = serde_json::from_slice(&read_bundle(scan_path)?)?;
             let artifacts = candidates::artifact_objects(&artifact, artifact_snapshot).map_err(io::Error::other)?;
             let sources = candidates::source_symbols(&scan_bundle, scan_snapshot).map_err(io::Error::other)?;
-            // Candidate generation is offline by contract; caching is the only explicit download step.
-            unsafe { std::env::set_var("HF_HUB_OFFLINE", "1") };
             let cache = candidates::candidate_model_cache_root(cache_dir);
             let mut embedder = candidates::fastembedder(&cache).map_err(|error| {
                 io::Error::other(format!("cached candidate model is unavailable; run `preview-provenance cache-candidate-model` first: {error}"))
