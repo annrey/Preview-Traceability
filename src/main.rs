@@ -1763,6 +1763,7 @@ fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<(), Box<dy
     let version=value["versions"].as_array().into_iter().flatten().find(|v| v["id"].as_str()==Some(snapshot));
     if version.is_none() { failures.push("snapshotNotFound".into()) }
     let mut confirmed=Vec::new();
+    let mut noncandidate_confirmed=0usize;
     let mut unresolved=0usize;
     if let Some(version) = version {
         if !version["nodes"].as_array().into_iter().flatten().any(|n| n["id"].as_str()==Some(object_id)) { failures.push("objectNotFound".into()) }
@@ -1771,13 +1772,14 @@ fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<(), Box<dy
             if edge.get("mappingCandidate").is_some() && edge["confirmation"]["state"].as_str()==Some("unresolved") { unresolved+=1 }
             if edge["type"].as_str()==Some("calls") && edge["confirmation"]["state"].as_str()==Some("confirmed") {
                 let to=edge["to"].as_str().unwrap_or("");
-                if matches!(kinds.get(to),Some(&"service"|&"component")) { confirmed.push(edge.clone()) }
+                if matches!(kinds.get(to),Some(&"service"|&"component")) {
+                    if edge.get("mappingCandidate").is_some() { confirmed.push(edge.clone()) } else { noncandidate_confirmed+=1 }
+                }
             }
         }
     }
     if confirmed.is_empty() { failures.push("zeroConfirmedCandidateSourceEdges".into()) }
     if confirmed.len()>1 { failures.push("multipleConfirmedCandidateSourceEdges".into()) }
-    if confirmed.iter().any(|e| e.get("mappingCandidate").is_none()) { failures.push("missingCandidateProvenance".into()) }
     let mut review_status=Value::Null;
     if let Some(path)=finding_path {
         let finding_bytes=fs::read(path)?;
@@ -1795,7 +1797,7 @@ fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<(), Box<dy
     let links:Vec<_>=confirmed.iter().map(|e|serde_json::json!({"from":e["from"],"to":e["to"],"type":e["type"],"path":e["mappingCandidate"]["path"],"score":e["mappingCandidate"]["score"]})).collect();
     println!("{}",serde_json::to_string_pretty(&serde_json::json!({
         "schemaVersion":1,"status":if passed{"passed"}else{"failed"},"snapshotId":snapshot,"objectId":object_id,
-        "confirmedCandidateSourceLinkCount":confirmed.len(),"confirmedCandidateSourceLinks":links,"unresolvedCandidateCount":unresolved,
+        "confirmedCandidateSourceLinkCount":confirmed.len(),"confirmedCandidateSourceLinks":links,"confirmedNonCandidateSourceLinkCount":noncandidate_confirmed,"unresolvedCandidateCount":unresolved,
         "failures":failures,"findingReview":review_status,
         "scope":"Checks candidate proof shape and digest-bound finding readback; runtime behavior and source execution are not verified."
     }))?);

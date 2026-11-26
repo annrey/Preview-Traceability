@@ -247,6 +247,19 @@ const proof = JSON.parse(run(['check-mapping-proof', proofPath, expected.snapsho
 assert.equal(proof.status, 'passed');
 assert.equal(proof.confirmedCandidateSourceLinkCount, 1);
 assert.equal(proof.confirmedCandidateSourceLinks[0].to, correctSource);
+assert.equal(proof.confirmedNonCandidateSourceLinkCount, 0);
+
+// A pre-existing confirmed non-candidate source link is reported separately instead of
+// being counted as candidate proof or triggering a provenance failure.
+const ordinaryProofPath = join(dir, 'proof-with-ordinary.json');
+const ordinaryBundle = JSON.parse(readFileSync(proofPath, 'utf8'));
+const ordinaryEdge = ordinaryBundle.versions[0].edges.find(edge => edge.from === 'target:review-draft' && edge.to === 'service:review-draft' && edge.type === 'calls');
+ordinaryEdge.confirmation = { state: 'confirmed', sinceVersion: expected.snapshot };
+writeFileSync(ordinaryProofPath, JSON.stringify(ordinaryBundle));
+const ordinaryProof = JSON.parse(run(['check-mapping-proof', ordinaryProofPath, expected.snapshot, 'target:review-draft']));
+assert.equal(ordinaryProof.status, 'passed');
+assert.equal(ordinaryProof.confirmedCandidateSourceLinkCount, 1);
+assert.equal(ordinaryProof.confirmedNonCandidateSourceLinkCount, 1);
 
 const multiplePath = join(dir, 'proof-multiple.json');
 writeFileSync(multiplePath, proofBytes);
