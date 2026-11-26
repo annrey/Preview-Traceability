@@ -1694,7 +1694,11 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &str, output_path: &str, provenance: &Value) -> Value {
+fn candidate_edge_key(edge: &Value) -> String {
+    format!("{}\u{1f}{}\u{1f}{}", edge["from"].as_str().unwrap_or(""), edge["to"].as_str().unwrap_or(""), edge["type"].as_str().unwrap_or(""))
+}
+
+fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &str, output_path: &str, provenance: &Value, preexisting_candidates: &BTreeSet<String>) -> Value {
     let version = artifact["versions"].as_array().into_iter().flatten()
         .find(|version| version["id"].as_str() == Some(artifact_snapshot));
     let mut objects = Vec::new();
@@ -1728,11 +1732,10 @@ fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &
             objects.push(serde_json::json!({"objectId":object_id,"candidates":candidates}));
         }
     }
-    let current_digest=provenance["inputDigest"].as_str();
     let retained=artifact["versions"].as_array().into_iter().flatten()
         .filter(|v| v["id"].as_str()==Some(artifact_snapshot))
         .flat_map(|v| v["edges"].as_array().into_iter().flatten())
-        .filter(|e| e.get("mappingCandidate").is_some() && e["mappingCandidate"]["inputDigest"].as_str()!=current_digest)
+        .filter(|e| e.get("mappingCandidate").is_some() && e["confirmation"]["state"].as_str()==Some("confirmed") && preexisting_candidates.contains(&candidate_edge_key(e)))
         .count();
     serde_json::json!({
         "schemaVersion":1,
@@ -2046,6 +2049,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "modelRevision":embedder.model_revision,
                 "inputDigest":digest,
             });
+            let preexisting_candidates: BTreeSet<String>=artifact["versions"].as_array().into_iter().flatten()
+                .filter(|v| v["id"].as_str()==Some(artifact_snapshot))
+                .flat_map(|v| v["edges"].as_array().into_iter().flatten())
+                .filter(|e| e.get("mappingCandidate").is_some())
+                .map(candidate_edge_key)
+                .collect();
             candidates::apply_candidate_edges(&mut artifact, artifact_snapshot, &scan_bundle, scan_snapshot, &ranked, &provenance).map_err(io::Error::other)?;
             let output = serde_json::to_vec_pretty(&artifact)?;
             validate(&output).map_err(|error| io::Error::other(format!("candidate mapping produced an invalid draft: {error}")))?;
@@ -2055,7 +2064,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 write_file_atomic(Path::new(out_path),&output)?;
                 if format=="summary" {
-                    println!("{}",serde_json::to_string_pretty(&candidate_summary(&artifact,artifact_snapshot,scan_snapshot,out_path,&provenance))?);
+                    println!("{}",serde_json::to_string_pretty(&candidate_summary(&artifact,artifact_snapshot,scan_snapshot,out_path,&provenance,&preexisting_candidates))?);
                 } else {
                     println!("{}",serde_json::to_string_pretty(&serde_json::json!({"status":"drafted","outputPath":out_path}))?);
                 }

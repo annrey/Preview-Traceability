@@ -227,6 +227,11 @@ const rerankedRows = rerankedSummary.objects.flatMap(object => object.candidates
 assert.ok(rerankedRows.every(candidate => /^[0-9a-f]{64}$/.test(candidate.inputDigest) && candidate.modelRevision === PINNED_MODEL_REVISION));
 assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest).length, 1);
 assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest)[0].state, 'confirmed');
+const unchangedSummary = JSON.parse(run([
+  'map-candidates', rerankInputPath, expected.snapshot, scanPath, expected.scanSnapshot,
+  '--cache-dir', cache, '--top', String(expected.top), '--out', join(dir, 'unchanged-reranked-draft.json'), '--format', 'summary',
+]));
+assert.equal(unchangedSummary.retainedCandidateCount, 1, 'confirmed candidate retained across an unchanged rerank must be counted');
 
 const zeroProof = spawnSync(binary, ['check-mapping-proof', join(dir, 'draft.json'), expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
 assert.equal(zeroProof.status, 1);
