@@ -952,6 +952,7 @@ fn normalize_review_input<'a>(
     Err(invalid_finding_schema())
 }
 
+#[cfg(test)]
 fn review<'a>(
     bundle: &'a Bundle,
     bundle_bytes: &[u8],
@@ -1461,6 +1462,19 @@ fn finding_archive_digest(root: &Path, id: &str) -> Result<String, findings::Loa
 
 fn finding_detail_value(root: &Path, id: &str) -> Result<Value, findings::LoadError> {
     let readback = findings::read_finding(root, id, sha256_hex)?;
+    match readback.integrity {
+        findings::FindingIntegrity::Rehashed if readback.finding_bytes.is_none() => {
+            return Err(findings::LoadError::Corrupt(
+                "verified finding readback lost its submitted bytes".into(),
+            ));
+        }
+        findings::FindingIntegrity::LegacyUnrehashable if readback.finding_bytes.is_some() => {
+            return Err(findings::LoadError::Corrupt(
+                "legacy finding readback invented submitted bytes".into(),
+            ));
+        }
+        _ => {}
+    }
     let digest = readback.bundle_digest.clone();
     let mut value = readback.envelope;
     value["finding"] = readback.finding;

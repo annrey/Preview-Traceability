@@ -692,4 +692,46 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn missing_submitted_bytes_are_a_damaged_list_row() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest = sha256(bundle);
+        let id = save_finding(&root, &finding(), &digest, bundle, sha256).unwrap();
+        let path = findings_dir(&root).join(format!("{id}.json"));
+        let mut envelope: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        envelope.as_object_mut().unwrap().remove("submittedJson");
+        fs::write(&path, serde_json::to_string_pretty(&envelope).unwrap()).unwrap();
+        assert!(matches!(read_finding(&root, &id, sha256), Err(LoadError::Corrupt(_))));
+        let list = list_findings(&root).unwrap();
+        assert_eq!(list[0]["damaged"], json!(true));
+        assert!(list[0].get("findingIntegrity").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_readback_does_not_rewrite_the_envelope() {
+        let root = test_root();
+        let id = "d".repeat(64);
+        let legacy = json!({
+            "finding": {
+                "schemaVersion": 1,
+                "anchor": {"snapshotId": "v1", "objectId": "target:start"},
+                "title": "Legacy title",
+                "reproduction": "click",
+                "expected": "starts",
+                "actual": "fails"
+            },
+            "meta": {"findingId": id, "bundleDigest": "e".repeat(64)}
+        });
+        fs::create_dir_all(findings_dir(&root)).unwrap();
+        let path = findings_dir(&root).join(format!("{id}.json"));
+        let original = serde_json::to_vec_pretty(&legacy).unwrap();
+        fs::write(&path, &original).unwrap();
+        let readback = read_finding(&root, &id, sha256).unwrap();
+        assert_eq!(readback.integrity.as_str(), "legacy-unrehashable");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let _ = fs::remove_dir_all(&root);
+    }
 }
