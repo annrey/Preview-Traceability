@@ -70,18 +70,24 @@ assert.notEqual(readFileSync(cachedTokenizer, 'utf8'), 'not-json');
 
 const draft = mapWithScan(scanPath, 'draft.json');
 const perObject = {};
-let correctWithinTop = 0;
+let objectsWithCorrectWithinTop = 0;
+let correctSuggestions = 0;
+let candidateSuggestions = 0;
 for (const [objectId, expectedSource] of Object.entries(expected.mappings)) {
   const edges = mappingEdges(draft, objectId);
   assert.ok(edges.length > 0, `${objectId} produced no candidate rows`);
   edges.forEach(assertProvenance);
   const rank = edges.findIndex(edge => edge.to === expectedSource) + 1;
   perObject[objectId] = { expectedSource, rank: rank || null, top: edges.map(edge => ({ id: edge.to, score: edge.mappingCandidate.score, state: edge.confirmation?.state ?? 'candidate' })) };
-  if (rank > 0 && rank <= expected.top) correctWithinTop += 1;
+  if (rank > 0 && rank <= expected.top) objectsWithCorrectWithinTop += 1;
+  const topEdges = edges.slice(0, expected.top);
+  candidateSuggestions += topEdges.length;
+  correctSuggestions += topEdges.filter(edge => edge.to === expectedSource).length;
   const confidentWrong = edges.filter(edge => !edge.confirmation && edge.to !== expectedSource);
   assert.deepEqual(confidentWrong, [], `${objectId} produced a confident wrong mapping`);
 }
-const precisionAt3 = correctWithinTop / Object.keys(expected.mappings).length;
+const hitRateAt3 = objectsWithCorrectWithinTop / Object.keys(expected.mappings).length;
+const precisionAt3 = correctSuggestions / candidateSuggestions;
 
 // Same-label controls may be ambiguous, but ambiguity must be explicit rather than a confident wrong choice.
 for (const objectId of expected.negativeCases.sameLabel) {
@@ -168,7 +174,9 @@ const report = {
   model: 'AllMiniLML6V2Q',
   modelRevision: cacheResult.modelRevision,
   precisionAt3,
-  correctWithinTop,
+  hitRateAt3,
+  correctSuggestions,
+  candidateSuggestions,
   objectsMeasured: Object.keys(expected.mappings).length,
   perObject,
   negativeCases: {
@@ -179,4 +187,4 @@ const report = {
   },
 };
 console.log(JSON.stringify(report, null, 2));
-assert.ok(precisionAt3 >= 0.5, `precision@3 too low for even the synthetic smoke gate: ${precisionAt3}`);
+assert.ok(precisionAt3 >= (1 / 3) - 1e-9, `precision@3 too low for even the synthetic smoke gate: ${precisionAt3}`);

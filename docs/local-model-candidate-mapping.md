@@ -43,7 +43,7 @@ The first prototype is a **local candidate ranker**, not a knowledge graph:
 
 ## 5. Implemented prototype evidence
 
-The implementation uses the Rust [fastembed-rs](https://github.com/Anush008/fastembed-rs) 7.8.0 crate with `AllMiniLML6V2Q` (384-dimensional embeddings), recording the exact cached Hugging Face revision in candidate provenance. `preview-provenance cache-candidate-model` is the only command permitted to download model files, and its explicit cache directory remains authoritative even when `HF_HOME` is set; `map-candidates` loads the cached ONNX/tokenizer files through fastembed's user-defined local loader, has no hub download path, and refuses to run when the explicit cache is missing or incomplete. A populated cache is about 23 MiB in the development measurement.
+The implementation uses the Rust [fastembed-rs](https://github.com/Anush008/fastembed-rs) 7.8.0 crate with `AllMiniLML6V2Q` (384-dimensional embeddings), recording the pinned cached Hugging Face revision `751bff37182d3f1213fa05d7196b954e230abad9` in candidate provenance. `preview-provenance cache-candidate-model` is the only command permitted to download model files, and its explicit cache directory remains authoritative even when `HF_HOME` is set; `map-candidates` loads the cached ONNX/tokenizer files through fastembed's user-defined local loader, has no hub download path, and refuses to run when the explicit cache is missing or incomplete. The cache command validates the model by opening it and removes/redownloads only this model repository if a corrupt cache hit is detected. A populated cache is about 23 MiB in the development measurement.
 
 ```sh
 preview-provenance cache-candidate-model [--cache-dir <dir>]
@@ -55,7 +55,7 @@ node tests/candidate-mapping-acceptance.mjs
 
 Measured synthetic evidence is preserved in [precision/negative-case output](reviews/2026-11-26-local-candidate-ranker-measurement.json) and [machine-floor timing](reviews/2026-11-26-local-candidate-ranker-timing.json):
 
-- precision@3 was **1.0 (2/2 objects)** on the small synthetic eight-module fixture;
+- precision@3 was **0.333 (2 correct suggestions / 6 returned suggestions)** on the small synthetic eight-module fixture; hit-rate@3 was **1.0 (2/2 objects)** because each measured object had its correct source in the top three;
 - the correct same-label controls were ranked first, but the close alternatives stayed `unresolved`;
 - a renamed correct source produced only `unresolved` or `stale` reviewer-visible candidates rather than a confident wrong mapping;
 - a wrong-revision anchor was `stale`;

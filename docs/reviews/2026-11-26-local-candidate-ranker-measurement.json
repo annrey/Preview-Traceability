@@ -2,8 +2,10 @@
   "status": "measured",
   "model": "AllMiniLML6V2Q",
   "modelRevision": "751bff37182d3f1213fa05d7196b954e230abad9",
-  "precisionAt3": 1,
-  "correctWithinTop": 2,
+  "precisionAt3": 0.3333333333333333,
+  "hitRateAt3": 1,
+  "correctSuggestions": 2,
+  "candidateSuggestions": 6,
   "objectsMeasured": 2,
   "perObject": {
     "target:review-draft": {

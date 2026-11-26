@@ -4,7 +4,7 @@
 
 **Goal:** implement the local small-model candidate-mapping prototype from `docs/local-model-candidate-mapping.md` with measurable synthetic precision and explicit unresolved/stale negative outcomes.
 
-**Architecture:** add a Rust candidate-mapping module that extracts bounded artifact/source sketches, ranks them with FastEmbed `AllMiniLML6V2Q`, and writes only `inferred` candidate edges into a draft bundle emitted on stdout. A separate cache command performs the one explicit model download; mapping sets `HF_HUB_OFFLINE=1` before model loading so generation itself cannot use the network. Synthetic acceptance is a Node script that runs the CLI, computes precision@3 against hand-confirmed synthetic expectations, and checks same-label, renamed-file, wrong-revision, and trust-boundary behavior.
+**Architecture:** add a Rust candidate-mapping module that extracts bounded artifact/source sketches, ranks them with FastEmbed `AllMiniLML6V2Q`, and writes only `inferred` candidate edges into a draft bundle emitted on stdout. A separate cache command performs the one explicit model download; mapping loads cached files through fastembed’s user-defined local loader so generation itself has no hub download path. Synthetic acceptance is a Node script that runs the CLI, computes precision@3 (correct suggestions / returned suggestions) and hit-rate@3 against hand-confirmed synthetic expectations, and checks same-label, renamed-file, wrong-revision, and trust-boundary behavior.
 
 **Tech Stack:** Rust, serde_json, sha2, FastEmbed 7.8 (`onnx`, `hf-hub-rustls-tls`, `ort-download-binaries-rustls-tls`, `onig`), existing scan/bundle validation and confirmation lifecycle, Node acceptance script.
 
