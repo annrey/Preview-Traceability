@@ -234,6 +234,33 @@ pub fn rank_candidates(
     Ok(ranked)
 }
 
+
+pub const CANDIDATE_MODEL: &str = "AllMiniLML6V2Q";
+pub const CANDIDATE_EXTRACTOR_VERSION: &str = "7.8.0";
+
+pub fn candidate_model_cache_root(explicit: Option<&str>) -> std::path::PathBuf {
+    explicit.map(std::path::PathBuf::from).unwrap_or_else(|| {
+        crate::findings::store_root().join("models").join("fastembed")
+    })
+}
+
+pub struct FastEmbedder {
+    model: fastembed::TextEmbedding,
+}
+
+pub fn fastembedder(cache_dir: &std::path::Path) -> Result<FastEmbedder, String> {
+    let options = fastembed::TextInitOptions::new(fastembed::EmbeddingModel::AllMiniLML6V2Q)
+        .with_cache_dir(cache_dir.to_path_buf());
+    let model = fastembed::TextEmbedding::try_new(options).map_err(|error| error.to_string())?;
+    Ok(FastEmbedder { model })
+}
+
+impl Embedder for FastEmbedder {
+    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+        self.model.embed(texts.to_vec(), None).map_err(|error| error.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +308,14 @@ mod tests {
         let mut changed = reversed.clone();
         changed[0].symbol = "gamma".into();
         assert_ne!(canonical_input_digest(&artifacts, &reversed), canonical_input_digest(&artifacts, &changed));
+    }
+
+    #[test]
+    fn candidate_model_cache_root_honors_override_and_workbench_home() {
+        assert_eq!(candidate_model_cache_root(Some("custom-cache")).to_string_lossy(), "custom-cache");
+        unsafe { std::env::set_var("PREVIEW_TRACEABILITY_HOME", "/tmp/pt-home-probe") };
+        assert_eq!(candidate_model_cache_root(None).to_string_lossy(), "/tmp/pt-home-probe/models/fastembed");
+        unsafe { std::env::remove_var("PREVIEW_TRACEABILITY_HOME") };
     }
 
     #[test]

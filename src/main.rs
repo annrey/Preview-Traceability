@@ -112,6 +112,7 @@ const USAGE: &str = "Usage:
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json]
   preview-provenance scan <source-dir> [snapshot-id]
+  preview-provenance cache-candidate-model [--cache-dir <dir>]
   preview-provenance confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
@@ -1727,6 +1728,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         (Some("review"), _) => {
             review_command(&args)?;
+            return Ok(());
+        }
+        (Some("cache-candidate-model"), [_,] | [_, _, _]) => {
+            let cache_dir = if args.len() == 1 {
+                candidates::candidate_model_cache_root(None)
+            } else if args.len() == 3 && args[1] == "--cache-dir" {
+                candidates::candidate_model_cache_root(args[2].to_str())
+            } else {
+                return Err(USAGE.into());
+            };
+            let _embedder = candidates::fastembedder(&cache_dir).map_err(|error| {
+                io::Error::other(format!("could not cache candidate embedding model: {error}"))
+            })?;
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                "status":"cached",
+                "model": candidates::CANDIDATE_MODEL,
+                "cacheDir": cache_dir,
+            }))?);
             return Ok(());
         }
         (Some("scan"), [_, root] | [_, root, _]) => {
