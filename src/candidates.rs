@@ -435,7 +435,14 @@ pub fn apply_candidate_edges(
     let mut existing_edges: BTreeSet<String> = edges.iter().map(edge_key).collect();
     for mut edge in scan_edges {
         if let Some(object) = edge.as_object_mut() {
-            object.remove("confirmation");
+            let warning = matches!(object.get("confirmation").and_then(|confirmation| confirmation["state"].as_str()), Some("unresolved" | "stale"));
+            if warning {
+                if let Some(confirmation) = object.get_mut("confirmation").and_then(Value::as_object_mut) {
+                    confirmation.remove("sinceVersion");
+                }
+            } else {
+                object.remove("confirmation");
+            }
             object.insert("inferred".into(), true.into());
         }
         if existing_edges.insert(edge_key(&edge)) {
@@ -728,6 +735,20 @@ mod tests {
         apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
         let dependency=artifact["versions"][0]["edges"].as_array().unwrap().iter().find(|edge| edge["type"]=="dependsOn").unwrap();
         assert!(dependency["confirmation"].is_null());
+        assert_eq!(dependency["inferred"],true);
+        crate::validate(serde_json::to_string(&artifact).unwrap().as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn scan_stale_and_unresolved_warnings_survive_without_confirmation() {
+        let mut scan=scan_value();
+        scan["versions"][0]["edges"][0]["confirmation"]=json!({"state":"stale","note":"source moved","sinceVersion":"scan"});
+        let mut artifact=artifact_value();
+        apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
+        let dependency=artifact["versions"][0]["edges"].as_array().unwrap().iter().find(|edge| edge["type"]=="dependsOn").unwrap();
+        assert_eq!(dependency["confirmation"]["state"],"stale");
+        assert_eq!(dependency["confirmation"]["note"],"source moved");
+        assert!(dependency["confirmation"]["sinceVersion"].is_null());
         assert_eq!(dependency["inferred"],true);
         crate::validate(serde_json::to_string(&artifact).unwrap().as_bytes()).unwrap();
     }
