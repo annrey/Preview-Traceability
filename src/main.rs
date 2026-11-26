@@ -113,7 +113,9 @@ const USAGE: &str = "Usage:
       [--map sidecar.json]
   preview-provenance scan <source-dir> [snapshot-id]
   preview-provenance cache-candidate-model [--cache-dir <dir>]
-  preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>]
+  preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
+  preview-provenance check-mapping-proof <bundle.json> <snapshot-id> <object-id> [--finding <finding.json>]
+  preview-provenance record-candidate-decision <ledger.json> <bundle.json> <snapshot-id> <object-id> <source-node-id> --decision confirmed|rejected [--note <text>]
   preview-provenance confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
@@ -1656,6 +1658,159 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = target.with_extension(format!("write-{}-tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = (|| -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        }
+        std::io::Write::write_all(&mut file, bytes)?;
+        drop(file);
+        if let Ok(metadata) = fs::metadata(&target) {
+            let _ = fs::set_permissions(&tmp, metadata.permissions());
+        }
+        fs::rename(&tmp, &target)?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result
+}
+
+fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &str, output_path: &str, provenance: &Value) -> Value {
+    let version = artifact["versions"].as_array().into_iter().flatten()
+        .find(|version| version["id"].as_str() == Some(artifact_snapshot));
+    let mut objects = Vec::new();
+    let mut count = 0usize;
+    if let Some(version) = version {
+        let object_ids: BTreeSet<&str> = version["edges"].as_array().into_iter().flatten()
+            .filter(|edge| edge.get("mappingCandidate").is_some())
+            .filter_map(|edge| edge["from"].as_str()).collect();
+        for object_id in object_ids {
+            let mut rows: Vec<_> = version["edges"].as_array().into_iter().flatten()
+                .filter(|edge| edge["from"].as_str() == Some(object_id) && edge.get("mappingCandidate").is_some())
+                .collect();
+            rows.sort_by(|a,b| b["mappingCandidate"]["score"].as_f64().partial_cmp(&a["mappingCandidate"]["score"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+            let candidates: Vec<_> = rows.iter().enumerate().map(|(index, edge)| {
+                count += 1;
+                let state = edge["confirmation"]["state"].as_str().unwrap_or("candidate");
+                let mut row = serde_json::json!({
+                    "rank": index+1,
+                    "sourceNodeId": edge["to"],
+                    "path": edge["mappingCandidate"]["path"],
+                    "symbol": edge["mappingCandidate"]["symbol"],
+                    "score": edge["mappingCandidate"]["score"],
+                    "state": state,
+                    "matchedFields": edge["mappingCandidate"]["matchedFields"],
+                });
+                if let Some(note) = edge["confirmation"]["note"].as_str() { row["reason"] = note.into(); }
+                row
+            }).collect();
+            objects.push(serde_json::json!({"objectId":object_id,"candidates":candidates}));
+        }
+    }
+    serde_json::json!({
+        "schemaVersion":1,
+        "status":"drafted",
+        "artifactSnapshot":artifact_snapshot,
+        "scanSnapshot":scan_snapshot,
+        "outputPath":output_path,
+        "candidateCount":count,
+        "provenance":provenance,
+        "objects":objects,
+        "limits":"Candidate ranking is inferred ordering only; it never confirms implementation ownership or runtime behavior."
+    })
+}
+
+fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    if args.len() != 4 && args.len() != 6 { return Err(USAGE.into()) }
+    let finding_path = if args.len() == 6 {
+        if args[4] != "--finding" { return Err(USAGE.into()) }
+        Some(Path::new(&args[5]))
+    } else { None };
+    let bundle_path=Path::new(&args[1]);
+    let snapshot=args[2].to_str().ok_or("snapshot id must be valid UTF-8")?;
+    let object_id=args[3].to_str().ok_or("object id must be valid UTF-8")?;
+    let bytes=read_bundle(bundle_path)?;
+    let value: Value=serde_json::from_slice(&bytes)?;
+    let mut failures=Vec::<String>::new();
+    let version=value["versions"].as_array().into_iter().flatten().find(|v| v["id"].as_str()==Some(snapshot));
+    if version.is_none() { failures.push("snapshotNotFound".into()) }
+    let mut confirmed=Vec::new();
+    let mut unresolved=0usize;
+    if let Some(version) = version {
+        if !version["nodes"].as_array().into_iter().flatten().any(|n| n["id"].as_str()==Some(object_id)) { failures.push("objectNotFound".into()) }
+        let kinds: std::collections::HashMap<&str,&str>=version["nodes"].as_array().into_iter().flatten().filter_map(|n| Some((n["id"].as_str()?,n["kind"].as_str()?))).collect();
+        for edge in version["edges"].as_array().into_iter().flatten().filter(|e| e["from"].as_str()==Some(object_id)) {
+            if edge.get("mappingCandidate").is_some() && edge["confirmation"]["state"].as_str()==Some("unresolved") { unresolved+=1 }
+            if edge["type"].as_str()==Some("calls") && edge["confirmation"]["state"].as_str()==Some("confirmed") {
+                let to=edge["to"].as_str().unwrap_or("");
+                if matches!(kinds.get(to),Some(&"service"|&"component")) { confirmed.push(edge.clone()) }
+            }
+        }
+    }
+    if confirmed.is_empty() { failures.push("zeroConfirmedSourceEdges".into()) }
+    if confirmed.len()>1 { failures.push("multipleConfirmedSourceEdges".into()) }
+    if confirmed.iter().any(|e| e.get("mappingCandidate").is_none()) { failures.push("missingCandidateProvenance".into()) }
+    let mut review_status=Value::Null;
+    if let Some(path)=finding_path {
+        let finding_bytes=fs::read(path)?;
+        let typed: Bundle=serde_json::from_slice(&bytes)?;
+        match review_with_comparison(&typed,&bytes,&finding_bytes,None,None) {
+            Ok(report)=>{
+                if report.finding.anchor.snapshot_id!=snapshot || report.finding.anchor.object_id!=object_id { failures.push("findingAnchorMismatch".into()) }
+                if !matches!(report.bundle_verification,BundleVerification::Verified) { failures.push("bundleDigestNotVerified".into()) }
+                review_status=serde_json::to_value(&report).unwrap_or(Value::Null);
+            }
+            Err(error)=>{ failures.push(format!("findingReviewFailed: {error}")) }
+        }
+    }
+    let passed=failures.is_empty();
+    let links:Vec<_>=confirmed.iter().map(|e|serde_json::json!({"from":e["from"],"to":e["to"],"type":e["type"],"path":e["mappingCandidate"]["path"],"score":e["mappingCandidate"]["score"]})).collect();
+    println!("{}",serde_json::to_string_pretty(&serde_json::json!({
+        "schemaVersion":1,"status":if passed{"passed"}else{"failed"},"snapshotId":snapshot,"objectId":object_id,
+        "confirmedSourceLinkCount":confirmed.len(),"confirmedSourceLinks":links,"unresolvedCandidateCount":unresolved,
+        "failures":failures,"findingReview":review_status,
+        "scope":"Checks candidate proof shape and digest-bound finding readback; runtime behavior and source execution are not verified."
+    }))?);
+    if passed { Ok(()) } else { std::process::exit(1) }
+}
+
+fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let strs:Vec<&str>=args.iter().filter_map(|a|a.to_str()).collect();
+    if strs.len()<8 { return Err(USAGE.into()) }
+    let (ledger_path,bundle_path,snapshot,object_id,source_id)=(Path::new(strs[1]),Path::new(strs[2]),strs[3],strs[4],strs[5]);
+    let mut decision=None; let mut note=None; let mut i=6;
+    while i+1<strs.len() {
+        match strs[i] { "--decision"=>decision=Some(strs[i+1]), "--note"=>note=Some(strs[i+1]), _=>return Err(USAGE.into()) }
+        i+=2;
+    }
+    if i != strs.len() { return Err(USAGE.into()) }
+    let decision=decision.ok_or("missing --decision")?;
+    if !matches!(decision,"confirmed"|"rejected") { return Err("--decision must be confirmed or rejected".into()) }
+    if decision=="rejected" && note.is_none_or(|n|n.trim().is_empty()) { return Err("rejected decisions require a non-empty --note".into()) }
+    let bytes=read_bundle(bundle_path)?;
+    let bundle:Value=serde_json::from_slice(&bytes)?;
+    let version=bundle["versions"].as_array().into_iter().flatten().find(|v|v["id"].as_str()==Some(snapshot)).ok_or_else(||io::Error::other("snapshot not found"))?;
+    let edge=version["edges"].as_array().into_iter().flatten().find(|e|e["from"].as_str()==Some(object_id)&&e["to"].as_str()==Some(source_id)&&e["type"].as_str()==Some("calls")&&e.get("mappingCandidate").is_some()).ok_or_else(||io::Error::other("candidate edge not found"))?;
+    let is_confirmed=edge["confirmation"]["state"].as_str()==Some("confirmed");
+    if decision=="confirmed"&&!is_confirmed { return Err("candidate edge is not confirmed; run confirm before recording acceptance".into()) }
+    if decision=="rejected"&&is_confirmed { return Err("confirmed candidate cannot be recorded as rejected".into()) }
+    let mut ledger=if ledger_path.exists() { serde_json::from_slice::<Value>(&fs::read(ledger_path)?)? } else { serde_json::json!({"schemaVersion":1,"entries":[]}) };
+    if ledger["schemaVersion"]!=serde_json::json!(1) { return Err("ledger schemaVersion must be 1".into()) }
+    let entries=ledger["entries"].as_array_mut().ok_or("ledger entries must be an array")?;
+    if entries.iter().any(|e|e["snapshotId"].as_str()==Some(snapshot)&&e["objectId"].as_str()==Some(object_id)&&e["sourceNodeId"].as_str()==Some(source_id)&&e["decision"].as_str()==Some(decision)) { return Err("duplicate candidate decision".into()) }
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    entries.push(serde_json::json!({"snapshotId":snapshot,"objectId":object_id,"sourceNodeId":source_id,"relation":"calls","decision":decision,"note":note,"bundleSha256":sha256_hex(&bytes),"recordedAtUnix":now}));
+    let count=entries.len();
+    write_file_atomic(ledger_path,serde_json::to_string_pretty(&ledger)?.as_bytes())?;
+    println!("{}",serde_json::to_string_pretty(&serde_json::json!({"status":"recorded","decision":decision,"entryCount":count,"scope":"Ledger records reviewer judgment; it does not mutate or verify the candidate edge."}))?);
+    Ok(())
+}
+
 fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
     if args.len() != 3 && args.len() != 5 {
         return Err(USAGE.into());
@@ -1781,6 +1936,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             review_command(&args)?;
             return Ok(());
         }
+        (Some("check-mapping-proof"), _) => {
+            check_mapping_proof_command(&args)?;
+            return Ok(());
+        }
+        (Some("record-candidate-decision"), _) => {
+            record_candidate_decision_command(&args)?;
+            return Ok(());
+        }
         (Some("cache-candidate-model"), [_,] | [_, _, _]) => {
             let cache_dir = if args.len() == 1 {
                 candidates::candidate_model_cache_root(None)
@@ -1806,6 +1969,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let mut cache_dir = None;
             let mut top = 3usize;
+            let mut out = None;
+            let mut format = "bundle";
             let mut index = 5;
             while index < args.len() {
                 let flag = args[index].to_str().ok_or("option must be valid UTF-8")?;
@@ -1813,11 +1978,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match flag {
                     "--cache-dir" => cache_dir = Some(value),
                     "--top" => top = value.parse::<usize>().map_err(|_| "--top must be a decimal integer")?,
+                    "--out" => out = Some(value),
+                    "--format" => format = value,
                     _ => return Err(USAGE.into()),
                 }
                 index += 2;
             }
             if top == 0 || top > 10 { return Err("--top must be between 1 and 10".into()) }
+            if !matches!(format,"bundle"|"summary") { return Err("--format must be bundle or summary".into()) }
+            if format=="summary" && out.is_none() { return Err("--format summary requires --out".into()) }
             let artifact_path = Path::new(&args[1]);
             let scan_path = Path::new(&args[3]);
             let artifact_snapshot = args[2].to_str().ok_or("artifact snapshot must be valid UTF-8")?;
@@ -1846,7 +2015,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             candidates::apply_candidate_edges(&mut artifact, artifact_snapshot, &scan_bundle, scan_snapshot, &ranked, &provenance).map_err(io::Error::other)?;
             let output = serde_json::to_vec_pretty(&artifact)?;
             validate(&output).map_err(|error| io::Error::other(format!("candidate mapping produced an invalid draft: {error}")))?;
-            println!("{}", String::from_utf8(output)?);
+            if let Some(out_path)=out {
+                write_file_atomic(Path::new(out_path),&output)?;
+                if format=="summary" {
+                    println!("{}",serde_json::to_string_pretty(&candidate_summary(&artifact,artifact_snapshot,scan_snapshot,out_path,&provenance))?);
+                } else {
+                    println!("{}",serde_json::to_string_pretty(&serde_json::json!({"status":"drafted","outputPath":out_path}))?);
+                }
+            } else {
+                println!("{}", String::from_utf8(output)?);
+            }
             return Ok(());
         }
         (Some("scan"), [_, root] | [_, root, _]) => {

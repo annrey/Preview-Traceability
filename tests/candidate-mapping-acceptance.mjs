@@ -179,6 +179,64 @@ const reviewedCandidates = review.outgoingEdges.filter(edge => edge.mappingCandi
 assert.ok(reviewedCandidates.length > 0);
 assert.ok(reviewedCandidates.every(edge => edge.inferred === true && edge.confirmation));
 
+// M2 evidence loop: compact summary, purpose-built proof check, and structured ledger.
+const summaryDraftPath = join(dir, 'summary-draft.json');
+const summaryOutput = run([
+  'map-candidates', artifact, expected.snapshot, scanPath, expected.scanSnapshot,
+  '--cache-dir', cache, '--top', String(expected.top), '--out', summaryDraftPath, '--format', 'summary',
+]);
+assert.equal(summaryOutput.includes('pngBase64'), false);
+const summary = JSON.parse(summaryOutput);
+assert.equal(summary.status, 'drafted');
+assert.ok(summary.candidateCount > 0);
+assert.ok(summary.objects.every(object => object.candidates.every(candidate => candidate.rank >= 1 && candidate.sourceNodeId)));
+run(['validate', summaryDraftPath]);
+const missingSummaryOut = spawnSync(binary, [
+  'map-candidates', artifact, expected.snapshot, scanPath, expected.scanSnapshot,
+  '--cache-dir', cache, '--format', 'summary',
+], { encoding: 'utf8' });
+assert.notEqual(missingSummaryOut.status, 0);
+assert.match(missingSummaryOut.stderr, /--format summary requires --out/);
+
+const zeroProof = spawnSync(binary, ['check-mapping-proof', join(dir, 'draft.json'), expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
+assert.equal(zeroProof.status, 1);
+assert.deepEqual(JSON.parse(zeroProof.stdout).failures, ['zeroConfirmedSourceEdges']);
+
+const proofPath = join(dir, 'proof.json');
+writeFileSync(proofPath, draftBytes);
+const correctSource = expected.mappings['target:review-draft'];
+run(['confirm', proofPath, expected.snapshot, 'target:review-draft', correctSource, '--type', 'calls']);
+const proofBytes = readFileSync(proofPath);
+const proofFinding = {
+  ...finding,
+  anchor: { ...finding.anchor, bundleSha256: createHash('sha256').update(proofBytes).digest('hex') },
+};
+const proofFindingPath = join(dir, 'proof-finding.json');
+writeFileSync(proofFindingPath, JSON.stringify(proofFinding));
+const proof = JSON.parse(run(['check-mapping-proof', proofPath, expected.snapshot, 'target:review-draft', '--finding', proofFindingPath]));
+assert.equal(proof.status, 'passed');
+assert.equal(proof.confirmedSourceLinkCount, 1);
+assert.equal(proof.confirmedSourceLinks[0].to, correctSource);
+
+const multiplePath = join(dir, 'proof-multiple.json');
+writeFileSync(multiplePath, proofBytes);
+const wrongCandidate = mappingEdges(JSON.parse(readFileSync(multiplePath, 'utf8')), 'target:review-draft').find(edge => edge.to !== correctSource);
+run(['confirm', multiplePath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--type', 'calls']);
+const multipleProof = spawnSync(binary, ['check-mapping-proof', multiplePath, expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
+assert.equal(multipleProof.status, 1);
+assert.ok(JSON.parse(multipleProof.stdout).failures.includes('multipleConfirmedSourceEdges'));
+
+const ledgerPath = join(dir, 'candidate-ledger.json');
+const beforeLedgerBundle = readFileSync(proofPath);
+const accepted = runJson(['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', correctSource, '--decision', 'confirmed', '--note', 'reviewed correct owner']);
+assert.equal(accepted.status, 'recorded');
+const rejected = runJson(['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--decision', 'rejected', '--note', 'wrong semantic match']);
+assert.equal(rejected.entryCount, 2);
+assert.deepEqual(readFileSync(proofPath), beforeLedgerBundle, 'ledger recording mutated the bundle');
+const duplicateDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', correctSource, '--decision', 'confirmed'], { encoding: 'utf8' });
+assert.notEqual(duplicateDecision.status, 0);
+assert.match(duplicateDecision.stderr, /duplicate candidate decision/);
+
 const report = {
   status: 'measured',
   model: 'AllMiniLML6V2Q',

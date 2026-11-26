@@ -47,11 +47,13 @@ The implementation uses the Rust [fastembed-rs](https://github.com/Anush008/fast
 
 ```sh
 preview-provenance cache-candidate-model [--cache-dir <dir>]
-preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>]
+preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
+preview-provenance check-mapping-proof <bundle> <snapshot> <object> [--finding <finding.json>]
+preview-provenance record-candidate-decision <ledger.json> <bundle> <snapshot> <object> <source> --decision confirmed|rejected [--note <text>]
 node tests/candidate-mapping-acceptance.mjs
 ```
 
-`map-candidates` prints a draft bundle accepted by `validate`. It copies scan module nodes, adds only `inferred` candidate edges, and records extractor, extractor version, model, canonical input digest, score, and matched sketch fields in `mappingCandidate` metadata. It does not execute or modify source files and never confirms a link.
+`map-candidates` prints a draft bundle accepted by `validate` by default. With `--out <path>` it writes that bundle atomically instead; with `--format summary` it prints only a compact candidate table without capture bytes. `check-mapping-proof` answers the candidate-proof question directly (exactly one provenance-bearing confirmed source edge plus optional digest-verified finding), and `record-candidate-decision` keeps accepted/rejected reviewer judgments in a structured local ledger without mutating the bundle. It copies scan module nodes, adds only `inferred` candidate edges, and records extractor, extractor version, model, canonical input digest, score, and matched sketch fields in `mappingCandidate` metadata. It does not execute or modify source files and never confirms a link.
 
 Measured synthetic evidence is preserved in [precision/negative-case output](reviews/2026-11-26-local-candidate-ranker-measurement.json) and [machine-floor timing](reviews/2026-11-26-local-candidate-ranker-timing.json):
 

@@ -2,7 +2,7 @@
 
 **Status:** Product requirements. Requirements below describe intended behavior; delivery status is listed separately.
 
-**Current stage** — v1.0 remains on hold. Main supports review of a pre-mapped artifact, comparison between snapshots, exact-byte finding readback, and the synthetic original-run receipt loop through [PR #40](https://github.com/annrey/Preview-Traceability/pull/40) and [PR #42](https://github.com/annrey/Preview-Traceability/pull/42). The candidate-ranker branch adds a local synthetic prototype with measured precision, negative-case evidence, and one directional AI-proxy dogfooding proof; human fresh-reviewer timing, independent real-project proof, and release-candidate evidence remain open. [Findings and prototype contract](local-model-candidate-mapping.md)
+**Current stage** — v1.0 remains on hold. Main supports review of a pre-mapped artifact, comparison between snapshots, exact-byte finding readback, and the synthetic original-run receipt loop through [PR #40](https://github.com/annrey/Preview-Traceability/pull/40) and [PR #42](https://github.com/annrey/Preview-Traceability/pull/42). The candidate-ranker branch adds a local synthetic prototype with measured precision, negative-case evidence, a compact review/evidence loop, and one directional AI-proxy dogfooding proof; human fresh-reviewer timing, independent real-project proof, and release-candidate evidence remain open. [Findings and prototype contract](local-model-candidate-mapping.md)
 
 ## Goal
 
@@ -79,7 +79,7 @@ The v1.0 bar is benchmarked against adjacent high-adoption open-source tools (St
 
 ## Current v1.0 readiness
 
-The exact submitted-byte store and synthetic original-run receipt slices are merged in [PR #40](https://github.com/annrey/Preview-Traceability/pull/40) and [PR #42](https://github.com/annrey/Preview-Traceability/pull/42). The local candidate-ranker branch adds measured synthetic precision, negative-case evidence, and a directional dogfooding timing result, but human fresh-user timing and portable release proof remain open. [Assembly baseline observation](original-run-receipt-design.md#1-problem) · [Earlier release review](reviews/2026-11-25-v1-release-readiness.md) · [Dogfooding proof and Craft comparison](reviews/2026-11-26-candidate-real-project-proof.md) · [PR #33](https://github.com/annrey/Preview-Traceability/pull/33)
+The exact submitted-byte store and synthetic original-run receipt slices are merged in [PR #40](https://github.com/annrey/Preview-Traceability/pull/40) and [PR #42](https://github.com/annrey/Preview-Traceability/pull/42). The local candidate-ranker branch adds measured synthetic precision, negative-case evidence, compact summary/proof-check/review-ledger commands, and a directional dogfooding timing result, but human fresh-user timing and portable release proof remain open. [Assembly baseline observation](original-run-receipt-design.md#1-problem) · [Earlier release review](reviews/2026-11-25-v1-release-readiness.md) · [Dogfooding proof and Craft comparison](reviews/2026-11-26-candidate-real-project-proof.md) · [PR #33](https://github.com/annrey/Preview-Traceability/pull/33)
 
 | Criterion | Current state | Evidence still required |
 | --- | --- | --- |
