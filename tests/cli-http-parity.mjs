@@ -15,8 +15,8 @@ const binary = 'target/debug/preview-provenance';
 const ordersBundle = 'examples/captured-orders.bundle.json';
 const parityBundle = 'examples/parity.bundle.json';
 
-async function serve(bundle) {
-  const server = spawn(binary, ['serve', bundle], { env: { ...process.env, PORT: '0' } });
+async function serve(bundle, extraEnv = {}) {
+  const server = spawn(binary, ['serve', bundle], { env: { ...process.env, PORT: '0', ...extraEnv } });
   const url = await new Promise((resolve, reject) => {
     let text = '';
     const timer = setTimeout(() => reject(new Error('Server did not start')), 10000);
@@ -163,5 +163,30 @@ async function serve(bundle) {
   const missingReproduction = JSON.parse(execFileSync(binary, ['review', parityBundle, aPath, '--reproduction', join(dir, 'missing.json')], { encoding: 'utf8' }));
   assert.equal(missingReproduction.runtimeEvidence.status, 'selfReportedConsistent');
   assert.equal(missingReproduction.laterReproduction.status, 'notComparable');
-  console.log('review: distinct later reproduction is supplied only when explicitly requested.');
+
+  const { url, kill } = await serve(parityBundle, { PREVIEW_TRACEABILITY_HOME: join(dir, 'store') });
+  try {
+    const save = async path => {
+      const body = readFileSync(path, 'utf8');
+      const response = await fetch(url + '/api/findings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      });
+      assert.equal(response.status, 200);
+      const acknowledgement = await response.json();
+      assert.equal(acknowledgement.status, 'saved');
+      return acknowledgement.findingId;
+    };
+    const aId = await save(aPath);
+    const bId = await save(bPath);
+    const compared = await (await fetch(url + '/api/findings/' + aId + '?' + new URLSearchParams({ reproduction: bId }))).json();
+    assert.equal(compared.runtimeEvidence.status, 'selfReportedConsistent');
+    assert.equal(compared.laterReproduction.status, 'supplied');
+    assert.equal(compared.laterReproduction.runId, 'run-b');
+    const aloneHttp = await (await fetch(url + '/api/findings/' + aId)).json();
+    assert.equal(aloneHttp.runtimeEvidence.status, report.runtimeEvidence.status);
+    assert.equal(aloneHttp.laterReproduction.status, 'notSupplied');
+  } finally { kill(); }
+  console.log('review: CLI and HTTP agree on receipt evidence and explicit later reproduction.');
 }
