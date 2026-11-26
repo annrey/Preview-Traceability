@@ -223,8 +223,23 @@ pub fn save_finding(
     let dir = findings_dir(root);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     restrict_dir(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{id}.json"));
+    if path.exists() {
+        if let Ok(existing_bytes) = fs::read(&path) {
+            if let Ok(existing) = serde_json::from_slice::<Value>(&existing_bytes) {
+                let same_legacy_claims = existing.get("envelopeVersion").is_none()
+                    && existing["finding"] == finding
+                    && existing["meta"]["findingId"]
+                        .as_str()
+                        .is_some_and(|stored_id| stored_id.eq_ignore_ascii_case(&id));
+                if same_legacy_claims {
+                    return Ok(id);
+                }
+            }
+        }
+    }
     atomic_write(
-        &dir.join(format!("{id}.json")),
+        &path,
         serde_json::to_string_pretty(&envelope).unwrap().as_bytes(),
     )
     .map_err(|e| e.to_string())?;
@@ -731,6 +746,33 @@ mod tests {
         fs::write(&path, &original).unwrap();
         let readback = read_finding(&root, &id, sha256).unwrap();
         assert_eq!(readback.integrity.as_str(), "legacy-unrehashable");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn same_id_retry_against_an_intact_legacy_envelope_is_a_noop() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest = sha256(bundle);
+        let submitted = finding();
+        let id = sha256(&submitted);
+        let parsed: Value = serde_json::from_slice(&submitted).unwrap();
+        let legacy = json!({
+            "finding": parsed,
+            "meta": {
+                "findingId": id,
+                "bundleDigest": digest,
+                "snapshotId": "v1",
+                "objectId": "target:start",
+                "title": "Start fails"
+            }
+        });
+        fs::create_dir_all(findings_dir(&root)).unwrap();
+        let path = findings_dir(&root).join(format!("{id}.json"));
+        let original = serde_json::to_vec_pretty(&legacy).unwrap();
+        fs::write(&path, &original).unwrap();
+        assert_eq!(save_finding(&root, &submitted, &digest, bundle, sha256).unwrap(), id);
         assert_eq!(fs::read(&path).unwrap(), original);
         let _ = fs::remove_dir_all(&root);
     }
