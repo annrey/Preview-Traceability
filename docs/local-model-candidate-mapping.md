@@ -1,0 +1,57 @@
+# Local small-model candidate mapping
+
+Status: research finding and prototype direction. This is the current milestone target toward V1 (minutes to first value). Nothing on this page is implemented; it records what we learned and what the prototype must prove.
+
+## 1. Finding: how cognee builds graphs with local small models
+
+[cognee](https://github.com/topoteretes/cognee) (Apache-2.0) is an open-source agent-memory platform that builds knowledge graphs from documents. Its relevant pipeline, described in [Small Models in AI Memory](https://www.cognee.ai/small-models-in-ai-memory) (2026-11-11):
+
+- **LLM-free extraction is possible locally.** The open-source version uses GLiNER — a DeBERTa-v3-derived encoder — to extract entities and relationships on CPU, and FastEmbed for embeddings. No LLM API key is required for extraction and retrieval.
+- **The small model is noisy and must be tamed.** GLiNER requires entity types as input. Cognee builds a "document sketch" — a short sample of each document's most information-dense sentences — to select entity types per document, and drops relationships whose endpoints cannot be identified unambiguously.
+- **Measure usefulness, not extraction fidelity.** They evaluated not only what was extracted against an LLM baseline but how much the noisy graph helped retrieval. A imperfect-looking graph can still carry useful signal once noise is controlled.
+- **Cost and speed claims are internal.** Their evaluation reports roughly 30× faster extraction per chunk than an estimated LLM baseline and about $570/GB of avoided API cost. These are the vendor's internal numbers, not independently verified here.
+- **LLMs still write the answers.** Small models handle extraction and retrieval; frontier models handle completion. The decomposition into small measurable stages is the point, not the elimination of large models.
+
+## 2. What transfers to Preview-Traceability
+
+Our problem is different from cognee's: they extract a graph from a text corpus; we anchor a visible object in a captured artifact to implementation references across revisions. The transferable pattern is **small-model candidate generation inside a deterministic trust boundary**:
+
+| cognee pattern | Adaptation for mapping candidates |
+| --- | --- |
+| GLiNER entity extraction with user-defined types | Extract or rank object mentions (visible labels, control purposes, source symbols) against the bundle's stable IDs and `contextLabel` values |
+| Document sketch selects entity types per document | An "artifact sketch" — the capture's visible text, the scan's symbol list, the diagram's node labels — bounds what the model may propose |
+| Relationships with ambiguous endpoints are dropped | A candidate with multiple plausible targets stays `unresolved`; a candidate whose revision or digest does not match stays `stale` or invalid. The model never resolves ambiguity by confidence alone |
+| Noisy graph still helps retrieval | A candidate ranking that is wrong sometimes still cuts reviewer time, if wrong candidates are visibly labeled and cheap to reject |
+| Small local models first, large models optional | The prototype runs fully local; no LLM API dependency for candidate generation |
+
+## 3. What does not transfer
+
+- **cognee is not a dependency candidate.** It is a Python agent-memory platform with vector and graph stores. Adopting it would pull a Python runtime and storage infrastructure into a Rust/TypeScript read-only workbench whose core is identity anchoring, not corpus memory. We borrow the pattern, not the project. No cognee code is copied.
+- **Text NER does not solve pixel-to-implementation mapping.** GLiNER-class models extract entities from text. A screenshot region becomes mappable text only through supplied structure, OCR, or visible labels — and the [mapping contract](mapping-contract.md) already classifies OCR, string similarity, and visual matches as candidate ranking only, never automatic confirmation.
+- **No model output is evidence.** Everything a local model proposes enters the existing `inferred` / `confirmation` lifecycle exactly like `scan` output today: unconfirmed until a reviewer confirms it. Model confidence is not a confirmation basis.
+
+## 4. Prototype scope
+
+The first prototype is a **local candidate ranker**, not a knowledge graph:
+
+1. Inputs: the visible text and `contextLabel` of capture hotspots, the symbol list produced by `scan`, and existing stable object IDs with their `codeLinks`.
+2. A local embedding or small encoder model scores each `{visible object, source symbol}` pairing and returns the top N candidates per object.
+3. Each candidate records its extractor identity, model version, input digest, score, and matched fields, so a reviewer can see why it matched.
+4. Candidates are written to the draft bundle as `inferred` edges only. Multiple high-scoring candidates for one object produce an unresolved state, not a silent choice.
+5. The pipeline runs locally with no network calls and no target execution, consistent with the non-invasive boundary.
+
+## 5. Acceptance for this milestone
+
+The milestone closes when the prototype demonstrates, on synthetic fixtures:
+
+- **Precision, not volume.** Measure precision@3 of the candidate ranking against hand-confirmed mappings. The success metric is reviewer time saved and corrections needed — not the number of edges generated.
+- **Negative cases stay negative.** Two same-label controls (the existing Review fixture), a renamed source file, and a wrong-revision anchor must surface as unresolved or stale, never as confident wrong mappings.
+- **The trust boundary holds in output.** Every model-generated edge carries `inferred` plus extractor provenance; `review`, path queries, and impact traversal treat them exactly like today's unconfirmed scan output.
+- **Timing signal for V1.** A first timing measurement of reviewer minutes from selected capture/source input to a confirmed symptom-to-source link, with and without the ranker, informs the ten-minute V1 budget.
+
+## 6. Non-goals for the prototype
+
+- No vector store, no graph database, no persistent memory across projects.
+- No fine-tuning. If a small off-the-shelf model cannot produce useful candidates, that is a milestone finding, not a prompt to train one.
+- No automatic confirmation, no bulk confirmation default.
+- No vision-language model requirement in the first slice; text extracted from supplied structure is sufficient to test the ranking pattern.

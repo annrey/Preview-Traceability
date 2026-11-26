@@ -47,6 +47,7 @@ Open the address printed in the terminal. The Rust server listens on loopback an
 - [Product specification](docs/product-spec.md)
 - [Canvas workbench and roadmap](docs/canvas-workbench.md)
 - [Non-invasive mapping plan](docs/mapping-contract.md)
+- [Local small-model candidate mapping](docs/local-model-candidate-mapping.md)
 - [Agent integration proposal](docs/agent-integration.md)
 
 The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs persist across revisions; snapshot and node IDs must be nonblank and at most 128 Unicode characters, and edge endpoints must exist within the same snapshot. Optional node `description` and `content` fields must be strings or null. Nodes may also carry controlled channels — `pluginData` (namespaced adapter key/value pairs) and `codeLinks` (structured `path`/`symbol` source anchors) — shown in the Inspector but never echoed into review output or findings; edges may carry an `inferred` origin flag plus a `confirmation` lifecycle (`confirmed`/`unresolved`/`stale`). The server validates structure, not the truth of the evidence. Local one-shot agent transcripts are imported with `preview-provenance import codex|opencode|claudecode|devin` (see [agent integration](docs/agent-integration.md)); live ingestion is not implemented.
