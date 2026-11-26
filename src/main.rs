@@ -1620,7 +1620,9 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
     };
     let finding_path = Path::new(&args[2]);
     let (bytes, expected_store_id) = read_finding(finding_path)?;
-    let reproduction = reproduction_path.map(read_finding).transpose()?;
+    let reproduction = reproduction_path.map(|path| {
+        read_finding(path).unwrap_or((Vec::new(), None))
+    });
     let reproduction_ref = reproduction
         .as_ref()
         .map(|(bytes, store_id)| (bytes.as_slice(), store_id.as_deref()));

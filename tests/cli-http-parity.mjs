@@ -160,5 +160,8 @@ async function serve(bundle) {
   assert.equal(report.laterReproduction.runId, 'run-b');
   const alone = JSON.parse(execFileSync(binary, ['review', parityBundle, aPath], { encoding: 'utf8' }));
   assert.equal(alone.laterReproduction.status, 'notSupplied');
+  const missingReproduction = JSON.parse(execFileSync(binary, ['review', parityBundle, aPath, '--reproduction', join(dir, 'missing.json')], { encoding: 'utf8' }));
+  assert.equal(missingReproduction.runtimeEvidence.status, 'selfReportedConsistent');
+  assert.equal(missingReproduction.laterReproduction.status, 'notComparable');
   console.log('review: distinct later reproduction is supplied only when explicitly requested.');
 }
