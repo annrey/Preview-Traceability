@@ -100,6 +100,10 @@ export function renderFinding() {
     runField.value = draft.runId ?? '';
     candidateField.value = draft.candidateId ?? '';
     candidateField.disabled = !draft.receipt;
+    const replaceRunOptions = () => {
+      runField.innerHTML = `<option value="">None</option>${draft.receipt ? `<option value="${esc(draft.receipt.runId)}">${esc(draft.receipt.runId)} (frozen receipt)</option>` : ''}${run && run.id !== draft.receipt?.runId ? `<option value="${esc(run.id)}">${esc(run.id)} (current run)</option>` : ''}`;
+      runField.value = draft.runId ?? '';
+    };
     const replaceCandidates = () => {
       candidateField.innerHTML = `<option value="">None</option>${(draft.receipt?.observations ?? []).map(({ candidate }) => `<option value="${esc(candidate.id)}">Candidate ${esc(candidate.id)}</option>`).join('')}`;
       candidateField.value = draft.candidateId ?? '';
@@ -118,6 +122,7 @@ export function renderFinding() {
         draft.runId = selected;
         delete draft.candidateId;
       }
+      replaceRunOptions();
       replaceCandidates();
       const copy = form.querySelector<HTMLElement>('.runtime-reference-copy');
       if (copy) {
