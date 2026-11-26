@@ -85,6 +85,79 @@ fn valid_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// `serde_json::Value` collapses duplicate object names, but byte-exact
+/// review must not silently turn two submitted claims into one. The input is
+/// already known to be valid JSON, so this scanner only tracks container
+/// punctuation and decodes object names with serde's string escaping rules.
+fn reject_duplicate_object_keys(bytes: &[u8]) -> Result<(), String> {
+    struct Frame {
+        object: bool,
+        keys: std::collections::HashSet<String>,
+        expect_key: bool,
+    }
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => stack.push(Frame {
+                object: true,
+                keys: std::collections::HashSet::new(),
+                expect_key: true,
+            }),
+            b'[' => stack.push(Frame {
+                object: false,
+                keys: std::collections::HashSet::new(),
+                expect_key: false,
+            }),
+            b'}' | b']' => {
+                let _ = stack.pop();
+            }
+            b',' => {
+                if let Some(top) = stack.last_mut() {
+                    if top.object {
+                        top.expect_key = true;
+                    }
+                }
+            }
+            b':' => {
+                if let Some(top) = stack.last_mut() {
+                    if top.object {
+                        top.expect_key = false;
+                    }
+                }
+            }
+            b'"' => {
+                let start = index;
+                index += 1;
+                while index < bytes.len() {
+                    match bytes[index] {
+                        b'\\' => index += 1,
+                        b'"' => break,
+                        _ => {}
+                    }
+                    index += 1;
+                }
+                if index >= bytes.len() {
+                    return Err("finding JSON is not valid".into());
+                }
+                if let Some(top) = stack.last_mut() {
+                    if top.object && top.expect_key {
+                        let key: String = serde_json::from_slice(&bytes[start..=index])
+                            .map_err(|_| "finding object key is not valid JSON".to_string())?;
+                        if !top.keys.insert(key) {
+                            return Err("finding JSON contains a duplicate object key".into());
+                        }
+                        top.expect_key = false;
+                    }
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn archive_bundle(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
     if !valid_digest(digest) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "bundle digest must be hexadecimal"));
@@ -187,6 +260,7 @@ pub fn save_finding(
     // archives bytes that cannot be a finding at all.
     let finding: Value = serde_json::from_slice(finding_bytes)
         .map_err(|e| format!("finding is not valid JSON: {e}"))?;
+    reject_duplicate_object_keys(finding_bytes)?;
     if finding["schemaVersion"].as_u64() != Some(1)
         || finding["anchor"]["snapshotId"].as_str().is_none()
         || finding["anchor"]["objectId"].as_str().is_none()
@@ -227,11 +301,16 @@ pub fn save_finding(
     if path.exists() {
         if let Ok(existing_bytes) = fs::read(&path) {
             if let Ok(existing) = serde_json::from_slice::<Value>(&existing_bytes) {
+                let legacy_bundle_matches = finding["anchor"]["bundleSha256"].as_str().is_some()
+                    || existing["meta"]["bundleDigest"]
+                        .as_str()
+                        .is_some_and(|stored| stored.eq_ignore_ascii_case(&normalized_digest));
                 let same_legacy_claims = existing.get("envelopeVersion").is_none()
                     && existing["finding"] == finding
                     && existing["meta"]["findingId"]
                         .as_str()
-                        .is_some_and(|stored_id| stored_id.eq_ignore_ascii_case(&id));
+                        .is_some_and(|stored_id| stored_id.eq_ignore_ascii_case(&id))
+                    && legacy_bundle_matches;
                 if same_legacy_claims {
                     return Ok(id);
                 }
@@ -344,6 +423,8 @@ pub fn read_finding(
         }
         let finding: Value = serde_json::from_slice(&finding_bytes)
             .map_err(|_| corrupt("submitted finding bytes cannot be parsed"))?;
+        reject_duplicate_object_keys(&finding_bytes)
+            .map_err(|_| corrupt("submitted finding bytes contain duplicate object keys"))?;
         let bundle_digest = digest_for_readback(&finding, &envelope["meta"]);
         let meta = derived_meta(&finding, &envelope["meta"], &actual_id, &bundle_digest);
         return Ok(FindingReadback {
@@ -774,6 +855,54 @@ mod tests {
         fs::write(&path, &original).unwrap();
         assert_eq!(save_finding(&root, &submitted, &digest, bundle, sha256).unwrap(), id);
         assert_eq!(fs::read(&path).unwrap(), original);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unbound_legacy_retry_against_another_bundle_is_not_acknowledged() {
+        let root = test_root();
+        let bundle_one = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let bundle_two = br#"{"schemaVersion":1,"versions":[{"id":"v1","label":"different bytes","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest_one = sha256(bundle_one);
+        let digest_two = sha256(bundle_two);
+        let submitted = finding();
+        let id = sha256(&submitted);
+        let parsed: Value = serde_json::from_slice(&submitted).unwrap();
+        let legacy = json!({
+            "finding": parsed,
+            "meta": {"findingId": id, "bundleDigest": digest_one}
+        });
+        fs::create_dir_all(findings_dir(&root)).unwrap();
+        fs::write(
+            findings_dir(&root).join(format!("{id}.json")),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+        assert!(save_finding(&root, &submitted, &digest_two, bundle_two, sha256).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn duplicate_object_keys_are_rejected_instead_of_collapsed() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest = sha256(bundle);
+        let duplicate = br#"{"schemaVersion":1,"anchor":{"snapshotId":"v1","objectId":"target:start","objectId":"target:start"},"title":"Start fails","reproduction":"click","expected":"starts","actual":"fails"}"#;
+        assert!(save_finding(&root, duplicate, &digest, bundle, sha256).is_err());
+
+        let valid = finding();
+        let id = save_finding(&root, &valid, &digest, bundle, sha256).unwrap();
+        let path = findings_dir(&root).join(format!("{id}.json"));
+        let mut envelope: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        envelope["submittedJson"] = json!(String::from_utf8_lossy(duplicate));
+        envelope["meta"]["findingId"] = json!(sha256(duplicate));
+        fs::write(&path, serde_json::to_string_pretty(&envelope).unwrap()).unwrap();
+        let duplicate_id = sha256(duplicate);
+        fs::rename(&path, findings_dir(&root).join(format!("{duplicate_id}.json"))).unwrap();
+        assert!(matches!(
+            read_finding(&root, &duplicate_id, sha256),
+            Err(LoadError::Corrupt(_))
+        ));
         let _ = fs::remove_dir_all(&root);
     }
 }
