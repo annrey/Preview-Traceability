@@ -12,9 +12,28 @@ export interface FindingMeta {
   damaged?: boolean;
 }
 
+export interface RuntimeEvidence {
+  status: string;
+  runId?: string;
+  candidateId?: string;
+  receiptSummary?: Record<string, unknown>;
+  conflicts?: string[];
+  limits?: string;
+}
+
+export interface LaterReproduction {
+  status: string;
+  runId?: string;
+  reason?: string;
+  receiptSummary?: Record<string, unknown>;
+}
+
 export interface SavedFinding {
   meta: FindingMeta & { originalBundleAvailable: boolean };
   finding: Record<string, unknown>;
+  bundleVerification?: string;
+  runtimeEvidence?: RuntimeEvidence;
+  laterReproduction?: LaterReproduction;
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -28,8 +47,9 @@ export async function listFindings(): Promise<FindingMeta[]> {
   return (await response.json()).findings ?? [];
 }
 
-export async function loadFinding(id: string): Promise<SavedFinding> {
-  const response = await fetch(`/api/findings/${id}`, { headers: { Accept: 'application/json' } });
+export async function loadFinding(id: string, reproductionId?: string): Promise<SavedFinding> {
+  const query = reproductionId ? `?reproduction=${encodeURIComponent(reproductionId)}` : '';
+  const response = await fetch(`/api/findings/${id}${query}`, { headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`finding ${id.slice(0, 12)}… unavailable (${response.status})`);
   return response.json();
 }

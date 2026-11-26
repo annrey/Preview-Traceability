@@ -70,6 +70,14 @@ where
     Option::<StrictObject<T>>::deserialize(deserializer).map(|o| o.map(|s| s.0))
 }
 
+fn object_required<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: for<'any> Deserialize<'any>,
+{
+    StrictObject::<T>::deserialize(deserializer).map(|strict| strict.0)
+}
+
 fn object_list<'de, D>(deserializer: D) -> Result<Option<Vec<CodeLink>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -95,7 +103,7 @@ const USAGE: &str = "Usage:
   preview-provenance index <bundle.json> <snapshot-id> [query]
   preview-provenance impact <bundle.json> <snapshot-id> <object-id>
   preview-provenance path <bundle.json> <snapshot-id> <from-id> <to-id>
-  preview-provenance review <bundle.json> <finding.json>
+  preview-provenance review <bundle.json> <finding.json> [--reproduction <finding.json>]
   preview-provenance import codex <run.jsonl>
   preview-provenance import opencode export <session.json>
   preview-provenance import opencode run <run.jsonl>
@@ -124,11 +132,18 @@ struct Bundle {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Finding {
     schema_version: u64,
+    #[serde(deserialize_with = "object_required")]
     anchor: FindingAnchor,
     title: String,
     reproduction: String,
     expected: String,
     actual: String,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    run_receipt: Option<Option<Value>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -178,6 +193,8 @@ struct ReviewReport<'a> {
     bundle_verification: BundleVerification,
     #[serde(skip_serializing_if = "Option::is_none")]
     finding_integrity: Option<findings::FindingIntegrity>,
+    runtime_evidence: Value,
+    later_reproduction: Value,
     scope: &'static str,
 }
 
@@ -888,101 +905,243 @@ fn invalid_finding_schema() -> ReviewError {
     ReviewError::InvalidFinding("finding does not match the schema".into())
 }
 
-fn normalize_review_input<'a>(
-    finding_bytes: &'a [u8],
-    expected_store_id: Option<&str>,
-) -> Result<(FindingInput<'a>, Finding), ReviewError> {
-    if let Ok(finding) = serde_json::from_slice::<Finding>(finding_bytes) {
-        return Ok((FindingInput::Bare(finding_bytes), finding));
+
+type CellSet = std::collections::BTreeSet<(i32, i32)>;
+type CandidateRow = (CellSet, String, CellSet);
+
+fn cell_set(value: &Value) -> Option<CellSet> {
+    let cells = value.as_array()?;
+    if cells.len() > 64 {
+        return None;
     }
-    let raw: Value = serde_json::from_slice(finding_bytes).map_err(|e| {
-        ReviewError::InvalidFinding(format!(
-            "finding does not match the schema (line {}, column {})",
-            e.line(),
-            e.column()
-        ))
-    })?;
-    if let Some(version) = raw.get("envelopeVersion") {
-        if version.as_u64() != Some(2) {
-            return Err(ReviewError::InvalidFinding(
-                "unsupported finding envelope version".into(),
-            ));
-        }
-        let submitted = raw["submittedJson"]
-            .as_str()
-            .ok_or_else(|| ReviewError::InvalidFinding("stored finding is missing submitted bytes".into()))?;
-        let bytes = submitted.as_bytes().to_vec();
-        let actual_id = sha256_hex(&bytes);
-        let embedded_id = raw["meta"]["findingId"].as_str().ok_or_else(|| {
-            ReviewError::InvalidFinding("stored finding is missing its finding ID".into())
-        })?;
-        let id_matches = embedded_id.eq_ignore_ascii_case(&actual_id)
-            && expected_store_id
-                .map(|expected| expected.eq_ignore_ascii_case(&actual_id))
-                .unwrap_or(true);
-        if !id_matches {
-            return Err(ReviewError::InvalidFinding(
-                "stored finding bytes do not match their finding ID".into(),
-            ));
-        }
-        let finding = serde_json::from_slice::<Finding>(&bytes)
-            .map_err(|_| invalid_finding_schema())?;
-        return Ok((
-            FindingInput::StoreEnvelope {
-                bytes,
-                integrity: findings::FindingIntegrity::Rehashed,
-            },
-            finding,
-        ));
-    }
-    if raw.get("finding").is_some()
-        && raw.get("meta").is_some()
-        && raw.get("schemaVersion").is_none()
+    cells
+        .iter()
+        .map(|cell| {
+            let pair = cell.as_array()?;
+            if pair.len() != 2 {
+                return None;
+            }
+            let x = pair[0].as_i64()?;
+            let y = pair[1].as_i64()?;
+            if x < i32::MIN as i64 || x > i32::MAX as i64 || y < i32::MIN as i64 || y > i32::MAX as i64 {
+                return None;
+            }
+            Some((x as i32, y as i32))
+        })
+        .collect()
+}
+
+fn valid_receipt_id(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= 128)
+}
+
+fn valid_receipt_timestamp(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if !(bytes.len() == 24
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[19] == b'.'
+        && bytes[23] == b'Z'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13 | 16 | 19 | 23) || byte.is_ascii_digit()))
     {
-        let finding = serde_json::from_value(raw["finding"].clone())
-            .map_err(|_| invalid_finding_schema())?;
-        return Ok((
-            FindingInput::StoreEnvelope {
-                bytes: Vec::new(),
-                integrity: findings::FindingIntegrity::LegacyUnrehashable,
-            },
-            finding,
-        ));
+        return false;
     }
-    Err(invalid_finding_schema())
-}
-
-#[cfg(test)]
-fn review<'a>(
-    bundle: &'a Bundle,
-    bundle_bytes: &[u8],
-    finding_bytes: &[u8],
-) -> Result<ReviewReport<'a>, ReviewError> {
-    review_with_store_id(bundle, bundle_bytes, finding_bytes, None)
-}
-
-fn review_with_store_id<'a>(
-    bundle: &'a Bundle,
-    bundle_bytes: &[u8],
-    finding_bytes: &[u8],
-    expected_store_id: Option<&str>,
-) -> Result<ReviewReport<'a>, ReviewError> {
-    let (input, finding) = normalize_review_input(finding_bytes, expected_store_id)?;
-    let finding_integrity = match &input {
-        FindingInput::Bare(original) => {
-            debug_assert_eq!(*original, finding_bytes);
-            None
-        }
-        FindingInput::StoreEnvelope { bytes, integrity } => {
-            debug_assert!(*integrity == findings::FindingIntegrity::LegacyUnrehashable || !bytes.is_empty());
-            Some(*integrity)
-        }
+    let number = |start: usize, len: usize| {
+        text[start..start + len].parse::<u32>().unwrap_or(u32::MAX)
     };
-    if finding.schema_version != 1 {
-        return Err(ReviewError::InvalidFinding(
-            "unsupported finding schemaVersion; expected 1".into(),
-        ));
+    let year = number(0, 4);
+    let month = number(5, 2);
+    let day = number(8, 2);
+    let hour = number(11, 2);
+    let minute = number(14, 2);
+    let second = number(17, 2);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    (1..=days).contains(&day) && hour < 24 && minute < 60 && second < 60
+}
+
+fn validate_receipt_shape(receipt: &Value) -> Result<(), ReviewError> {
+    let object = receipt.as_object().ok_or_else(invalid_finding_schema)?;
+    const ALLOWED: [&str; 10] = [
+        "schemaVersion", "kind", "provenance", "capturedAt", "runId", "snapshotId",
+        "core", "installed", "occupied", "observations",
+    ];
+    if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
+        return Err(invalid_finding_schema());
     }
+    for key in ALLOWED.iter().filter(|key| **key != "installed") {
+        if !object.contains_key(*key) {
+            return Err(invalid_finding_schema());
+        }
+    }
+    if receipt["schemaVersion"].as_u64() != Some(1)
+        || receipt["kind"].as_str() != Some("assembly-simulation")
+        || receipt["provenance"].as_str() != Some("self-reported-workbench-observation")
+        || !valid_receipt_id(&receipt["runId"])
+        || !valid_receipt_id(&receipt["snapshotId"])
+        || receipt["capturedAt"].as_str().is_none_or(|text| !valid_receipt_timestamp(text))
+        || cell_set(&receipt["core"]).is_none()
+        || cell_set(&receipt["occupied"]).is_none()
+    {
+        return Err(invalid_finding_schema());
+    }
+    if let Some(installed) = object.get("installed") {
+        let keys = installed.as_object().ok_or_else(invalid_finding_schema)?;
+        if keys.len() != 2
+            || !valid_receipt_id(&installed["id"])
+            || cell_set(&installed["cells"]).is_none()
+        {
+            return Err(invalid_finding_schema());
+        }
+    }
+    let observations = receipt["observations"].as_array().ok_or_else(invalid_finding_schema)?;
+    if observations.len() > 64 {
+        return Err(invalid_finding_schema());
+    }
+    for observation in observations {
+        let keys = observation.as_object().ok_or_else(invalid_finding_schema)?;
+        if keys.len() != 3
+            || !keys.contains_key("candidate")
+            || !keys.contains_key("result")
+            || !keys.contains_key("overlaps")
+            || !matches!(observation["result"].as_str(), Some("overlap" | "no-edge-contact" | "placed"))
+            || cell_set(&observation["overlaps"]).is_none()
+        {
+            return Err(invalid_finding_schema());
+        }
+        let candidate = observation["candidate"].as_object().ok_or_else(invalid_finding_schema)?;
+        if candidate.len() != 2
+            || !valid_receipt_id(&observation["candidate"]["id"])
+            || cell_set(&observation["candidate"]["cells"]).is_none()
+        {
+            return Err(invalid_finding_schema());
+        }
+    }
+    Ok(())
+}
+
+fn touches_core(cells: &CellSet, core: &CellSet) -> bool {
+    cells.iter().any(|(x, y)| {
+        x.checked_sub(1).is_some_and(|nx| core.contains(&(nx, *y)))
+            || x.checked_add(1).is_some_and(|nx| core.contains(&(nx, *y)))
+            || y.checked_sub(1).is_some_and(|ny| core.contains(&(*x, ny)))
+            || y.checked_add(1).is_some_and(|ny| core.contains(&(*x, ny)))
+    })
+}
+
+fn assess_receipt(receipt: &Value, finding: &Finding) -> Value {
+    let mut conflicts = Vec::new();
+    let anchor = &finding.anchor;
+    let anchor_run = anchor.run_id.as_ref().and_then(|id| id.as_deref()).unwrap_or("");
+    let anchor_candidate = anchor.candidate_id.as_ref().and_then(|id| id.as_deref());
+    if receipt["runId"].as_str() != Some(anchor_run) {
+        conflicts.push("/runReceipt/runId".to_string());
+    }
+    if receipt["snapshotId"].as_str() != Some(anchor.snapshot_id.as_str()) {
+        conflicts.push("/runReceipt/snapshotId".to_string());
+    }
+    let core = cell_set(&receipt["core"]).unwrap();
+    let observations = receipt["observations"].as_array().unwrap();
+    let mut first_placed: Option<(String, CellSet)> = None;
+    let mut candidate_rows: HashMap<String, CandidateRow> = HashMap::new();
+    for (index, observation) in observations.iter().enumerate() {
+        let id = observation["candidate"]["id"].as_str().unwrap().to_string();
+        let cells = cell_set(&observation["candidate"]["cells"]).unwrap();
+        let result = observation["result"].as_str().unwrap().to_string();
+        let overlaps = cell_set(&observation["overlaps"]).unwrap();
+        if let Some(previous) = candidate_rows.get(&id) {
+            if previous != &(cells.clone(), result.clone(), overlaps.clone()) {
+                conflicts.push("/runReceipt/observations".into());
+            }
+        } else {
+            candidate_rows.insert(id.clone(), (cells.clone(), result.clone(), overlaps.clone()));
+        }
+        let intersection: std::collections::BTreeSet<_> = cells.intersection(&core).copied().collect();
+        let expected = if !intersection.is_empty() {
+            "overlap"
+        } else if touches_core(&cells, &core) {
+            "placed"
+        } else {
+            "no-edge-contact"
+        };
+        if result != expected || overlaps != intersection {
+            conflicts.push(format!("/runReceipt/observations/{index}"));
+        }
+        if result == "placed" && first_placed.is_none() {
+            first_placed = Some((id, cells));
+        } else if result == "placed" && first_placed.is_some() {
+            conflicts.push("/runReceipt/observations".into());
+        }
+    }
+    if let Some(placed_index) = observations.iter().position(|o| o["result"] == "placed") {
+        if placed_index + 1 != observations.len() {
+            conflicts.push("/runReceipt/observations".into());
+        }
+    }
+    if let Some(candidate) = anchor_candidate {
+        if !candidate_rows.contains_key(candidate) {
+            conflicts.push("/anchor/candidateId".into());
+        }
+    }
+    if let Some((id, cells)) = &first_placed {
+        if receipt["installed"]["id"].as_str() != Some(id.as_str())
+            || cell_set(&receipt["installed"]["cells"]) != Some(cells.clone())
+        {
+            conflicts.push("/runReceipt/installed".into());
+        }
+    } else if !receipt["installed"].is_null() {
+        conflicts.push("/runReceipt/installed".into());
+    }
+    let mut expected_occupied = core.clone();
+    if let Some(installed_cells) = cell_set(&receipt["installed"]["cells"]) {
+        expected_occupied.extend(installed_cells);
+    } else if let Some((_, cells)) = &first_placed {
+        expected_occupied.extend(cells.iter().copied());
+    }
+    if cell_set(&receipt["occupied"]) != Some(expected_occupied) {
+        conflicts.push("/runReceipt/occupied".into());
+    }
+    if !conflicts.is_empty() {
+        conflicts.sort();
+        conflicts.dedup();
+        return serde_json::json!({"status":"receiptInconsistent","runId":anchor_run,"conflicts":conflicts});
+    }
+    let mut summary = serde_json::json!({
+        "observationCount": observations.len(),
+    });
+    if let Some((id, _)) = &first_placed {
+        summary["installedCandidateId"] = serde_json::json!(id);
+    }
+    if let Some(candidate) = anchor_candidate {
+        if let Some((_, result, _)) = candidate_rows.get(candidate) {
+            summary["candidateResult"] = serde_json::json!(result);
+        }
+    }
+    serde_json::json!({
+        "status":"selfReportedConsistent",
+        "runId": anchor_run,
+        "candidateId": anchor_candidate,
+        "receiptKind":"assembly-simulation",
+        "receiptSummary": summary,
+        "limits":"Self-reported observation of the built-in workbench assembly simulation. Checks cover the internal consistency of this receipt."
+    })
+}
+
+fn validate_finding_fields(finding: &Finding) -> Result<(), ReviewError> {
     let anchor = &finding.anchor;
     let run_id = anchor.run_id.as_ref().and_then(|id| id.as_deref());
     let candidate_id = anchor.candidate_id.as_ref().and_then(|id| id.as_deref());
@@ -1016,6 +1175,232 @@ fn review_with_store_id<'a>(
             ));
         }
     }
+    Ok(())
+}
+
+
+fn decode_finding(bytes: &[u8]) -> Result<Finding, serde_json::Error> {
+    serde_json::from_slice::<StrictObject<Finding>>(bytes).map(|strict| strict.0)
+}
+
+fn validate_finding_for_save(finding_bytes: &[u8]) -> Result<(), String> {
+    let finding: Finding = decode_finding(finding_bytes)
+        .map_err(|_| "finding does not match the schema".to_string())?;
+    validate_finding_fields(&finding).map_err(|e| e.to_string())?;
+    runtime_evidence(&finding).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn runtime_evidence(finding: &Finding) -> Result<Value, ReviewError> {
+    let run_id = finding.anchor.run_id.as_ref().and_then(|id| id.as_deref());
+    match finding.schema_version {
+        1 => {
+            if finding.run_receipt.is_some() {
+                return Err(invalid_finding_schema());
+            }
+            Ok(serde_json::json!({"status": if run_id.is_some() { "receiptUnavailable" } else { "notReferenced" }}))
+        }
+        2 => {
+            let Some(Some(receipt)) = finding.run_receipt.as_ref() else {
+                return Err(invalid_finding_schema());
+            };
+            if run_id.is_none() {
+                return Err(invalid_finding_schema());
+            }
+            validate_receipt_shape(receipt)?;
+            Ok(assess_receipt(receipt, finding))
+        }
+        _ => Err(ReviewError::InvalidFinding(
+            "unsupported finding schemaVersion; expected 1 or 2".into(),
+        )),
+    }
+}
+
+fn normalize_review_input<'a>(
+    finding_bytes: &'a [u8],
+    expected_store_id: Option<&str>,
+) -> Result<(FindingInput<'a>, Finding), ReviewError> {
+    if serde_json::from_slice::<Value>(finding_bytes).is_ok()
+        && findings::reject_duplicate_object_keys(finding_bytes).is_err()
+    {
+        return Err(invalid_finding_schema());
+    }
+    if let Ok(finding) = decode_finding(finding_bytes) {
+        return Ok((FindingInput::Bare(finding_bytes), finding));
+    }
+    let raw: Value = serde_json::from_slice(finding_bytes).map_err(|e| {
+        ReviewError::InvalidFinding(format!(
+            "finding does not match the schema (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
+    })?;
+    if let Some(version) = raw.get("envelopeVersion") {
+        if version.as_u64() != Some(2) {
+            return Err(ReviewError::InvalidFinding(
+                "unsupported finding envelope version".into(),
+            ));
+        }
+        let submitted = raw["submittedJson"]
+            .as_str()
+            .ok_or_else(|| ReviewError::InvalidFinding("stored finding is missing submitted bytes".into()))?;
+        let bytes = submitted.as_bytes().to_vec();
+        if findings::reject_duplicate_object_keys(&bytes).is_err() {
+            return Err(invalid_finding_schema());
+        }
+        let actual_id = sha256_hex(&bytes);
+        let embedded_id = raw["meta"]["findingId"].as_str().ok_or_else(|| {
+            ReviewError::InvalidFinding("stored finding is missing its finding ID".into())
+        })?;
+        let id_matches = embedded_id.eq_ignore_ascii_case(&actual_id)
+            && expected_store_id
+                .map(|expected| expected.eq_ignore_ascii_case(&actual_id))
+                .unwrap_or(true);
+        if !id_matches {
+            return Err(ReviewError::InvalidFinding(
+                "stored finding bytes do not match their finding ID".into(),
+            ));
+        }
+        let finding = decode_finding(&bytes)
+            .map_err(|_| invalid_finding_schema())?;
+        return Ok((
+            FindingInput::StoreEnvelope {
+                bytes,
+                integrity: findings::FindingIntegrity::Rehashed,
+            },
+            finding,
+        ));
+    }
+    if raw.get("finding").is_some()
+        && raw.get("meta").is_some()
+        && raw.get("schemaVersion").is_none()
+    {
+        let finding = serde_json::from_value(raw["finding"].clone())
+            .map_err(|_| invalid_finding_schema())?;
+        return Ok((
+            FindingInput::StoreEnvelope {
+                bytes: Vec::new(),
+                integrity: findings::FindingIntegrity::LegacyUnrehashable,
+            },
+            finding,
+        ));
+    }
+    Err(invalid_finding_schema())
+}
+
+fn compare_later_reproduction(
+    finding: &Finding,
+    reproduction: Option<(&[u8], Option<&str>)>,
+) -> Value {
+    let Some((bytes, expected_store_id)) = reproduction else {
+        return serde_json::json!({"status":"notSupplied"});
+    };
+    let not_comparable = |reason: &str| {
+        serde_json::json!({"status":"notComparable","reason":reason})
+    };
+    let (_, reproduction_finding) = match normalize_review_input(bytes, expected_store_id) {
+        Ok(parsed) => parsed,
+        Err(_) => return not_comparable("the later reproduction could not be decoded as a supported finding"),
+    };
+    if validate_finding_fields(&reproduction_finding).is_err() {
+        return not_comparable("the later reproduction is not a valid finding");
+    }
+    let evidence = match runtime_evidence(&reproduction_finding) {
+        Ok(evidence) => evidence,
+        Err(_) => return not_comparable("the later reproduction receipt is malformed or unsupported"),
+    };
+    if evidence["status"] != "selfReportedConsistent" {
+        return not_comparable("the later reproduction lacks a consistent self-reported receipt");
+    }
+    let same_digest = match (
+        finding.anchor.bundle_sha256.as_deref(),
+        reproduction_finding.anchor.bundle_sha256.as_deref(),
+    ) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    if !same_digest
+        || finding.anchor.snapshot_id != reproduction_finding.anchor.snapshot_id
+        || finding.anchor.object_id != reproduction_finding.anchor.object_id
+    {
+        return not_comparable("the later reproduction is not bound to the same bundle, snapshot and object");
+    }
+    let original_run = finding.anchor.run_id.as_ref().and_then(|id| id.as_deref());
+    let reproduction_run = reproduction_finding.anchor.run_id.as_ref().and_then(|id| id.as_deref());
+    let (Some(original_run), Some(reproduction_run)) = (original_run, reproduction_run) else {
+        return not_comparable("the findings do not both identify original runs");
+    };
+    if finding.schema_version == 2 {
+        let original_receipt_run = finding
+            .run_receipt
+            .as_ref()
+            .and_then(|receipt| receipt.as_ref())
+            .and_then(|receipt| receipt.get("runId"))
+            .and_then(Value::as_str);
+        if original_receipt_run != Some(original_run) {
+            return not_comparable("the original finding's receipt does not agree with its original run reference");
+        }
+    }
+    if original_run == reproduction_run {
+        return not_comparable("the later reproduction does not identify a distinct run");
+    }
+    serde_json::json!({
+        "status":"supplied",
+        "runId": reproduction_run,
+        "receiptSummary": evidence["receiptSummary"],
+    })
+}
+
+#[cfg(test)]
+fn review<'a>(
+    bundle: &'a Bundle,
+    bundle_bytes: &[u8],
+    finding_bytes: &[u8],
+) -> Result<ReviewReport<'a>, ReviewError> {
+    review_with_store_id(bundle, bundle_bytes, finding_bytes, None)
+}
+
+#[cfg(test)]
+fn review_with_store_id<'a>(
+    bundle: &'a Bundle,
+    bundle_bytes: &[u8],
+    finding_bytes: &[u8],
+    expected_store_id: Option<&str>,
+) -> Result<ReviewReport<'a>, ReviewError> {
+    review_with_comparison(bundle, bundle_bytes, finding_bytes, expected_store_id, None)
+}
+
+#[cfg(test)]
+fn review_with_reproduction<'a>(
+    bundle: &'a Bundle,
+    bundle_bytes: &[u8],
+    finding_bytes: &[u8],
+    reproduction: Option<(&[u8], Option<&str>)>,
+) -> Result<ReviewReport<'a>, ReviewError> {
+    review_with_comparison(bundle, bundle_bytes, finding_bytes, None, reproduction)
+}
+
+fn review_with_comparison<'a>(
+    bundle: &'a Bundle,
+    bundle_bytes: &[u8],
+    finding_bytes: &[u8],
+    expected_store_id: Option<&str>,
+    reproduction: Option<(&[u8], Option<&str>)>,
+) -> Result<ReviewReport<'a>, ReviewError> {
+    let (input, finding) = normalize_review_input(finding_bytes, expected_store_id)?;
+    let finding_integrity = match &input {
+        FindingInput::Bare(original) => {
+            debug_assert_eq!(*original, finding_bytes);
+            None
+        }
+        FindingInput::StoreEnvelope { bytes, integrity } => {
+            debug_assert!(*integrity == findings::FindingIntegrity::LegacyUnrehashable || !bytes.is_empty());
+            Some(*integrity)
+        }
+    };
+    validate_finding_fields(&finding)?;
+    let anchor = &finding.anchor;
+    let runtime_evidence = runtime_evidence(&finding)?;
     // Verify the handoff bundle before resolving the anchor: identical
     // snapshot/object IDs in a substituted bundle must not produce a report.
     let bundle_verification = match anchor.bundle_sha256.as_deref() {
@@ -1109,6 +1494,7 @@ fn review_with_store_id<'a>(
     } else {
         LinkStatus::DirectLinksFound
     };
+    let later_reproduction = compare_later_reproduction(&finding, reproduction);
     Ok(ReviewReport {
         schema_version: 1,
         version_id: &version.id,
@@ -1121,6 +1507,8 @@ fn review_with_store_id<'a>(
         link_status,
         bundle_verification,
         finding_integrity,
+        runtime_evidence,
+        later_reproduction,
         scope: "Explicit direct bundle links only; runtime, source authenticity and causality are not verified.",
     })
 }
@@ -1215,6 +1603,70 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    if args.len() != 3 && args.len() != 5 {
+        return Err(USAGE.into());
+    }
+    let reproduction_path = if args.len() == 5 {
+        if args[3] != "--reproduction" {
+            return Err(USAGE.into());
+        }
+        Some(Path::new(&args[4]))
+    } else {
+        None
+    };
+    let bundle_path = Path::new(&args[1]);
+    let bundle_bytes = read_bundle(bundle_path)?;
+    let bundle: Bundle = serde_json::from_slice(&bundle_bytes)?;
+    let read_finding = |path: &Path| -> Result<(Vec<u8>, Option<String>), Box<dyn std::error::Error>> {
+        let bytes = fs::read(path).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("could not read {}: {e}", path.display()),
+            )
+        })?;
+        let store_id = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| stem.len() == 64 && stem.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(str::to_owned);
+        Ok((bytes, store_id))
+    };
+    let finding_path = Path::new(&args[2]);
+    let (bytes, expected_store_id) = read_finding(finding_path)?;
+    let reproduction = reproduction_path.map(|path| match read_finding(path) {
+        Ok((bytes, store_id)) => (bytes, store_id, false),
+        Err(_) => (Vec::new(), None, true),
+    });
+    let reproduction_unreadable = reproduction
+        .as_ref()
+        .is_some_and(|(_, _, unreadable)| *unreadable);
+    let reproduction_ref = reproduction
+        .as_ref()
+        .map(|(bytes, store_id, _)| (bytes.as_slice(), store_id.as_deref()));
+    let mut report = review_with_comparison(
+        &bundle,
+        &bundle_bytes,
+        &bytes,
+        expected_store_id.as_deref(),
+        reproduction_ref,
+    )
+    .map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {e}", finding_path.display()),
+        )
+    })?;
+    if reproduction_unreadable {
+        report.later_reproduction = serde_json::json!({
+            "status":"notComparable",
+            "reason":"the later reproduction could not be read"
+        });
+    }
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1272,27 +1724,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string_pretty(&result)?);
             return Ok(());
         }
-        (Some("review"), [_, bundle_path, finding_path]) => {
-            let bundle_bytes = read_bundle(Path::new(bundle_path))?;
-            let bundle: Bundle = serde_json::from_slice(&bundle_bytes)?;
-            let finding_path = Path::new(finding_path);
-            let bytes = fs::read(finding_path).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!("could not read {}: {e}", finding_path.display()),
-                )
-            })?;
-            let expected_store_id = finding_path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .filter(|stem| stem.len() == 64 && stem.chars().all(|c| c.is_ascii_hexdigit()));
-            let report = review_with_store_id(&bundle, &bundle_bytes, &bytes, expected_store_id).map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{}: {e}", finding_path.display()),
-                )
-            })?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+        (Some("review"), _) => {
+            review_command(&args)?;
             return Ok(());
         }
         (Some("scan"), [_, root] | [_, root, _]) => {
@@ -1315,7 +1748,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         (Some("serve"), [_]) | (_, []) => (root.join("examples/demo.bundle.json"), "assembly-demo"),
         (Some("serve"), [_, path]) => (PathBuf::from(path), "read-only"),
-        (Some("validate" | "inspect" | "index" | "impact" | "path" | "review" | "scan"), _) => {
+        (Some("validate" | "inspect" | "index" | "impact" | "path" | "scan"), _) => {
             return Err(USAGE.into())
         }
         (Some(command), _) if command.starts_with('-') => return Err(USAGE.into()),
@@ -1391,6 +1824,17 @@ async fn save_finding(
             .into_response();
     }
     let root = findings::store_root();
+    if let Err(error) = validate_finding_for_save(&body) {
+        return (
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "status": "rejected",
+                "error": error,
+            }))
+            .unwrap(),
+        )
+            .into_response();
+    }
     let bound_digest = serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|finding| {
@@ -1469,7 +1913,16 @@ fn finding_archive_digest(root: &Path, id: &str) -> Result<String, findings::Loa
     Ok(findings::read_finding(root, id, sha256_hex)?.bundle_digest)
 }
 
+#[cfg(test)]
 fn finding_detail_value(root: &Path, id: &str) -> Result<Value, findings::LoadError> {
+    finding_detail_value_with_reproduction(root, id, None)
+}
+
+fn finding_detail_value_with_reproduction(
+    root: &Path,
+    id: &str,
+    reproduction_id: Option<&str>,
+) -> Result<Value, findings::LoadError> {
     let readback = findings::read_finding(root, id, sha256_hex)?;
     match readback.integrity {
         findings::FindingIntegrity::Rehashed if readback.finding_bytes.is_none() => {
@@ -1485,16 +1938,60 @@ fn finding_detail_value(root: &Path, id: &str) -> Result<Value, findings::LoadEr
         _ => {}
     }
     let digest = readback.bundle_digest.clone();
+    let finding_for_evidence: Finding = if let Some(bytes) = &readback.finding_bytes {
+        decode_finding(bytes).map_err(|_| {
+            findings::LoadError::Corrupt("verified finding bytes do not match the finding schema".into())
+        })?
+    } else {
+        decode_finding(&serde_json::to_vec(&readback.finding).map_err(|_| {
+            findings::LoadError::Corrupt("legacy finding does not match the finding schema".into())
+        })?)
+        .map_err(|_| {
+            findings::LoadError::Corrupt("legacy finding does not match the finding schema".into())
+        })?
+    };
+    let runtime = runtime_evidence(&finding_for_evidence).map_err(|error| {
+        findings::LoadError::Corrupt(format!("stored finding receipt is invalid: {error}"))
+    })?;
+    let later = if let Some(reproduction_id) = reproduction_id {
+        if reproduction_id.len() != 64
+            || !reproduction_id.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            serde_json::json!({"status":"notComparable","reason":"the later reproduction ID is not a sha256 hex digest"})
+        } else {
+            match findings::read_finding(root, reproduction_id, sha256_hex) {
+                Ok(reproduction_readback) => {
+                    let bytes = reproduction_readback.finding_bytes.clone().unwrap_or_else(|| {
+                        serde_json::to_vec(&reproduction_readback.envelope).unwrap()
+                    });
+                    compare_later_reproduction(
+                        &finding_for_evidence,
+                        Some((&bytes, Some(reproduction_id))),
+                    )
+                }
+                Err(_) => serde_json::json!({"status":"notComparable","reason":"the later reproduction could not be read"}),
+            }
+        }
+    } else {
+        serde_json::json!({"status":"notSupplied"})
+    };
     let mut value = readback.envelope;
     value["finding"] = readback.finding;
     value["meta"] = readback.meta;
-    value["meta"]["originalBundleAvailable"] =
-        serde_json::json!(findings::verified_archive(root, &digest, sha256_hex).is_ok());
+    let archive_verified = findings::verified_archive(root, &digest, sha256_hex).is_ok();
+    value["meta"]["originalBundleAvailable"] = serde_json::json!(archive_verified);
     value["findingIntegrity"] = serde_json::json!(readback.integrity.as_str());
+    let bundle_verified = finding_for_evidence.anchor.bundle_sha256.is_some() && archive_verified;
+    value["bundleVerification"] = serde_json::json!(if bundle_verified { "verified" } else { "legacyUnverified" });
+    value["runtimeEvidence"] = runtime;
+    value["laterReproduction"] = later;
     Ok(value)
 }
 
-async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
+async fn get_finding(
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+) -> impl IntoResponse {
     if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() != 64 {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -1503,7 +2000,7 @@ async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> im
             .into_response();
     }
     let root = findings::store_root();
-    match finding_detail_value(&root, &id) {
+    match finding_detail_value_with_reproduction(&root, &id, query.get("reproduction").map(String::as_str)) {
         Ok(value) => serde_json::to_string_pretty(&value)
             .unwrap()
             .into_response(),
@@ -1609,7 +2106,7 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::{
-        inspect, read_bundle, review, select_bundle, sha256_hex, validate, BundleSelectionError,
+        inspect, read_bundle, review, review_with_reproduction, select_bundle, sha256_hex, validate, BundleSelectionError,
         ReviewError, MAX_BUNDLE_BYTES,
     };
 
@@ -2321,6 +2818,42 @@ mod tests {
     }
 
     #[test]
+    fn finding_detail_includes_runtime_evidence_from_receipt_bytes() {
+        let root = http_test_root("runtime-detail");
+        let (bundle, digest, _) = http_fixture();
+        let mut finding: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        finding["anchor"]["objectId"] = "target:start".into();
+        finding["anchor"]["bundleSha256"] = digest.clone().into();
+        let bytes = serde_json::to_vec(&finding).unwrap();
+        let id = super::findings::save_finding(&root, &bytes, &digest, &bundle, sha256_hex).unwrap();
+        let detail = super::finding_detail_value(&root, &id).unwrap();
+        assert_eq!(detail["runtimeEvidence"]["status"], "selfReportedConsistent");
+        assert_eq!(detail["bundleVerification"], "verified");
+        assert_eq!(detail["laterReproduction"]["status"], "notSupplied");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finding_detail_compares_explicit_later_reproduction_by_id() {
+        let root = http_test_root("later-detail");
+        let (bundle, digest, _) = http_fixture();
+        let mut a: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        a["anchor"]["objectId"] = "target:start".into();
+        a["anchor"]["bundleSha256"] = digest.clone().into();
+        let mut b = a.clone();
+        b["anchor"]["runId"] = "run-2".into();
+        b["runReceipt"]["runId"] = "run-2".into();
+        let a_id = super::findings::save_finding(&root, &serde_json::to_vec(&a).unwrap(), &digest, &bundle, sha256_hex).unwrap();
+        let b_id = super::findings::save_finding(&root, &serde_json::to_vec(&b).unwrap(), &digest, &bundle, sha256_hex).unwrap();
+        let detail = super::finding_detail_value_with_reproduction(&root, &a_id, Some(&b_id)).unwrap();
+        assert_eq!(detail["laterReproduction"]["status"], "supplied");
+        assert_eq!(detail["laterReproduction"]["runId"], "run-2");
+        let missing = super::finding_detail_value_with_reproduction(&root, &a_id, Some(&"00".repeat(32))).unwrap();
+        assert_eq!(missing["laterReproduction"]["status"], "notComparable");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn finding_bundle_uses_digest_from_verified_anchor_not_cached_meta() {
         let root = http_test_root("bundle-digest");
         let (bundle, digest, finding) = http_fixture();
@@ -2435,11 +2968,240 @@ mod tests {
     }
 
     #[test]
+    fn review_v2_envelope_rejects_duplicate_keys_inside_submitted_receipt() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let valid = String::from_utf8(receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        let duplicated = valid.replacen(
+            "\"kind\":\"assembly-simulation\"",
+            "\"kind\":\"assembly-simulation\",\"kind\":\"assembly-simulation\"",
+            1,
+        );
+        assert_ne!(valid, duplicated);
+        let submitted = duplicated.into_bytes();
+        let id = sha256_hex(&submitted);
+        let envelope = v2_envelope(&submitted, &id, "cached");
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &envelope),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+    }
+
+    #[test]
     fn bare_finding_report_omits_finding_integrity() {
         let (bundle, bundle_bytes) = review_fixture();
         let bare = submitted_review_finding("Bare title");
         let result = serde_json::to_value(review(&bundle, &bundle_bytes, &bare).unwrap()).unwrap();
         assert!(result.get("findingIntegrity").is_none());
+    }
+
+    fn receipt_finding(occupied: serde_json::Value) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":2,
+            "anchor":{"snapshotId":"v1","objectId":"c","runId":"run-1","candidateId":"A"},
+            "runReceipt":{
+                "schemaVersion":1,"kind":"assembly-simulation","provenance":"self-reported-workbench-observation",
+                "capturedAt":"2026-11-25T09:30:00.000Z","runId":"run-1","snapshotId":"v1",
+                "core":[[0,0]],
+                "installed":{"id":"B","cells":[[1,0],[2,0]]},
+                "occupied":occupied,
+                "observations":[
+                    {"candidate":{"id":"A","cells":[[0,0],[1,0]]},"result":"overlap","overlaps":[[0,0]]},
+                    {"candidate":{"id":"B","cells":[[1,0],[2,0]]},"result":"placed","overlaps":[]}
+                ]
+            },
+            "title":"Receipt finding","reproduction":"run","expected":"visible","actual":"hidden"
+        })).unwrap()
+    }
+
+    #[test]
+    fn review_v2_receipt_reports_consistent_runtime_evidence() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let finding = receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]));
+        let result = serde_json::to_value(review(&bundle, &bundle_bytes, &finding).unwrap()).unwrap();
+        assert_eq!(result["runtimeEvidence"]["status"], "selfReportedConsistent");
+        assert_eq!(result["runtimeEvidence"]["runId"], "run-1");
+        assert_eq!(result["runtimeEvidence"]["receiptSummary"]["observationCount"], 2);
+        assert_eq!(result["runtimeEvidence"]["receiptSummary"]["candidateResult"], "overlap");
+    }
+
+    #[test]
+    fn review_v2_receipt_conflict_is_reported_without_failing_review() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let finding = receipt_finding(serde_json::json!([[0,0],[1,0]]));
+        let result = serde_json::to_value(review(&bundle, &bundle_bytes, &finding).unwrap()).unwrap();
+        assert_eq!(result["runtimeEvidence"]["status"], "receiptInconsistent");
+        assert!(result["runtimeEvidence"]["conflicts"].as_array().unwrap().iter().any(|v| v == "/runReceipt/occupied"));
+    }
+
+    #[test]
+    fn receipt_occupancy_is_checked_against_installation_not_observed_candidate() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let mut value: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[2,0]]))).unwrap();
+        value["runReceipt"]["installed"]["cells"] = serde_json::json!([[2,0]]);
+        let result = serde_json::to_value(review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()).unwrap()).unwrap();
+        let conflicts = result["runtimeEvidence"]["conflicts"].as_array().unwrap();
+        assert!(conflicts.iter().any(|v| v == "/runReceipt/installed"));
+        assert!(!conflicts.iter().any(|v| v == "/runReceipt/occupied"));
+    }
+
+    #[test]
+    fn receipt_boundary_coordinates_do_not_overflow_edge_checks() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let mut value: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0]]))).unwrap();
+        value["runReceipt"]["observations"] = serde_json::json!([
+            {"candidate":{"id":"A","cells":[[2147483647,0],[-2147483648,0]]},"result":"no-edge-contact","overlaps":[]}
+        ]);
+        value["runReceipt"].as_object_mut().unwrap().remove("installed");
+        let result = review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(result.runtime_evidence["status"], "selfReportedConsistent");
+    }
+
+    #[test]
+    fn malformed_receipt_timestamp_is_rejected() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let mut value: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        value["runReceipt"]["capturedAt"] = "2026-11-25 09:30:00.000Z".into();
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+        value["runReceipt"]["capturedAt"] = "2026-13-25T09:30:00.000Z".into();
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+    }
+
+    #[test]
+    fn later_reproduction_compares_a_distinct_consistent_run() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let digest = sha256_hex(&bundle_bytes);
+        let mut a: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        a["anchor"]["bundleSha256"] = digest.clone().into();
+        let mut b = a.clone();
+        b["anchor"]["runId"] = "run-2".into();
+        b["runReceipt"]["runId"] = "run-2".into();
+        let report = review_with_reproduction(
+            &bundle,
+            &bundle_bytes,
+            &serde_json::to_vec(&a).unwrap(),
+            Some((&serde_json::to_vec(&b).unwrap(), None)),
+        ).unwrap();
+        let later = serde_json::to_value(&report).unwrap()["laterReproduction"].clone();
+        assert_eq!(later["status"], "supplied");
+        assert_eq!(later["runId"], "run-2");
+        assert_eq!(later["receiptSummary"]["observationCount"], 2);
+    }
+
+    #[test]
+    fn later_reproduction_rejects_original_receipt_run_mismatch() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let digest = sha256_hex(&bundle_bytes);
+        let mut a: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        a["anchor"]["bundleSha256"] = digest.clone().into();
+        a["anchor"]["runId"] = "anchor-run".into();
+        let mut b = a.clone();
+        b["anchor"]["runId"] = "run-1".into();
+        let report = review_with_reproduction(
+            &bundle,
+            &bundle_bytes,
+            &serde_json::to_vec(&a).unwrap(),
+            Some((&serde_json::to_vec(&b).unwrap(), None)),
+        ).unwrap();
+        let later = serde_json::to_value(&report).unwrap()["laterReproduction"].clone();
+        assert_eq!(later["status"], "notComparable");
+    }
+
+    #[test]
+    fn later_reproduction_rejects_same_run_or_inconsistent_receipt_without_changing_a() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let digest = sha256_hex(&bundle_bytes);
+        let mut a: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        a["anchor"]["bundleSha256"] = digest.clone().into();
+        let a_bytes = serde_json::to_vec(&a).unwrap();
+        let same = review_with_reproduction(&bundle, &bundle_bytes, &a_bytes, Some((&a_bytes, None))).unwrap();
+        let later = serde_json::to_value(&same).unwrap()["laterReproduction"].clone();
+        assert_eq!(later["status"], "notComparable");
+
+        let mut b = a.clone();
+        b["anchor"]["runId"] = "run-2".into();
+        b["runReceipt"]["runId"] = "run-2".into();
+        b["runReceipt"]["occupied"] = serde_json::json!([[0,0]]);
+        let report = review_with_reproduction(
+            &bundle,
+            &bundle_bytes,
+            &a_bytes,
+            Some((&serde_json::to_vec(&b).unwrap(), None)),
+        ).unwrap();
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["laterReproduction"]["status"], "notComparable");
+        assert_eq!(value["runtimeEvidence"]["status"], "selfReportedConsistent");
+    }
+
+    #[test]
+    fn positional_finding_or_anchor_arrays_are_rejected() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let mut value: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        let positional_finding = serde_json::json!([
+            value["schemaVersion"].clone(),
+            value["anchor"].clone(),
+            value["title"].clone(),
+            value["reproduction"].clone(),
+            value["expected"].clone(),
+            value["actual"].clone(),
+            value["runReceipt"].clone()
+        ]);
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&positional_finding).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+        let anchor = value["anchor"].as_object().unwrap();
+        let positional_anchor = serde_json::json!([
+            anchor["snapshotId"].clone(), anchor["objectId"].clone(), anchor["runId"].clone(), anchor["candidateId"].clone()
+        ]);
+        value["anchor"] = positional_anchor;
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+    }
+
+    #[test]
+    fn malformed_v2_receipt_is_rejected_before_review() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let mut value: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        value["runReceipt"]["unexpected"] = true.into();
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+        let mut null_receipt_v1: serde_json::Value = serde_json::from_slice(&submitted_review_finding("null receipt")).unwrap();
+        null_receipt_v1["runReceipt"] = serde_json::Value::Null;
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&null_receipt_v1).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+    }
+
+    #[test]
+    fn v1_runtime_evidence_distinguishes_missing_run_from_missing_receipt() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let bare = serde_json::json!({"schemaVersion":1,"anchor":{"snapshotId":"v1","objectId":"c"},"title":"t","reproduction":"r","expected":"e","actual":"a"});
+        let result = serde_json::to_value(review(&bundle,&bundle_bytes,&serde_json::to_vec(&bare).unwrap()).unwrap()).unwrap();
+        assert_eq!(result["runtimeEvidence"]["status"], "notReferenced");
+        let mut run_only = bare.clone();
+        run_only["anchor"]["runId"] = "run-1".into();
+        let result = serde_json::to_value(review(&bundle,&bundle_bytes,&serde_json::to_vec(&run_only).unwrap()).unwrap()).unwrap();
+        assert_eq!(result["runtimeEvidence"]["status"], "receiptUnavailable");
+    }
+
+    #[test]
+    fn save_validation_accepts_wellformed_v2_and_rejects_malformed() {
+        let valid = receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]));
+        assert!(super::validate_finding_for_save(&valid).is_ok());
+        let mut malformed: serde_json::Value = serde_json::from_slice(&valid).unwrap();
+        malformed["runReceipt"]["kind"] = "other".into();
+        assert!(super::validate_finding_for_save(&serde_json::to_vec(&malformed).unwrap()).is_err());
     }
 
     #[test]

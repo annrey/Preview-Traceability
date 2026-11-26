@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { bundleSha256Hex, createFinding } from '../src/finding.ts';
+import { bundleSha256Hex, createFinding, serializeFinding } from '../src/finding.ts';
 
 const anchor = { snapshotId: 'v2', objectId: 'target:cta', runId: 'local-run-001', candidateId: 'A' };
 const input = { title: ' Check overlap clarity ', reproduction: 'Run Auto-assemble.', expected: 'Show the rejection reason.', actual: 'The result needs review.' };
@@ -42,4 +42,25 @@ test('binds the finding to the exact bundle bytes via SHA-256', async () => {
   assert.equal(createFinding({...anchor, bundleSha256: hex}, input).anchor.bundleSha256, hex);
   assert.throws(() => createFinding({...anchor, bundleSha256: 'XYZ'}, input), /Bundle SHA-256/);
   assert.throws(() => createFinding({...anchor, bundleSha256: hex.toUpperCase()}, input), /Bundle SHA-256/);
+});
+
+test('embeds a frozen run receipt as schema v2 and serializes through one byte path',()=>{
+  const receipt={
+    schemaVersion:1,
+    kind:'assembly-simulation',
+    provenance:'self-reported-workbench-observation',
+    capturedAt:'2026-11-25T09:30:00.000Z',
+    runId:'run-a',
+    snapshotId:'v2',
+    core:[[0,0]],
+    installed:{id:'B',cells:[[1,0],[2,0]]},
+    occupied:[[0,0],[1,0],[2,0]],
+    observations:[{candidate:{id:'A',cells:[[0,0],[1,0]]},result:'overlap',overlaps:[[0,0]]}],
+  };
+  const finding=createFinding({...anchor,runId:'run-a'},input,receipt);
+  assert.equal(finding.schemaVersion,2);
+  assert.equal(finding.runReceipt,receipt);
+  const bytes=serializeFinding(finding);
+  assert.equal(bytes,JSON.stringify(finding,null,2)+'\n');
+  assert.equal(bytes,serializeFinding(finding));
 });
