@@ -1231,6 +1231,9 @@ fn normalize_review_input<'a>(
             .as_str()
             .ok_or_else(|| ReviewError::InvalidFinding("stored finding is missing submitted bytes".into()))?;
         let bytes = submitted.as_bytes().to_vec();
+        if findings::reject_duplicate_object_keys(&bytes).is_err() {
+            return Err(invalid_finding_schema());
+        }
         let actual_id = sha256_hex(&bytes);
         let embedded_id = raw["meta"]["findingId"].as_str().ok_or_else(|| {
             ReviewError::InvalidFinding("stored finding is missing its finding ID".into())
@@ -2923,6 +2926,25 @@ mod tests {
             Err(ReviewError::InvalidFinding(_))
         ));
         assert!(super::normalize_review_input(&damaged, Some(&"f".repeat(64))).is_err());
+    }
+
+    #[test]
+    fn review_v2_envelope_rejects_duplicate_keys_inside_submitted_receipt() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let valid = String::from_utf8(receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        let duplicated = valid.replacen(
+            "\"kind\":\"assembly-simulation\"",
+            "\"kind\":\"assembly-simulation\",\"kind\":\"assembly-simulation\"",
+            1,
+        );
+        assert_ne!(valid, duplicated);
+        let submitted = duplicated.into_bytes();
+        let id = sha256_hex(&submitted);
+        let envelope = v2_envelope(&submitted, &id, "cached");
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &envelope),
+            Err(ReviewError::InvalidFinding(_))
+        ));
     }
 
     #[test]
