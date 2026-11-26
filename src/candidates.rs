@@ -274,6 +274,7 @@ pub fn rank_candidates(
 
 
 pub const CANDIDATE_MODEL: &str = "AllMiniLML6V2Q";
+pub const CANDIDATE_MODEL_REVISION: &str = "751bff37182d3f1213fa05d7196b954e230abad9";
 pub const CANDIDATE_EXTRACTOR_VERSION: &str = "7.8.0";
 
 pub fn candidate_model_cache_root(explicit: Option<&str>) -> std::path::PathBuf {
@@ -302,7 +303,11 @@ pub fn download_candidate_model(cache_dir: &std::path::Path) -> Result<String, S
         builder = builder.with_endpoint(endpoint);
     }
     let api = builder.build().map_err(|error| error.to_string())?;
-    let repo = api.model("Xenova/all-MiniLM-L6-v2".to_string());
+    let repo = api.repo(hf_hub::Repo::with_revision(
+        "Xenova/all-MiniLM-L6-v2".to_string(),
+        hf_hub::RepoType::Model,
+        CANDIDATE_MODEL_REVISION.to_string(),
+    ));
     for file in REQUIRED_MODEL_FILES {
         repo.get(file).map_err(|error| format!("could not cache {file}: {error}"))?;
     }
@@ -314,13 +319,7 @@ pub fn download_candidate_model(cache_dir: &std::path::Path) -> Result<String, S
 
 fn cached_model_snapshot(cache_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let repo = cache_dir.join("models--Xenova--all-MiniLM-L6-v2");
-    let revision = std::fs::read_to_string(repo.join("refs").join("main"))
-        .map_err(|error| format!("candidate model cache revision is missing: {error}"))?;
-    let revision = revision.trim();
-    if revision.len() != 40 || !revision.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
-        return Err("candidate model cache revision is malformed".into());
-    }
-    let snapshot = repo.join("snapshots").join(revision);
+    let snapshot = repo.join("snapshots").join(CANDIDATE_MODEL_REVISION);
     if REQUIRED_MODEL_FILES.iter().all(|file| snapshot.join(file).is_file()) {
         Ok(snapshot)
     } else {
@@ -543,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_snapshot_follows_current_revision_ref() {
+    fn cached_snapshot_uses_the_pinned_revision() {
         let root=std::env::temp_dir().join(format!("pt-cache-rev-{}",std::process::id()));
         let repo=root.join("models--Xenova--all-MiniLM-L6-v2");
         let old=repo.join("snapshots").join("oldrev");
@@ -553,8 +552,6 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path,[]).unwrap();
         }
-        std::fs::create_dir_all(repo.join("refs")).unwrap();
-        std::fs::write(repo.join("refs").join("main"),"751bff37182d3f1213fa05d7196b954e230abad9").unwrap();
         std::fs::create_dir_all(&current).unwrap();
         assert!(cached_model_snapshot(&root).is_err());
         std::fs::remove_dir_all(root).ok();
