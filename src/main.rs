@@ -1822,8 +1822,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let scan_path = Path::new(&args[3]);
             let artifact_snapshot = args[2].to_str().ok_or("artifact snapshot must be valid UTF-8")?;
             let scan_snapshot = args[4].to_str().ok_or("scan snapshot must be valid UTF-8")?;
-            let mut artifact: Value = serde_json::from_slice(&read_bundle(artifact_path)?)?;
-            let scan_bundle: Value = serde_json::from_slice(&read_bundle(scan_path)?)?;
+            let artifact_bytes = read_bundle(artifact_path)?;
+            validate(&artifact_bytes).map_err(|error| io::Error::other(format!("invalid artifact bundle: {error}")))?;
+            let scan_bytes = read_bundle(scan_path)?;
+            validate(&scan_bytes).map_err(|error| io::Error::other(format!("invalid scan bundle: {error}")))?;
+            let mut artifact: Value = serde_json::from_slice(&artifact_bytes)?;
+            let scan_bundle: Value = serde_json::from_slice(&scan_bytes)?;
             let artifacts = candidates::artifact_objects(&artifact, artifact_snapshot).map_err(io::Error::other)?;
             let sources = candidates::source_symbols(&scan_bundle, scan_snapshot).map_err(io::Error::other)?;
             let cache = candidates::candidate_model_cache_root(cache_dir);
@@ -1840,7 +1844,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "inputDigest":digest,
             });
             candidates::apply_candidate_edges(&mut artifact, artifact_snapshot, &scan_bundle, scan_snapshot, &ranked, &provenance).map_err(io::Error::other)?;
-            println!("{}", serde_json::to_string_pretty(&artifact)?);
+            let output = serde_json::to_vec_pretty(&artifact)?;
+            validate(&output).map_err(|error| io::Error::other(format!("candidate mapping produced an invalid draft: {error}")))?;
+            println!("{}", String::from_utf8(output)?);
             return Ok(());
         }
         (Some("scan"), [_, root] | [_, root, _]) => {
