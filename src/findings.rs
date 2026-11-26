@@ -89,7 +89,7 @@ fn valid_digest(digest: &str) -> bool {
 /// review must not silently turn two submitted claims into one. The input is
 /// already known to be valid JSON, so this scanner only tracks container
 /// punctuation and decodes object names with serde's string escaping rules.
-fn reject_duplicate_object_keys(bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn reject_duplicate_object_keys(bytes: &[u8]) -> Result<(), String> {
     struct Frame {
         object: bool,
         keys: std::collections::HashSet<String>,
@@ -261,11 +261,11 @@ pub fn save_finding(
     let finding: Value = serde_json::from_slice(finding_bytes)
         .map_err(|e| format!("finding is not valid JSON: {e}"))?;
     reject_duplicate_object_keys(finding_bytes)?;
-    if finding["schemaVersion"].as_u64() != Some(1)
+    if !matches!(finding["schemaVersion"].as_u64(), Some(1 | 2))
         || finding["anchor"]["snapshotId"].as_str().is_none()
         || finding["anchor"]["objectId"].as_str().is_none()
     {
-        return Err("finding must carry schemaVersion 1 and an anchor with snapshotId and objectId".into());
+        return Err("finding must carry schemaVersion 1 or 2 and an anchor with snapshotId and objectId".into());
     }
     validate_anchor(bundle_bytes, &finding)?;
     // A finding bound to a different bundle's digest must not be archived
