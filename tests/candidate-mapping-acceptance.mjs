@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -54,9 +54,12 @@ function assertProvenance(edge) {
 
 const scanJson = run(['scan', 'examples/candidate-mapping-src', expected.scanSnapshot]);
 writeFileSync(scanPath, scanJson);
-const cacheResult = runJson(['cache-candidate-model', '--cache-dir', cache]);
+const wrongHfHome = join(dir, 'wrong-hf-home');
+const cacheResult = runJson(['cache-candidate-model', '--cache-dir', cache], { env: { HF_HOME: wrongHfHome } });
 assert.equal(cacheResult.status, 'cached');
 assert.match(cacheResult.modelRevision, /^[0-9a-f]{40}$/);
+assert.equal(existsSync(join(cache, 'models--Xenova--all-MiniLM-L6-v2')), true);
+assert.equal(existsSync(join(wrongHfHome, 'models--Xenova--all-MiniLM-L6-v2')), false);
 
 const draft = mapWithScan(scanPath, 'draft.json');
 const perObject = {};

@@ -43,7 +43,7 @@ The first prototype is a **local candidate ranker**, not a knowledge graph:
 
 ## 5. Implemented prototype evidence
 
-The implementation uses the Rust [fastembed-rs](https://github.com/Anush008/fastembed-rs) 7.8.0 crate with `AllMiniLML6V2Q` (384-dimensional embeddings), recording the exact cached Hugging Face revision in candidate provenance. `preview-provenance cache-candidate-model` is the only command permitted to download model files; `map-candidates` loads the cached ONNX/tokenizer files through fastembed's user-defined local loader, has no hub download path, and refuses to run when the explicit cache is missing or incomplete. A populated cache is about 23 MiB in the development measurement.
+The implementation uses the Rust [fastembed-rs](https://github.com/Anush008/fastembed-rs) 7.8.0 crate with `AllMiniLML6V2Q` (384-dimensional embeddings), recording the exact cached Hugging Face revision in candidate provenance. `preview-provenance cache-candidate-model` is the only command permitted to download model files, and its explicit cache directory remains authoritative even when `HF_HOME` is set; `map-candidates` loads the cached ONNX/tokenizer files through fastembed's user-defined local loader, has no hub download path, and refuses to run when the explicit cache is missing or incomplete. A populated cache is about 23 MiB in the development measurement.
 
 ```sh
 preview-provenance cache-candidate-model [--cache-dir <dir>]

@@ -256,15 +256,29 @@ pub struct FastEmbedder {
     pub model_revision: String,
 }
 
+const REQUIRED_MODEL_FILES: [&str; 5] = [
+    "onnx/model_quantized.onnx",
+    "tokenizer.json",
+    "config.json",
+    "special_tokens_map.json",
+    "tokenizer_config.json",
+];
+
 pub fn download_candidate_model(cache_dir: &std::path::Path) -> Result<String, String> {
-    let options = fastembed::TextInitOptions::new(fastembed::EmbeddingModel::AllMiniLML6V2Q)
-        .with_cache_dir(cache_dir.to_path_buf());
-    fastembed::TextEmbedding::try_new(options).map_err(|error| error.to_string())?;
-    cached_model_snapshot(cache_dir)?
-        .file_name()
-        .and_then(|revision| revision.to_str())
-        .map(str::to_owned)
-        .ok_or_else(|| "candidate model cache revision is not valid UTF-8".into())
+    let cache = hf_hub::Cache::new(cache_dir.to_path_buf());
+    let mut builder = hf_hub::api::sync::ApiBuilder::from_cache(cache).with_progress(false);
+    if let Ok(endpoint) = std::env::var("HF_ENDPOINT") {
+        builder = builder.with_endpoint(endpoint);
+    }
+    let api = builder.build().map_err(|error| error.to_string())?;
+    let repo = api.model("Xenova/all-MiniLM-L6-v2".to_string());
+    for file in REQUIRED_MODEL_FILES {
+        repo.get(file).map_err(|error| format!("could not cache {file}: {error}"))?;
+    }
+    // Opening the cached files once is part of the explicit cache check: a
+    // corrupt or partially copied cache must not be reported as usable.
+    let embedder = fastembedder(cache_dir)?;
+    Ok(embedder.model_revision)
 }
 
 fn cached_model_snapshot(cache_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -273,16 +287,9 @@ fn cached_model_snapshot(cache_dir: &std::path::Path) -> Result<std::path::PathB
         .join("snapshots");
     let entries = std::fs::read_dir(&snapshots)
         .map_err(|error| format!("candidate model cache is missing: {error}"))?;
-    let required = [
-        "onnx/model_quantized.onnx",
-        "tokenizer.json",
-        "config.json",
-        "special_tokens_map.json",
-        "tokenizer_config.json",
-    ];
     for entry in entries {
         let snapshot = entry.map_err(|error| error.to_string())?.path();
-        if required.iter().all(|file| snapshot.join(file).is_file()) {
+        if REQUIRED_MODEL_FILES.iter().all(|file| snapshot.join(file).is_file()) {
             return Ok(snapshot);
         }
     }
