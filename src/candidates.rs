@@ -223,7 +223,7 @@ pub fn rank_candidates(
     // revisions). Rank destination nodes, not individual links, while keeping
     // the best-scoring link as the provenance-bearing representative.
     let mut best_by_object: Vec<std::collections::BTreeMap<String, (f32, usize)>> = Vec::new();
-    let mut close_within_node_by_object = Vec::new();
+    let mut close_links_by_object: Vec<std::collections::BTreeMap<String, bool>> = Vec::new();
     for object_scores in scores.iter() {
         let mut best = std::collections::BTreeMap::new();
         for (source_index, source) in sources.iter().enumerate() {
@@ -236,15 +236,16 @@ pub fn rank_candidates(
                 })
                 .or_insert((score, source_index));
         }
-        let close_within_node = best.iter().any(|(node_id, (best_score, best_index))| {
-            sources.iter().enumerate().any(|(source_index, source)| {
+        let close_links: std::collections::BTreeMap<String, bool> = best.iter().map(|(node_id, (best_score, best_index))| {
+            let close = sources.iter().enumerate().any(|(source_index, source)| {
                 source.node_id == *node_id
                     && source_index != *best_index
                     && object_scores[source_index] >= MIN_CANDIDATE_SCORE
                     && best_score - object_scores[source_index] <= AMBIGUITY_MARGIN
-            })
-        });
-        close_within_node_by_object.push(close_within_node);
+            });
+            (node_id.clone(), close)
+        }).collect();
+        close_links_by_object.push(close_links);
         best_by_object.push(best);
     }
 
@@ -257,8 +258,8 @@ pub fn rank_candidates(
         pairs.sort_by(|(score_a, index_a), (score_b, index_b)| {
             score_b.total_cmp(score_a).then_with(|| sources[*index_a].node_id.cmp(&sources[*index_b].node_id))
         });
-        let close_alternative = close_within_node_by_object[object_index]
-            || pairs.get(1).is_some_and(|(second_score, _)| {
+        let object_close_links = &close_links_by_object[object_index];
+        let close_alternative = pairs.get(1).is_some_and(|(second_score, _)| {
                 let best = pairs[0].0;
                 *second_score >= MIN_CANDIDATE_SCORE && best - *second_score <= AMBIGUITY_MARGIN
             });
@@ -276,7 +277,7 @@ pub fn rank_candidates(
                     other_object != object_index
                         && other_scores.get(&source.node_id).is_some_and(|(other_score, _)| other_score >= score)
                 }),
-                close_alternative,
+                close_alternative: object_close_links.get(&source.node_id).copied().unwrap_or(false) || close_alternative,
             });
         }
     }
@@ -649,6 +650,30 @@ mod tests {
         let sources=vec![SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"same.ts".into(),symbol:"same".into(),language:None,revision:None}];
         let ranked=rank_candidates(&mut TieEmbedder,&artifacts,&sources,1).unwrap();
         assert!(ranked.iter().all(|candidate| candidate.competing_elsewhere));
+    }
+
+    struct DistantTieEmbedder;
+    impl Embedder for DistantTieEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("winner") || text.contains("object") { vec![1.0, 0.0] }
+                else { vec![0.4, 0.916_515_2] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn close_links_on_a_distant_runner_up_do_not_ambiguate_the_winner() {
+        let artifacts=vec![ArtifactObject{node_id:"a".into(),label:"object".into(),context_label:None,description:None}];
+        let sources=vec![
+            SourceSymbol{node_id:"winner".into(),label:"winner".into(),context_label:None,description:None,path:"winner.ts".into(),symbol:"winner".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"loser".into(),label:"distant one".into(),context_label:None,description:None,path:"one.ts".into(),symbol:"one".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"loser".into(),label:"distant two".into(),context_label:None,description:None,path:"two.ts".into(),symbol:"two".into(),language:None,revision:Some("scan".into())},
+        ];
+        let ranked=rank_candidates(&mut DistantTieEmbedder,&artifacts,&sources,1).unwrap();
+        assert_eq!(ranked.len(),1);
+        assert_eq!(ranked[0].source_node_id,"winner");
+        assert!(!ranked[0].close_alternative);
     }
 
     #[test]
