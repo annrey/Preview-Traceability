@@ -1719,6 +1719,8 @@ fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &
                     "score": edge["mappingCandidate"]["score"],
                     "state": state,
                     "matchedFields": edge["mappingCandidate"]["matchedFields"],
+                    "inputDigest": edge["mappingCandidate"]["inputDigest"],
+                    "modelRevision": edge["mappingCandidate"]["modelRevision"],
                 });
                 if let Some(note) = edge["confirmation"]["note"].as_str() { row["reason"] = note.into(); }
                 row
@@ -1726,9 +1728,16 @@ fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &
             objects.push(serde_json::json!({"objectId":object_id,"candidates":candidates}));
         }
     }
+    let current_digest=provenance["inputDigest"].as_str();
+    let retained=artifact["versions"].as_array().into_iter().flatten()
+        .filter(|v| v["id"].as_str()==Some(artifact_snapshot))
+        .flat_map(|v| v["edges"].as_array().into_iter().flatten())
+        .filter(|e| e.get("mappingCandidate").is_some() && e["mappingCandidate"]["inputDigest"].as_str()!=current_digest)
+        .count();
     serde_json::json!({
         "schemaVersion":1,
         "status":"drafted",
+        "retainedCandidateCount":retained,
         "artifactSnapshot":artifact_snapshot,
         "scanSnapshot":scan_snapshot,
         "outputPath":output_path,

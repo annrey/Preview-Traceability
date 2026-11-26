@@ -206,6 +206,28 @@ for (const input of [artifact, scanPath]) {
   assert.match(overwrite.stderr, /must not overwrite an input bundle/);
 }
 
+// Re-ranking replaces unconfirmed stale candidates, while a confirmed candidate remains
+// visibly tied to the input digest that originally produced it.
+const revisedScan = JSON.parse(scanJson);
+revisedScan.versions[0].nodes.push({
+  id: 'module:zz-extra.ts', kind: 'service', label: 'zz-extra', description: 'extra module',
+  codeLinks: [{ path: 'zz-extra.ts', symbol: 'zz-extra', language: 'typescript', revision: expected.scanSnapshot }],
+});
+const revisedScanPath = join(dir, 'revised-scan.json');
+writeFileSync(revisedScanPath, JSON.stringify(revisedScan));
+const rerankInputPath = join(dir, 'rerank-input.json');
+writeFileSync(rerankInputPath, readFileSync(summaryDraftPath));
+run(['confirm', rerankInputPath, expected.snapshot, 'target:review-draft', expected.mappings['target:review-draft'], '--type', 'calls']);
+const rerankedSummary = JSON.parse(run([
+  'map-candidates', rerankInputPath, expected.snapshot, revisedScanPath, expected.scanSnapshot,
+  '--cache-dir', cache, '--top', String(expected.top), '--out', join(dir, 'reranked-draft.json'), '--format', 'summary',
+]));
+assert.equal(rerankedSummary.retainedCandidateCount, 1);
+const rerankedRows = rerankedSummary.objects.flatMap(object => object.candidates);
+assert.ok(rerankedRows.every(candidate => /^[0-9a-f]{64}$/.test(candidate.inputDigest) && candidate.modelRevision === PINNED_MODEL_REVISION));
+assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest).length, 1);
+assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest)[0].state, 'confirmed');
+
 const zeroProof = spawnSync(binary, ['check-mapping-proof', join(dir, 'draft.json'), expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
 assert.equal(zeroProof.status, 1);
 assert.deepEqual(JSON.parse(zeroProof.stdout).failures, ['zeroConfirmedSourceEdges']);

@@ -461,6 +461,16 @@ pub fn apply_candidate_edges(
         }
     }
     let edges = artifact_version["edges"].as_array_mut().ok_or("artifact snapshot edges must be an array")?;
+    let refresh_objects: BTreeSet<&str> = ranked.iter().map(|candidate| candidate.object_id.as_str()).collect();
+    edges.retain(|edge| {
+        if edge.get("mappingCandidate").is_none() || edge["type"].as_str() != Some("calls") {
+            return true;
+        }
+        if !edge["from"].as_str().is_some_and(|id| refresh_objects.contains(id)) {
+            return true;
+        }
+        edge["confirmation"]["state"].as_str() == Some("confirmed")
+    });
     let edge_key = |edge: &Value| format!("{}\u{1f}{}\u{1f}{}", edge["from"].as_str().unwrap_or(""), edge["to"].as_str().unwrap_or(""), edge["type"].as_str().unwrap_or(""));
     let mut existing_edges: BTreeSet<String> = edges.iter().map(edge_key).collect();
     for mut edge in scan_edges {
