@@ -29,7 +29,8 @@ pub struct RankedCandidate {
     pub revision: Option<String>,
     pub score: f32,
     pub matched_fields: Vec<String>,
-    pub preferred_elsewhere: bool,
+    pub competing_elsewhere: bool,
+    pub close_alternative: bool,
 }
 
 pub trait Embedder {
@@ -217,27 +218,54 @@ pub fn rank_candidates(
     let scores: Vec<Vec<f32>> = object_vectors.iter().map(|object_vector| {
         source_vectors.iter().map(|source_vector| cosine(object_vector, source_vector)).collect()
     }).collect();
+
+    // A destination node may carry several code links (for example across
+    // revisions). Rank destination nodes, not individual links, while keeping
+    // the best-scoring link as the provenance-bearing representative.
+    let mut best_by_object: Vec<std::collections::BTreeMap<String, (f32, usize)>> = Vec::new();
+    for object_scores in scores.iter() {
+        let mut best = std::collections::BTreeMap::new();
+        for (source_index, source) in sources.iter().enumerate() {
+            let score = object_scores[source_index];
+            best.entry(source.node_id.clone())
+                .and_modify(|existing: &mut (f32, usize)| {
+                    if score > existing.0 || (score == existing.0 && source_index < existing.1) {
+                        *existing = (score, source_index);
+                    }
+                })
+                .or_insert((score, source_index));
+        }
+        best_by_object.push(best);
+    }
+
     let mut ranked = Vec::new();
     for (object_index, object) in artifacts.iter().enumerate() {
-        let mut pairs: Vec<(f32, usize)> = scores[object_index].iter().copied().enumerate()
-            .map(|(source_index, score)| (score, source_index))
+        let mut pairs: Vec<(f32, usize)> = best_by_object[object_index]
+            .iter()
+            .map(|(_, (score, source_index))| (*score, *source_index))
             .collect();
         pairs.sort_by(|(score_a, index_a), (score_b, index_b)| {
             score_b.total_cmp(score_a).then_with(|| sources[*index_a].node_id.cmp(&sources[*index_b].node_id))
         });
-        for (score, source_index) in pairs.into_iter().take(top) {
-            let source = &sources[source_index];
+        let close_alternative = pairs.get(1).is_some_and(|(second_score, _)| {
+            let best = pairs[0].0;
+            *second_score >= MIN_CANDIDATE_SCORE && best - *second_score <= AMBIGUITY_MARGIN
+        });
+        for (score, source_index) in pairs.iter().take(top) {
+            let source = &sources[*source_index];
             ranked.push(RankedCandidate {
                 object_id: object.node_id.clone(),
                 source_node_id: source.node_id.clone(),
                 path: source.path.clone(),
                 symbol: source.symbol.clone(),
                 revision: source.revision.clone(),
-                score,
+                score: *score,
                 matched_fields: matched_fields(object, source),
-                preferred_elsewhere: scores.iter().enumerate().any(|(other_object, other_scores)| {
-                    other_object != object_index && other_scores[source_index] > score
+                competing_elsewhere: best_by_object.iter().enumerate().any(|(other_object, other_scores)| {
+                    other_object != object_index
+                        && other_scores.get(&source.node_id).is_some_and(|(other_score, _)| other_score >= score)
                 }),
+                close_alternative,
             });
         }
     }
@@ -394,10 +422,11 @@ pub fn apply_candidate_edges(
     }
     for candidates in by_object.values_mut() {
         candidates.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.source_node_id.cmp(&b.source_node_id)));
-        let best = candidates.first().map(|candidate| candidate.score).unwrap_or(0.0);
-        let close_alternative = candidates.get(1).is_some_and(|candidate| {
-            candidate.score >= MIN_CANDIDATE_SCORE && best - candidate.score <= AMBIGUITY_MARGIN
-        });
+        let close_alternative = candidates.first().is_some_and(|candidate| candidate.close_alternative)
+            || candidates.get(1).is_some_and(|candidate| {
+                let best = candidates[0].score;
+                candidate.score >= MIN_CANDIDATE_SCORE && best - candidate.score <= AMBIGUITY_MARGIN
+            });
         for (index, candidate) in candidates.iter().enumerate() {
             let key = format!("{}\u{1f}{}\u{1f}calls", candidate.object_id, candidate.source_node_id);
             if existing_edges.contains(&key) { continue }
@@ -416,8 +445,8 @@ pub fn apply_candidate_edges(
             let revision_matches = candidate.revision.as_deref() == Some(scan_snapshot);
             let (state, reason) = if !revision_matches {
                 (Some("stale"), format!("source revision {} does not match scan snapshot {scan_snapshot}", candidate.revision.as_deref().unwrap_or("missing")))
-            } else if candidate.preferred_elsewhere {
-                (Some("unresolved"), "source scores higher for another visible object".to_string())
+            } else if candidate.competing_elsewhere {
+                (Some("unresolved"), "source matches another visible object at least as strongly".to_string())
             } else if candidate.score < MIN_CANDIDATE_SCORE {
                 (Some("unresolved"), format!("candidate score {:.3} is below threshold {:.3}", candidate.score, MIN_CANDIDATE_SCORE))
             } else if close_alternative {
@@ -510,7 +539,7 @@ mod tests {
         ];
         let ranked=rank_candidates(&mut CompetitionEmbedder,&artifacts,&sources,1).unwrap();
         let alpha_shared=ranked.iter().find(|candidate| candidate.object_id=="a" && candidate.source_node_id=="shared").unwrap();
-        assert!(alpha_shared.preferred_elsewhere);
+        assert!(alpha_shared.competing_elsewhere);
     }
 
     #[test]
@@ -529,6 +558,49 @@ mod tests {
         std::fs::create_dir_all(&current).unwrap();
         assert!(cached_model_snapshot(&root).is_err());
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn top_one_still_marks_a_close_runner_up_as_ambiguous() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
+        let sources = vec![
+            SourceSymbol{node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"module:a2".into(),label:"alpha copy".into(),context_label:None,description:None,path:"a2.ts".into(),symbol:"alphaCopy".into(),language:None,revision:Some("scan".into())},
+        ];
+        let ranked=rank_candidates(&mut ScriptEmbedder,&artifacts,&sources,1).unwrap();
+        assert_eq!(ranked.len(),1);
+        assert!(ranked[0].close_alternative);
+    }
+
+    struct TieEmbedder;
+    impl Embedder for TieEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
+        }
+    }
+
+    #[test]
+    fn tied_controls_for_one_source_are_competing_even_without_a_winner() {
+        let artifacts=vec![
+            ArtifactObject{node_id:"a".into(),label:"same".into(),context_label:None,description:None},
+            ArtifactObject{node_id:"b".into(),label:"same".into(),context_label:None,description:None},
+        ];
+        let sources=vec![SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"same.ts".into(),symbol:"same".into(),language:None,revision:None}];
+        let ranked=rank_candidates(&mut TieEmbedder,&artifacts,&sources,1).unwrap();
+        assert!(ranked.iter().all(|candidate| candidate.competing_elsewhere));
+    }
+
+    #[test]
+    fn ranking_returns_distinct_destination_nodes_before_using_links() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
+        let sources = vec![
+            SourceSymbol{node_id:"module:multi".into(),label:"multi".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"module:multi".into(),label:"multi".into(),context_label:None,description:None,path:"b.ts".into(),symbol:"beta".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"module:other".into(),label:"other".into(),context_label:None,description:None,path:"c.ts".into(),symbol:"beta".into(),language:None,revision:Some("scan".into())},
+        ];
+        let ranked=rank_candidates(&mut ScriptEmbedder,&artifacts,&sources,2).unwrap();
+        let ids:std::collections::BTreeSet<_>=ranked.iter().map(|candidate| candidate.source_node_id.as_str()).collect();
+        assert_eq!(ids.len(),2);
     }
 
     #[test]
@@ -562,7 +634,7 @@ mod tests {
         ],"edges":[{"from":"module:a","to":"module:b","type":"dependsOn","inferred":true}]}]})
     }
     fn candidate(score: f32, source: &str, revision: &str) -> RankedCandidate {
-        RankedCandidate{object_id:"target:draft".into(),source_node_id:source.into(),path:format!("{source}.ts"),symbol:source.into(),revision:Some(revision.into()),score,matched_fields:vec!["label<->symbol".into()],preferred_elsewhere:false}
+        RankedCandidate{object_id:"target:draft".into(),source_node_id:source.into(),path:format!("{source}.ts"),symbol:source.into(),revision:Some(revision.into()),score,matched_fields:vec!["label<->symbol".into()],competing_elsewhere:false,close_alternative:false}
     }
     fn provenance() -> Value {
         json!({"extractor":"fastembed-rs","extractorVersion":"7.8.0","model":"AllMiniLML6V2Q","modelRevision":"751bff37182d3f1213fa05d7196b954e230abad9","inputDigest":"0".repeat(64)})
@@ -591,7 +663,7 @@ mod tests {
     fn source_preferred_by_another_object_is_not_a_confident_mapping() {
         let mut artifact=artifact_value();
         let mut competing=candidate(0.47,"module:a","scan");
-        competing.preferred_elsewhere=true;
+        competing.competing_elsewhere=true;
         let mut preferred=candidate(0.52,"module:a","scan");
         preferred.object_id="target:ready".into();
         let ranked=vec![competing.clone(),preferred];
