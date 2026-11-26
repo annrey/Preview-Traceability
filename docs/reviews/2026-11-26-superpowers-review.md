@@ -49,7 +49,7 @@
 - **Expectation**：最新提交应赢；过期请求无论成功还是失败都不能改变当前面板状态。`web/src/path-query.ts:21-23` 也明确写明“newest submission wins”。
 - **Trigger**：用户连续提交两个 path 查询；第一个请求未被 AbortError 终止，而是在第二个成功后以普通错误（例如服务器错误、 malformed response、响应不符合 query）reject。
 - **Defect**：`createPathQuery` 只在 fulfillment 分支检查 `id===ticket`（`web/src/path-query.ts:30-37`），rejection 直接传给调用者；调用者只排除 `AbortError`，不检查该 rejection 是否属于当前 ticket（`web/src/views/paths.ts:65-68`）。
-- **Evidence**：我用 `/tmp/stale-path-probe.mjs` 构造“旧请求在新请求成功后 reject”的执行，输出：`stale non-abort rejection reaches view after newer success: stale server failure`。
+- **Evidence**：我用 `/tmp/stale-path-probe.mjs` 构造“旧请求在新请求成功后 reject”的执行，并让 rejection 经过与 view 相同的 non-`AbortError` catch 路径，输出：`stale non-abort rejection reaches view after newer success: stale server failure`。浏览器 DOM 覆写本身未在本轮复现。
 - **Impact**：用户先看到新查询结果，随后可能被旧查询的错误文本覆盖，造成当前对象/路径状态误读。
 - **Refutation checked**：AbortController 通常会让旧请求以 `AbortError` 结束，但这不是协议保证；fetch 已 resolve、body parse 或业务校验失败后， rejection 可以是非 AbortError。现有测试只覆盖 stale success 和 invalidate 后的 success（`web/test/path-query.test.mjs:44-70`），没有覆盖 stale non-Abort rejection。
 - **Remedy**：让 `createPathQuery` 统一包装 success/error outcome，并仅在 `id===ticket` 时交付错误；或返回带 ticket 的 promise/句柄，使 view 能识别陈旧 rejection。增加“旧请求非 Abort 错误晚于新成功到达”的回归测试。
@@ -128,7 +128,7 @@
 | Rust lints | **Verified** | `cargo clippy --locked --all-targets -- -D warnings` exit 0 |
 | Web typecheck/build | **Verified** | `npm --prefix web run build` exit 0 |
 | CLI/HTTP parity | **Verified** | `node tests/cli-http-parity.mjs` exit 0；path、impact、index parity均输出 match |
-| Stale non-Abort path error | **Failed** | `/tmp/stale-path-probe.mjs` 证明旧错误在新成功后仍到达 view 层 |
+| Stale non-Abort path error | **Failed** | `/tmp/stale-path-probe.mjs` 证明旧错误的 promise rejection 在新成功后仍到达 view 使用的 non-`AbortError` 错误处理边界；浏览器 DOM 覆写未在本轮实测。 |
 | Machine-readable validate/failure output | **Failed** | `validate` 输出 `Valid bundle`；失败输出为人读 Rust error |
 | Scan block-comment negative case | **Failed** | 仅含 `/* import './b' */` 的 fixture 仍产生 inferred edge |
 | Browser end-to-end rendering | **Unknown / not run** | 本次未启动 Chrome/UI 测试 |
