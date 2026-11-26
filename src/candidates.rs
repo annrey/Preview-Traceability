@@ -223,6 +223,7 @@ pub fn rank_candidates(
     // revisions). Rank destination nodes, not individual links, while keeping
     // the best-scoring link as the provenance-bearing representative.
     let mut best_by_object: Vec<std::collections::BTreeMap<String, (f32, usize)>> = Vec::new();
+    let mut close_within_node_by_object = Vec::new();
     for object_scores in scores.iter() {
         let mut best = std::collections::BTreeMap::new();
         for (source_index, source) in sources.iter().enumerate() {
@@ -235,6 +236,15 @@ pub fn rank_candidates(
                 })
                 .or_insert((score, source_index));
         }
+        let close_within_node = best.iter().any(|(node_id, (best_score, best_index))| {
+            sources.iter().enumerate().any(|(source_index, source)| {
+                source.node_id == *node_id
+                    && source_index != *best_index
+                    && object_scores[source_index] >= MIN_CANDIDATE_SCORE
+                    && best_score - object_scores[source_index] <= AMBIGUITY_MARGIN
+            })
+        });
+        close_within_node_by_object.push(close_within_node);
         best_by_object.push(best);
     }
 
@@ -247,10 +257,11 @@ pub fn rank_candidates(
         pairs.sort_by(|(score_a, index_a), (score_b, index_b)| {
             score_b.total_cmp(score_a).then_with(|| sources[*index_a].node_id.cmp(&sources[*index_b].node_id))
         });
-        let close_alternative = pairs.get(1).is_some_and(|(second_score, _)| {
-            let best = pairs[0].0;
-            *second_score >= MIN_CANDIDATE_SCORE && best - *second_score <= AMBIGUITY_MARGIN
-        });
+        let close_alternative = close_within_node_by_object[object_index]
+            || pairs.get(1).is_some_and(|(second_score, _)| {
+                let best = pairs[0].0;
+                *second_score >= MIN_CANDIDATE_SCORE && best - *second_score <= AMBIGUITY_MARGIN
+            });
         for (score, source_index) in pairs.iter().take(top) {
             let source = &sources[*source_index];
             ranked.push(RankedCandidate {
@@ -602,6 +613,18 @@ mod tests {
         let sources=vec![SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"same.ts".into(),symbol:"same".into(),language:None,revision:None}];
         let ranked=rank_candidates(&mut TieEmbedder,&artifacts,&sources,1).unwrap();
         assert!(ranked.iter().all(|candidate| candidate.competing_elsewhere));
+    }
+
+    #[test]
+    fn close_links_on_one_destination_node_are_still_ambiguous() {
+        let artifacts=vec![ArtifactObject{node_id:"a".into(),label:"same".into(),context_label:None,description:None}];
+        let sources=vec![
+            SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"one.ts".into(),symbol:"one".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"two.ts".into(),symbol:"two".into(),language:None,revision:Some("scan".into())},
+        ];
+        let ranked=rank_candidates(&mut TieEmbedder,&artifacts,&sources,1).unwrap();
+        assert_eq!(ranked.len(),1);
+        assert!(ranked[0].close_alternative);
     }
 
     #[test]
