@@ -163,6 +163,7 @@ async function serve(bundle, extraEnv = {}) {
   const missingReproduction = JSON.parse(execFileSync(binary, ['review', parityBundle, aPath, '--reproduction', join(dir, 'missing.json')], { encoding: 'utf8' }));
   assert.equal(missingReproduction.runtimeEvidence.status, 'selfReportedConsistent');
   assert.equal(missingReproduction.laterReproduction.status, 'notComparable');
+  assert.match(missingReproduction.laterReproduction.reason, /could not be read/);
 
   const { url, kill } = await serve(parityBundle, { PREVIEW_TRACEABILITY_HOME: join(dir, 'store') });
   try {

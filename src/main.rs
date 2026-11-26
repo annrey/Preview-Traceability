@@ -1634,13 +1634,17 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
     };
     let finding_path = Path::new(&args[2]);
     let (bytes, expected_store_id) = read_finding(finding_path)?;
-    let reproduction = reproduction_path.map(|path| {
-        read_finding(path).unwrap_or((Vec::new(), None))
+    let reproduction = reproduction_path.map(|path| match read_finding(path) {
+        Ok((bytes, store_id)) => (bytes, store_id, false),
+        Err(_) => (Vec::new(), None, true),
     });
+    let reproduction_unreadable = reproduction
+        .as_ref()
+        .is_some_and(|(_, _, unreadable)| *unreadable);
     let reproduction_ref = reproduction
         .as_ref()
-        .map(|(bytes, store_id)| (bytes.as_slice(), store_id.as_deref()));
-    let report = review_with_comparison(
+        .map(|(bytes, store_id, _)| (bytes.as_slice(), store_id.as_deref()));
+    let mut report = review_with_comparison(
         &bundle,
         &bundle_bytes,
         &bytes,
@@ -1653,6 +1657,12 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
             format!("{}: {e}", finding_path.display()),
         )
     })?;
+    if reproduction_unreadable {
+        report.later_reproduction = serde_json::json!({
+            "status":"notComparable",
+            "reason":"the later reproduction could not be read"
+        });
+    }
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
