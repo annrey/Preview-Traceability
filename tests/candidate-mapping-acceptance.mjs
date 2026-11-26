@@ -61,6 +61,13 @@ assert.match(cacheResult.modelRevision, /^[0-9a-f]{40}$/);
 assert.equal(existsSync(join(cache, 'models--Xenova--all-MiniLM-L6-v2')), true);
 assert.equal(existsSync(join(wrongHfHome, 'models--Xenova--all-MiniLM-L6-v2')), false);
 
+// Explicit cache setup repairs a damaged cached tokenizer instead of repeating a cache hit.
+const cachedTokenizer = join(cache, 'models--Xenova--all-MiniLM-L6-v2', 'snapshots', cacheResult.modelRevision, 'tokenizer.json');
+writeFileSync(cachedTokenizer, 'not-json');
+const repaired = runJson(['cache-candidate-model', '--cache-dir', cache]);
+assert.equal(repaired.status, 'cached');
+assert.notEqual(readFileSync(cachedTokenizer, 'utf8'), 'not-json');
+
 const draft = mapWithScan(scanPath, 'draft.json');
 const perObject = {};
 let correctWithinTop = 0;

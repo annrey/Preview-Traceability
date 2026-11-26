@@ -308,13 +308,30 @@ pub fn download_candidate_model(cache_dir: &std::path::Path) -> Result<String, S
         hf_hub::RepoType::Model,
         CANDIDATE_MODEL_REVISION.to_string(),
     ));
-    for file in REQUIRED_MODEL_FILES {
-        repo.get(file).map_err(|error| format!("could not cache {file}: {error}"))?;
+    let download_files = || {
+        for file in REQUIRED_MODEL_FILES {
+            repo.get(file).map_err(|error| format!("could not cache {file}: {error}"))?;
+        }
+        Ok::<(), String>(())
+    };
+    download_files()?;
+    // Opening the cached files once is part of the explicit cache check. A
+    // corrupt cache hit is not repairable through hf-hub's existence check,
+    // so remove only this model repository and download it again once.
+    match fastembedder(cache_dir) {
+        Ok(embedder) => Ok(embedder.model_revision),
+        Err(first_error) => {
+            let model_cache = cache_dir.join("models--Xenova--all-MiniLM-L6-v2");
+            if model_cache.exists() {
+                std::fs::remove_dir_all(&model_cache)
+                    .map_err(|error| format!("could not remove corrupt candidate model cache: {error}"))?;
+            }
+            download_files()?;
+            fastembedder(cache_dir)
+                .map(|embedder| embedder.model_revision)
+                .map_err(|second_error| format!("cached model remained unusable after repair (first: {first_error}; second: {second_error})"))
+        }
     }
-    // Opening the cached files once is part of the explicit cache check: a
-    // corrupt or partially copied cache must not be reported as usable.
-    let embedder = fastembedder(cache_dir)?;
-    Ok(embedder.model_revision)
 }
 
 fn cached_model_snapshot(cache_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
