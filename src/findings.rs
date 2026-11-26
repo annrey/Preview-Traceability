@@ -250,6 +250,110 @@ pub fn load_finding(root: &Path, id: &str) -> Result<Value, LoadError> {
     serde_json::from_slice(&bytes).map_err(|e| LoadError::Corrupt(e.to_string()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindingIntegrity {
+    Rehashed,
+    LegacyUnrehashable,
+}
+
+impl FindingIntegrity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Rehashed => "rehashed",
+            Self::LegacyUnrehashable => "legacy-unrehashable",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct FindingReadback {
+    pub envelope: Value,
+    pub finding: Value,
+    pub meta: Value,
+    pub finding_bytes: Option<Vec<u8>>,
+    pub bundle_digest: String,
+    pub integrity: FindingIntegrity,
+}
+
+fn corrupt(message: impl Into<String>) -> LoadError {
+    LoadError::Corrupt(message.into())
+}
+
+fn digest_for_readback(finding: &Value, meta: &Value) -> String {
+    finding["anchor"]["bundleSha256"]
+        .as_str()
+        .or_else(|| meta["bundleDigest"].as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn derived_meta(finding: &Value, meta: &Value, finding_id: &str, bundle_digest: &str) -> Value {
+    let mut derived = meta.clone();
+    derived["findingId"] = json!(finding_id);
+    derived["bundleDigest"] = json!(bundle_digest);
+    derived["snapshotId"] = finding["anchor"]["snapshotId"].clone();
+    derived["objectId"] = finding["anchor"]["objectId"].clone();
+    derived["title"] = finding["title"].clone();
+    derived
+}
+
+/// Read a stored finding through its integrity contract. Version-2 envelopes
+/// are authoritative only when the exact submitted bytes rehash to both the
+/// lookup key and embedded ID; legacy envelopes predate rehashable bytes and
+/// remain readable with that limit explicit.
+pub fn read_finding(
+    root: &Path,
+    id: &str,
+    sha256: impl Fn(&[u8]) -> String,
+) -> Result<FindingReadback, LoadError> {
+    let envelope = load_finding(root, id)?;
+    if let Some(version) = envelope.get("envelopeVersion") {
+        if version.as_u64() != Some(2) {
+            return Err(corrupt(format!(
+                "unsupported envelope version {}; expected 2",
+                version.as_u64().map(|v| v.to_string()).unwrap_or_else(|| "non-integer".into())
+            )));
+        }
+        let submitted = envelope["submittedJson"]
+            .as_str()
+            .ok_or_else(|| corrupt("version-2 envelope is missing submitted bytes"))?;
+        let finding_bytes = submitted.as_bytes().to_vec();
+        let actual_id = sha256(&finding_bytes);
+        let embedded_id = envelope["meta"]["findingId"]
+            .as_str()
+            .ok_or_else(|| corrupt("version-2 envelope is missing its finding ID"))?;
+        if actual_id != id || embedded_id != actual_id {
+            return Err(corrupt("stored finding bytes do not rehash to their finding ID"));
+        }
+        let finding: Value = serde_json::from_slice(&finding_bytes)
+            .map_err(|_| corrupt("submitted finding bytes cannot be parsed"))?;
+        let bundle_digest = digest_for_readback(&finding, &envelope["meta"]);
+        let meta = derived_meta(&finding, &envelope["meta"], &actual_id, &bundle_digest);
+        return Ok(FindingReadback {
+            envelope,
+            finding,
+            meta,
+            finding_bytes: Some(finding_bytes),
+            bundle_digest,
+            integrity: FindingIntegrity::Rehashed,
+        });
+    }
+    if envelope["finding"].is_object() && envelope["meta"].is_object() {
+        let finding = envelope["finding"].clone();
+        let meta = envelope["meta"].clone();
+        let bundle_digest = digest_for_readback(&finding, &meta);
+        return Ok(FindingReadback {
+            envelope,
+            finding,
+            meta,
+            finding_bytes: None,
+            bundle_digest,
+            integrity: FindingIntegrity::LegacyUnrehashable,
+        });
+    }
+    Err(corrupt("stored finding is neither a supported version-2 envelope nor a legacy envelope"))
+}
+
 /// Err means the store itself cannot be enumerated — a permission or IO
 /// failure is never the same answer as an empty store.
 pub fn list_findings(root: &Path) -> Result<Vec<Value>, String> {
@@ -489,6 +593,102 @@ mod tests {
             .collect();
         assert!(archive_names.iter().any(|name| name == &format!("{digest}.json")));
         assert!(!archive_names.iter().any(|name| name == &format!("{upper}.json")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn readback_rehashes_v2_and_ignores_cached_metadata_drift() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest = sha256(bundle);
+        let submitted = format!(
+            "{{\"schemaVersion\":1,\"anchor\":{{\"snapshotId\":\"v1\",\"objectId\":\"target:start\",\"bundleSha256\":\"{digest}\"}},\"title\":\"Start fails\",\"reproduction\":\"click\",\"expected\":\"starts\",\"actual\":\"fails\"}}"
+        )
+        .into_bytes();
+        let id = save_finding(&root, &submitted, &digest, bundle, sha256).unwrap();
+        let path = findings_dir(&root).join(format!("{id}.json"));
+        let mut envelope: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        envelope["meta"]["title"] = json!("edited cache");
+        envelope["meta"]["snapshotId"] = json!("edited-snapshot");
+        envelope["meta"]["objectId"] = json!("edited-object");
+        envelope["meta"]["bundleDigest"] = json!("00".repeat(32));
+        fs::write(&path, serde_json::to_string_pretty(&envelope).unwrap()).unwrap();
+
+        let readback = read_finding(&root, &id, sha256).unwrap();
+        assert_eq!(readback.integrity, FindingIntegrity::Rehashed);
+        assert_eq!(readback.integrity.as_str(), "rehashed");
+        assert_eq!(readback.envelope["envelopeVersion"], json!(2));
+        assert_eq!(readback.finding_bytes, Some(submitted.clone()));
+        assert_eq!(readback.finding["title"], json!("Start fails"));
+        assert_eq!(readback.meta["snapshotId"], json!("v1"));
+        assert_eq!(readback.meta["objectId"], json!("target:start"));
+        assert_eq!(readback.bundle_digest, digest);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn damaged_v2_submitted_bytes_are_corrupt_not_rescued_by_cache() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest = sha256(bundle);
+        let id = save_finding(&root, &finding(), &digest, bundle, sha256).unwrap();
+        let path = findings_dir(&root).join(format!("{id}.json"));
+        let mut envelope: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        envelope["submittedJson"] = json!(envelope["submittedJson"].as_str().unwrap().replace("Start fails", "Changed claim"));
+        fs::write(&path, serde_json::to_string_pretty(&envelope).unwrap()).unwrap();
+        assert!(matches!(read_finding(&root, &id, sha256), Err(LoadError::Corrupt(_))));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_envelope_is_readable_but_unrehashable() {
+        let root = test_root();
+        let id = "a".repeat(64);
+        let legacy = json!({
+            "finding": {
+                "schemaVersion": 1,
+                "anchor": {"snapshotId": "v1", "objectId": "target:start"},
+                "title": "Legacy title",
+                "reproduction": "click",
+                "expected": "starts",
+                "actual": "fails"
+            },
+            "meta": {
+                "findingId": id,
+                "bundleDigest": "b".repeat(64),
+                "snapshotId": "v1",
+                "objectId": "target:start",
+                "title": "Legacy title"
+            }
+        });
+        fs::create_dir_all(findings_dir(&root)).unwrap();
+        fs::write(
+            findings_dir(&root).join(format!("{id}.json")),
+            serde_json::to_string_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+        let readback = read_finding(&root, &id, sha256).unwrap();
+        assert_eq!(readback.integrity, FindingIntegrity::LegacyUnrehashable);
+        assert_eq!(readback.finding_bytes, None);
+        assert_eq!(readback.finding["title"], json!("Legacy title"));
+        assert_eq!(readback.bundle_digest, "b".repeat(64));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unknown_envelope_version_fails_explicitly() {
+        let root = test_root();
+        let id = "c".repeat(64);
+        fs::create_dir_all(findings_dir(&root)).unwrap();
+        fs::write(
+            findings_dir(&root).join(format!("{id}.json")),
+            serde_json::to_string_pretty(&json!({"envelopeVersion": 99, "meta": {"findingId": id}})).unwrap(),
+        )
+        .unwrap();
+        match read_finding(&root, &id, sha256) {
+            Err(LoadError::Corrupt(error)) => assert!(error.contains("unsupported envelope version"), "{error}"),
+            other => panic!("expected corrupt unsupported envelope, got {other:?}"),
+        }
         let _ = fs::remove_dir_all(&root);
     }
 }
