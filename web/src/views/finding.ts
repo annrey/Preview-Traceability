@@ -1,13 +1,43 @@
-import { type FindingAnchor, type FindingInput, createFinding } from '../finding';
-import { listFindings, loadFinding, saveFinding } from '../finding-store';
+import { receiptForRun, type RunReceipt } from '../assembly';
+import { type FindingAnchor, type FindingInput, createFinding, serializeFinding } from '../finding';
+import { listFindings, loadFinding, saveFinding, type LaterReproduction, type SavedFinding } from '../finding-store';
 import { nodeCaption } from '../graph';
 import { esc } from '../inspector';
 import { type Bundle, state } from '../state';
 import { currentRun, findingEditor, setInspectorTab, ui } from '../shell';
 
 export const findingFields = ['title', 'reproduction', 'expected', 'actual'] as const;
-export type FindingDraft = { input: FindingInput; runId?: string; candidateId?: string };
+export type FindingDraft = { input: FindingInput; runId?: string; candidateId?: string; receipt?: RunReceipt };
 export const findingDrafts = new WeakMap<Bundle, Map<string, FindingDraft>>();
+
+const receiptCells = (cells: unknown) => Array.isArray(cells)
+  ? cells.map(cell => Array.isArray(cell) ? `[${cell[0]}, ${cell[1]}]` : '').join(', ')
+  : '';
+
+function runtimeEvidenceHtml(saved: SavedFinding): string {
+  const runtime = saved.runtimeEvidence;
+  const receipt = saved.finding.runReceipt as RunReceipt | undefined;
+  const observations = receipt?.observations.map(observation => {
+    const result = observation.result === 'overlap'
+      ? `overlap at ${receiptCells(observation.overlaps)}`
+      : observation.result === 'placed'
+        ? 'placed'
+        : 'no edge contact';
+    return `<li>Candidate ${esc(observation.candidate.id)}: ${esc(result)} <code>${esc(receiptCells(observation.candidate.cells))}</code></li>`;
+  }).join('') ?? '';
+  return `<section class="runtime-evidence-panel">
+    <h4>Authoring receipt</h4>
+    <p><strong>${esc(runtime?.status ?? 'unavailable')}</strong>${runtime?.runId ? ` · run <code>${esc(runtime.runId)}</code>` : ''}${saved.bundleVerification ? ` · bundle ${esc(saved.bundleVerification)}` : ''}</p>
+    ${receipt ? `<ol>${observations}</ol><p>Installed: <code>${esc(receipt.installed ? `${receipt.installed.id} ${receiptCells(receipt.installed.cells)}` : 'none')}</code>; occupied: <code>${esc(receiptCells(receipt.occupied))}</code></p>` : ''}
+    ${runtime?.conflicts?.length ? `<p class="warning">Conflicts: ${runtime.conflicts.map(conflict => `<code>${esc(conflict)}</code>`).join(' ')}</p>` : ''}
+    ${runtime?.limits ? `<p class="muted">${esc(runtime.limits)}</p>` : ''}
+  </section>`;
+}
+
+function laterReproductionHtml(later: LaterReproduction | undefined): string {
+  return `<p><strong>${esc(later?.status ?? 'notSupplied')}</strong>${later?.runId ? ` · run <code>${esc(later.runId)}</code>` : ''}${later?.reason ? ` — ${esc(later.reason)}` : ''}</p>`;
+}
+
 
 export function renderFinding() {
   const node = state.version.nodes.find(n => n.id === state.selected);
@@ -33,10 +63,6 @@ export function renderFinding() {
   }
   const draft = drafts.get(draftKey) ?? { input: { title: '', reproduction: '', expected: '', actual: '' } };
   drafts.set(draftKey, draft);
-  if (draft.runId !== run?.id) {
-    delete draft.runId;
-    delete draft.candidateId;
-  }
   const labels = ['Title', 'Steps to reproduce', 'Expected result', 'Actual result'];
   findingEditor.innerHTML = `<div class="finding-card">
     <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
@@ -47,9 +73,9 @@ export function renderFinding() {
       ${findingFields.map((key, i) => `<label>${labels[i]}
         ${key === 'title' ? `<input name="${key}" required>` : `<textarea name="${key}" rows="2" required></textarea>`}
       </label>`).join('')}
-      ${run ? `<label>Local runtime reference <select name="run"><option value="">None</option><option value="${esc(run.id)}">${esc(run.id)}</option></select></label>
-      <label>Candidate (optional) <select name="candidate"><option value="">None</option>${run.observations.map(({ candidate }) => `<option value="${esc(candidate.id)}">Candidate ${esc(candidate.id)}</option>`).join('')}</select></label>
-      <p class="muted">Runtime references do not create a development evidence link.</p>` : ''}
+      ${run || draft.receipt ? `<label>Original runtime reference <select name="run"><option value="">None</option>${draft.receipt ? `<option value="${esc(draft.receipt.runId)}">${esc(draft.receipt.runId)} (frozen receipt)</option>` : ''}${run && run.id !== draft.receipt?.runId ? `<option value="${esc(run.id)}">${esc(run.id)} (current run)</option>` : ''}</select></label>
+      <label>Candidate (optional) <select name="candidate"><option value="">None</option>${(draft.receipt?.observations ?? []).map(({ candidate }) => `<option value="${esc(candidate.id)}">Candidate ${esc(candidate.id)}</option>`).join('')}</select></label>
+      <p class="muted">${draft.receipt ? `Draft references frozen receipt ${esc(draft.receipt.runId)} captured at ${esc(draft.receipt.capturedAt)}. Runtime references do not create a development evidence link.` : 'Select a run to freeze its receipt into this draft. Runtime references do not create a development evidence link.'}</p>` : ''}
       <div class="finding-actions">
         <button type="submit">Download finding JSON</button>
         <button type="button" name="save-workbench">Save to workbench</button>
@@ -68,40 +94,55 @@ export function renderFinding() {
       status.textContent = '';
     };
   }
-  if (run) {
+  if (run || draft.receipt) {
     const runField = form.elements.namedItem('run') as HTMLSelectElement;
     const candidateField = form.elements.namedItem('candidate') as HTMLSelectElement;
     runField.value = draft.runId ?? '';
     candidateField.value = draft.candidateId ?? '';
-    candidateField.disabled = !draft.runId;
+    candidateField.disabled = !draft.receipt;
+    const replaceCandidates = () => {
+      candidateField.innerHTML = `<option value="">None</option>${(draft.receipt?.observations ?? []).map(({ candidate }) => `<option value="${esc(candidate.id)}">Candidate ${esc(candidate.id)}</option>`).join('')}`;
+      candidateField.value = draft.candidateId ?? '';
+      candidateField.disabled = !draft.receipt;
+    };
     runField.onchange = () => {
-      draft.runId = runField.value === run.id ? run.id : undefined;
-      candidateField.disabled = !draft.runId;
-      if (!draft.runId) {
-        draft.candidateId = undefined;
-        candidateField.value = '';
+      const selected = runField.value;
+      if (!selected) {
+        delete draft.runId;
+        delete draft.candidateId;
+        delete draft.receipt;
+      } else if (draft.receipt?.runId === selected) {
+        draft.runId = selected;
+      } else if (run?.id === selected) {
+        draft.receipt = receiptForRun(run);
+        draft.runId = selected;
+        delete draft.candidateId;
       }
-      status.textContent = '';
+      replaceCandidates();
+      status.textContent = draft.receipt ? `Using frozen receipt ${draft.receipt.runId}.` : 'Runtime reference cleared.';
     };
     candidateField.onchange = () => {
-      draft.candidateId = run.observations.some(o => o.candidate.id === candidateField.value) ? candidateField.value : undefined;
+      draft.candidateId = draft.receipt?.observations.some(o => o.candidate.id === candidateField.value) ? candidateField.value : undefined;
       status.textContent = '';
     };
   }
-  form.onsubmit = event => {
-    event.preventDefault();
+  const buildFindingJson = () => {
     for (const key of findingFields) {
       draft.input[key] = (form.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement).value;
     }
     const anchor: FindingAnchor = { snapshotId, objectId: node.id };
     if (state.bundleSha256) anchor.bundleSha256 = state.bundleSha256;
-    if (run && draft.runId === run.id) {
-      anchor.runId = run.id;
+    if (draft.receipt && draft.runId === draft.receipt.runId) {
+      anchor.runId = draft.receipt.runId;
       if (draft.candidateId) anchor.candidateId = draft.candidateId;
     }
+    return serializeFinding(createFinding(anchor, draft.input, draft.receipt && draft.runId === draft.receipt.runId ? draft.receipt : undefined));
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
     try {
-      const finding = createFinding(anchor, draft.input);
-      const blob = new Blob([JSON.stringify(finding, null, 2) + '\n'], { type: 'application/json' });
+      const findingJson = buildFindingJson();
+      const blob = new Blob([findingJson], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const download = document.createElement('a');
       download.href = url;
@@ -116,18 +157,6 @@ export function renderFinding() {
     }
   };
   const saveButton = form.elements.namedItem('save-workbench') as HTMLButtonElement;
-  const buildFinding = () => {
-    for (const key of findingFields) {
-      draft.input[key] = (form.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement).value;
-    }
-    const anchor: FindingAnchor = { snapshotId, objectId: node.id };
-    if (state.bundleSha256) anchor.bundleSha256 = state.bundleSha256;
-    if (run && draft.runId === run.id) {
-      anchor.runId = run.id;
-      if (draft.candidateId) anchor.candidateId = draft.candidateId;
-    }
-    return createFinding(anchor, draft.input);
-  };
   const savedSection = findingEditor.querySelector<HTMLElement>('.saved-findings')!;
   const renderSaved = async () => {
     try {
@@ -154,12 +183,28 @@ export function renderFinding() {
               <p><em>Reproduction:</em> ${esc(String(claims.reproduction ?? ''))}</p>
               <p><em>Expected:</em> ${esc(String(claims.expected ?? ''))}</p>
               <p><em>Actual:</em> ${esc(String(claims.actual ?? ''))}</p>
+              ${runtimeEvidenceHtml(saved)}
+              <section class="later-reproduction-panel"><h4>Later reproduction</h4>${laterReproductionHtml(saved.laterReproduction)}</section>
+              <p><label>Compare stored reproduction ID <input class="reproduction-id-input" spellcheck="false" placeholder="64 hex characters"></label>
+              <button type="button" class="compare-later-reproduction">Compare</button></p>
               <p class="muted">Recorded as supplied — persistence is not verification.</p>
               ${saved.meta.originalBundleAvailable && exportBound
                 ? '<button type="button" class="open-original-finding">Open original object</button>'
                 : `<p class="muted">${saved.meta.originalBundleAvailable ? 'This finding was not bound to exact bundle bytes when exported, so the archive is not a verified original.' : 'Original bundle unavailable — the exact object cannot be reopened.'}</p>`}
             </div>`);
             const detail = row.nextElementSibling;
+            detail?.querySelector<HTMLButtonElement>('.compare-later-reproduction')?.addEventListener('click', async () => {
+              const input = detail.querySelector<HTMLInputElement>('.reproduction-id-input');
+              const panel = detail.querySelector<HTMLElement>('.later-reproduction-panel');
+              if (!input || !panel) return;
+              panel.innerHTML = '<h4>Later reproduction</h4><p class="muted">Comparing…</p>';
+              try {
+                const compared = await loadFinding(row.dataset.id!, input.value.trim());
+                panel.innerHTML = `<h4>Later reproduction</h4>${laterReproductionHtml(compared.laterReproduction)}`;
+              } catch {
+                panel.innerHTML = '<h4>Later reproduction</h4><p><strong>notComparable</strong> — the comparison could not be read</p>';
+              }
+            });
             detail?.querySelector<HTMLButtonElement>('.open-original-finding')?.addEventListener('click', () => {
               const dirty = [...drafts.values()].some(draft => findingFields.some(field => draft.input[field].trim()));
               if (dirty && !window.confirm('Opening the original object reloads this page and discards unsaved finding drafts. Continue?')) return;
@@ -186,7 +231,7 @@ export function renderFinding() {
     status.textContent = '';
     let findingJson: string;
     try {
-      findingJson = JSON.stringify(buildFinding(), null, 2) + '\n';
+      findingJson = buildFindingJson();
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : 'Could not create the finding.';
       return;

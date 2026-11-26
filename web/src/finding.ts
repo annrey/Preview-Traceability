@@ -1,3 +1,5 @@
+import type { RunReceipt } from './assembly';
+
 export type FindingAnchor = {
   snapshotId: string;
   objectId: string;
@@ -15,8 +17,9 @@ export type FindingInput = {
 };
 
 export type Finding = FindingInput & {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   anchor: FindingAnchor;
+  runReceipt?: RunReceipt;
 };
 
 function checked(value: string, label: string, max: number): string {
@@ -39,7 +42,7 @@ export async function bundleSha256Hex(data: BufferSource): Promise<string> {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function createFinding(anchor: FindingAnchor, input: FindingInput): Finding {
+export function createFinding(anchor: FindingAnchor, input: FindingInput, runReceipt?: RunReceipt): Finding {
   const normalized: FindingAnchor = {
     snapshotId: checkedId(anchor.snapshotId, 'Snapshot ID'),
     objectId: checkedId(anchor.objectId, 'Object ID'),
@@ -56,13 +59,24 @@ export function createFinding(anchor: FindingAnchor, input: FindingInput): Findi
     normalized.candidateId = checkedId(anchor.candidateId, 'Candidate ID');
   }
 
+  if (runReceipt) {
+    if (runReceipt.runId !== normalized.runId || runReceipt.snapshotId !== normalized.snapshotId) {
+      throw new Error('The run receipt must match the selected run and snapshot.');
+    }
+  }
+
   // Select fields explicitly: never include an agent log, source excerpt, or whole bundle.
   return {
-    schemaVersion: 1,
+    schemaVersion: runReceipt ? 2 : 1,
     anchor: normalized,
+    ...(runReceipt ? { runReceipt } : {}),
     title: checked(input.title, 'Title', 200),
     reproduction: checked(input.reproduction, 'Reproduction', 4000),
     expected: checked(input.expected, 'Expected behavior', 4000),
     actual: checked(input.actual, 'Actual behavior', 4000),
   };
+}
+
+export function serializeFinding(finding: Finding): string {
+  return JSON.stringify(finding, null, 2) + '\n';
 }

@@ -1910,6 +1910,9 @@ fn finding_detail_value_with_reproduction(
     value["meta"]["originalBundleAvailable"] =
         serde_json::json!(findings::verified_archive(root, &digest, sha256_hex).is_ok());
     value["findingIntegrity"] = serde_json::json!(readback.integrity.as_str());
+    let bundle_verified = finding_for_evidence.anchor.bundle_sha256.is_some()
+        && findings::verified_archive(root, &digest, sha256_hex).is_ok();
+    value["bundleVerification"] = serde_json::json!(if bundle_verified { "verified" } else { "legacyUnverified" });
     value["runtimeEvidence"] = runtime;
     value["laterReproduction"] = later;
     Ok(value)
@@ -2755,6 +2758,7 @@ mod tests {
         let id = super::findings::save_finding(&root, &bytes, &digest, &bundle, sha256_hex).unwrap();
         let detail = super::finding_detail_value(&root, &id).unwrap();
         assert_eq!(detail["runtimeEvidence"]["status"], "selfReportedConsistent");
+        assert_eq!(detail["bundleVerification"], "verified");
         assert_eq!(detail["laterReproduction"]["status"], "notSupplied");
         let _ = std::fs::remove_dir_all(root);
     }

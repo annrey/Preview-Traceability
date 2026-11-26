@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { assemble, fixtureCore, fixtureCandidates, isAssemblySnapshot } from '../src/assembly.ts';
+import { assemble, fixtureCore, fixtureCandidates, isAssemblySnapshot, newRunId, receiptForRun } from '../src/assembly.ts';
 
 test('first run rejects A for overlap and installs edge-adjacent B without moving the core',()=>{
   const run=assemble('test-run','v2');
@@ -45,4 +45,28 @@ test('exact fixture is read-only when imported; the built-in mode enables only v
   assert(!isAssemblySnapshot(null,v2));
   assert(!isAssemblySnapshot('assembly-demo',v1));
   assert(isAssemblySnapshot('assembly-demo',v2));
+});
+
+test('run IDs are fresh UUID-backed values and receipts freeze the exact observation',()=>{
+  const first=newRunId();
+  const second=newRunId();
+  assert.match(first,/^run-[0-9a-f-]{36}$/);
+  assert.notEqual(first,second);
+  const run=assemble(first,'v2',undefined,undefined,'2026-11-25T09:30:00.000Z');
+  const receipt=receiptForRun(run);
+  assert.deepEqual(receipt,{
+    schemaVersion:1,
+    kind:'assembly-simulation',
+    provenance:'self-reported-workbench-observation',
+    capturedAt:'2026-11-25T09:30:00.000Z',
+    runId:first,
+    snapshotId:'v2',
+    core:[[0,0]],
+    installed:{id:'B',cells:[[1,0],[2,0]]},
+    occupied:[[0,0],[1,0],[2,0]],
+    observations:[
+      {candidate:{id:'A',cells:[[0,0],[1,0]]},result:'overlap',overlaps:[[0,0]]},
+      {candidate:{id:'B',cells:[[1,0],[2,0]]},result:'placed',overlaps:[]},
+    ],
+  });
 });

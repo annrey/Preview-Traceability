@@ -1,4 +1,4 @@
-import { assemble, fixtureCore } from '../assembly';
+import { assemble, fixtureCore, newRunId } from '../assembly';
 import { resolveCanvasIntent } from '../canvas';
 import { esc } from '../inspector';
 import { state } from '../state';
@@ -45,7 +45,7 @@ export function wireAssembly() {
   const reset = document.querySelector<HTMLButtonElement>('#reset-assembly')!;
   start.onclick = () => activateCanvas(start.dataset.node, () => {
     if (currentRun()) return;
-    const id = `local-run-${String(++ui.runNumber).padStart(3, '0')}`;
+    const id = newRunId();
     runs.set(state.version.id, assemble(id, state.version.id));
     renderAssembly();
     renderFinding();

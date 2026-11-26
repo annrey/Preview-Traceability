@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { saveFinding } from '../src/finding-store.ts';
+import { loadFinding, saveFinding } from '../src/finding-store.ts';
 
 const findingJson = JSON.stringify({
   schemaVersion: 1,
@@ -69,4 +69,16 @@ test('a lost acknowledgement recovers only through a valid stored envelope', asy
     const outcome = await saveFinding(findingJson);
     assert.equal(outcome.kind, 'saved', 'a valid envelope for the same id settles the write');
   } finally { restore2(); }
+});
+
+test('loading a finding can explicitly request a stored later reproduction', async () => {
+  const urls=[];
+  const restore = mockFetch(async (url) => {
+    urls.push(String(url));
+    return new Response(JSON.stringify({ meta:{findingId:'a'.repeat(64)}, finding:{anchor:{}} }), { status:200 });
+  });
+  try {
+    await loadFinding('a'.repeat(64),'b'.repeat(64));
+    assert.equal(urls[0],`/api/findings/${'a'.repeat(64)}?reproduction=${'b'.repeat(64)}`);
+  } finally { restore(); }
 });

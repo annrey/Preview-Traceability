@@ -8,10 +8,24 @@ export type Observation = {
 export type AssemblyRun = {
   id:string;
   snapshot:string;
+  capturedAt:string;
   core:readonly Cell[];
   installed?:Candidate;
   occupied:readonly Cell[];
   observations:readonly Observation[];
+};
+
+export type RunReceipt = {
+  schemaVersion:1;
+  kind:'assembly-simulation';
+  provenance:'self-reported-workbench-observation';
+  capturedAt:string;
+  runId:string;
+  snapshotId:string;
+  core:Cell[];
+  installed?:Candidate;
+  occupied:Cell[];
+  observations:Observation[];
 };
 
 export const fixtureCore:readonly Cell[]=[[0,0]];
@@ -22,7 +36,7 @@ export const fixtureCandidates:readonly Candidate[]=[
 
 const cellKey=([x,y]:Cell)=>`${x},${y}`;
 
-export function assemble(id:string,snapshot:string,core=fixtureCore,candidates=fixtureCandidates):AssemblyRun{
+export function assemble(id:string,snapshot:string,core=fixtureCore,candidates=fixtureCandidates,capturedAt=new Date().toISOString()):AssemblyRun{
   const coreCells=new Set(core.map(cellKey));
   const observations:Observation[]=[];
   for(const candidate of candidates){
@@ -39,9 +53,35 @@ export function assemble(id:string,snapshot:string,core=fixtureCore,candidates=f
       continue;
     }
     observations.push({candidate,result:'placed',overlaps:[]});
-    return {id,snapshot,core,installed:candidate,occupied:[...core,...candidate.cells],observations};
+    return {id,snapshot,capturedAt,core,installed:candidate,occupied:[...core,...candidate.cells],observations};
   }
-  return {id,snapshot,core,occupied:[...core],observations};
+  return {id,snapshot,capturedAt,core,occupied:[...core],observations};
+}
+
+export function newRunId():string{
+  return `run-${crypto.randomUUID()}`;
+}
+
+const copyCells=(cells:readonly Cell[]):Cell[]=>cells.map(([x,y])=>[x,y]);
+const copyCandidate=(candidate:Candidate):Candidate=>({id:candidate.id,cells:copyCells(candidate.cells)});
+
+export function receiptForRun(run:AssemblyRun):RunReceipt{
+  return {
+    schemaVersion:1,
+    kind:'assembly-simulation',
+    provenance:'self-reported-workbench-observation',
+    capturedAt:run.capturedAt,
+    runId:run.id,
+    snapshotId:run.snapshot,
+    core:copyCells(run.core),
+    ...(run.installed?{installed:copyCandidate(run.installed)}:{}),
+    occupied:copyCells(run.occupied),
+    observations:run.observations.map(observation=>({
+      candidate:copyCandidate(observation.candidate),
+      result:observation.result,
+      overlaps:copyCells(observation.overlaps),
+    })),
+  };
 }
 
 const assemblyNodeIds=[
