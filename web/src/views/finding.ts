@@ -75,7 +75,7 @@ export function renderFinding() {
       </label>`).join('')}
       ${run || draft.receipt ? `<label>Original runtime reference <select name="run"><option value="">None</option>${draft.receipt ? `<option value="${esc(draft.receipt.runId)}">${esc(draft.receipt.runId)} (frozen receipt)</option>` : ''}${run && run.id !== draft.receipt?.runId ? `<option value="${esc(run.id)}">${esc(run.id)} (current run)</option>` : ''}</select></label>
       <label>Candidate (optional) <select name="candidate"><option value="">None</option>${(draft.receipt?.observations ?? []).map(({ candidate }) => `<option value="${esc(candidate.id)}">Candidate ${esc(candidate.id)}</option>`).join('')}</select></label>
-      <p class="muted">${draft.receipt ? `Draft references frozen receipt ${esc(draft.receipt.runId)} captured at ${esc(draft.receipt.capturedAt)}. Runtime references do not create a development evidence link.` : 'Select a run to freeze its receipt into this draft. Runtime references do not create a development evidence link.'}</p>` : ''}
+      <p class="muted runtime-reference-copy">${draft.receipt ? `Draft references frozen receipt ${esc(draft.receipt.runId)} captured at ${esc(draft.receipt.capturedAt)}. Runtime references do not create a development evidence link.` : 'Select a run to freeze its receipt into this draft. Runtime references do not create a development evidence link.'}</p>` : ''}
       <div class="finding-actions">
         <button type="submit">Download finding JSON</button>
         <button type="button" name="save-workbench">Save to workbench</button>
@@ -119,6 +119,12 @@ export function renderFinding() {
         delete draft.candidateId;
       }
       replaceCandidates();
+      const copy = form.querySelector<HTMLElement>('.runtime-reference-copy');
+      if (copy) {
+        copy.textContent = draft.receipt
+          ? `Draft references frozen receipt ${draft.receipt.runId} captured at ${draft.receipt.capturedAt}. Runtime references do not create a development evidence link.`
+          : 'Select a run to freeze its receipt into this draft. Runtime references do not create a development evidence link.';
+      }
       status.textContent = draft.receipt ? `Using frozen receipt ${draft.receipt.runId}.` : 'Runtime reference cleared.';
     };
     candidateField.onchange = () => {
