@@ -70,6 +70,14 @@ where
     Option::<StrictObject<T>>::deserialize(deserializer).map(|o| o.map(|s| s.0))
 }
 
+fn object_required<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: for<'any> Deserialize<'any>,
+{
+    StrictObject::<T>::deserialize(deserializer).map(|strict| strict.0)
+}
+
 fn object_list<'de, D>(deserializer: D) -> Result<Option<Vec<CodeLink>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -124,6 +132,7 @@ struct Bundle {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Finding {
     schema_version: u64,
+    #[serde(deserialize_with = "object_required")]
     anchor: FindingAnchor,
     title: String,
     reproduction: String,
@@ -1169,8 +1178,13 @@ fn validate_finding_fields(finding: &Finding) -> Result<(), ReviewError> {
     Ok(())
 }
 
+
+fn decode_finding(bytes: &[u8]) -> Result<Finding, serde_json::Error> {
+    serde_json::from_slice::<StrictObject<Finding>>(bytes).map(|strict| strict.0)
+}
+
 fn validate_finding_for_save(finding_bytes: &[u8]) -> Result<(), String> {
-    let finding: Finding = serde_json::from_slice(finding_bytes)
+    let finding: Finding = decode_finding(finding_bytes)
         .map_err(|_| "finding does not match the schema".to_string())?;
     validate_finding_fields(&finding).map_err(|e| e.to_string())?;
     runtime_evidence(&finding).map_err(|e| e.to_string())?;
@@ -1211,7 +1225,7 @@ fn normalize_review_input<'a>(
     {
         return Err(invalid_finding_schema());
     }
-    if let Ok(finding) = serde_json::from_slice::<Finding>(finding_bytes) {
+    if let Ok(finding) = decode_finding(finding_bytes) {
         return Ok((FindingInput::Bare(finding_bytes), finding));
     }
     let raw: Value = serde_json::from_slice(finding_bytes).map_err(|e| {
@@ -1247,7 +1261,7 @@ fn normalize_review_input<'a>(
                 "stored finding bytes do not match their finding ID".into(),
             ));
         }
-        let finding = serde_json::from_slice::<Finding>(&bytes)
+        let finding = decode_finding(&bytes)
             .map_err(|_| invalid_finding_schema())?;
         return Ok((
             FindingInput::StoreEnvelope {
@@ -1915,11 +1929,14 @@ fn finding_detail_value_with_reproduction(
     }
     let digest = readback.bundle_digest.clone();
     let finding_for_evidence: Finding = if let Some(bytes) = &readback.finding_bytes {
-        serde_json::from_slice(bytes).map_err(|_| {
+        decode_finding(bytes).map_err(|_| {
             findings::LoadError::Corrupt("verified finding bytes do not match the finding schema".into())
         })?
     } else {
-        serde_json::from_value(readback.finding.clone()).map_err(|_| {
+        decode_finding(&serde_json::to_vec(&readback.finding).map_err(|_| {
+            findings::LoadError::Corrupt("legacy finding does not match the finding schema".into())
+        })?)
+        .map_err(|_| {
             findings::LoadError::Corrupt("legacy finding does not match the finding schema".into())
         })?
     };
@@ -3110,6 +3127,34 @@ mod tests {
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["laterReproduction"]["status"], "notComparable");
         assert_eq!(value["runtimeEvidence"]["status"], "selfReportedConsistent");
+    }
+
+    #[test]
+    fn positional_finding_or_anchor_arrays_are_rejected() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let mut value: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
+        let positional_finding = serde_json::json!([
+            value["schemaVersion"].clone(),
+            value["anchor"].clone(),
+            value["title"].clone(),
+            value["reproduction"].clone(),
+            value["expected"].clone(),
+            value["actual"].clone(),
+            value["runReceipt"].clone()
+        ]);
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&positional_finding).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+        let anchor = value["anchor"].as_object().unwrap();
+        let positional_anchor = serde_json::json!([
+            anchor["snapshotId"].clone(), anchor["objectId"].clone(), anchor["runId"].clone(), anchor["candidateId"].clone()
+        ]);
+        value["anchor"] = positional_anchor;
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
     }
 
     #[test]
