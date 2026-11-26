@@ -182,11 +182,14 @@ async function serve(bundle, extraEnv = {}) {
     const aId = await save(aPath);
     const bId = await save(bPath);
     const compared = await (await fetch(url + '/api/findings/' + aId + '?' + new URLSearchParams({ reproduction: bId }))).json();
+    assert.deepEqual(compared.runtimeEvidence, report.runtimeEvidence);
+    assert.deepEqual(compared.laterReproduction, report.laterReproduction);
     assert.equal(compared.runtimeEvidence.status, 'selfReportedConsistent');
+    assert.equal(compared.runtimeEvidence.runId, 'run-a');
     assert.equal(compared.laterReproduction.status, 'supplied');
     assert.equal(compared.laterReproduction.runId, 'run-b');
     const aloneHttp = await (await fetch(url + '/api/findings/' + aId)).json();
-    assert.equal(aloneHttp.runtimeEvidence.status, report.runtimeEvidence.status);
+    assert.deepEqual(aloneHttp.runtimeEvidence, report.runtimeEvidence);
     assert.equal(aloneHttp.laterReproduction.status, 'notSupplied');
   } finally { kill(); }
   console.log('review: CLI and HTTP agree on receipt evidence and explicit later reproduction.');
