@@ -1821,7 +1821,7 @@ fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<(), 
     if !matches!(decision,"confirmed"|"rejected") { return Err("--decision must be confirmed or rejected".into()) }
     if decision=="rejected" && note.is_none_or(|n|n.trim().is_empty()) { return Err("rejected decisions require a non-empty --note".into()) }
     let lock_path=ledger_path.with_extension("lock");
-    let lock_file=fs::OpenOptions::new().write(true).create(true).open(&lock_path)?;
+    let lock_file=fs::OpenOptions::new().write(true).create(true).truncate(false).open(&lock_path)?;
     lock_file.try_lock().map_err(|error| {
         match error {
             fs::TryLockError::WouldBlock => io::Error::other("ledger is locked by another writer"),
