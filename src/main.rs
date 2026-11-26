@@ -1739,12 +1739,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 return Err(USAGE.into());
             };
-            candidates::download_candidate_model(&cache_dir).map_err(|error| {
+            let model_revision = candidates::download_candidate_model(&cache_dir).map_err(|error| {
                 io::Error::other(format!("could not cache candidate embedding model: {error}"))
             })?;
             println!("{}", serde_json::to_string_pretty(&serde_json::json!({
                 "status":"cached",
                 "model": candidates::CANDIDATE_MODEL,
+                "modelRevision": model_revision,
                 "cacheDir": cache_dir,
             }))?);
             return Ok(());
@@ -1785,6 +1786,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "extractor":"fastembed-rs",
                 "extractorVersion":candidates::CANDIDATE_EXTRACTOR_VERSION,
                 "model":candidates::CANDIDATE_MODEL,
+                "modelRevision":embedder.model_revision,
                 "inputDigest":digest,
             });
             candidates::apply_candidate_edges(&mut artifact, artifact_snapshot, &scan_bundle, scan_snapshot, &ranked, &provenance).map_err(io::Error::other)?;

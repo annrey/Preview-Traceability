@@ -45,6 +45,7 @@ function assertProvenance(edge) {
   const candidate = edge.mappingCandidate;
   assert.equal(candidate.extractor, 'fastembed-rs');
   assert.equal(candidate.model, 'AllMiniLML6V2Q');
+  assert.match(candidate.modelRevision, /^[0-9a-f]{40}$/);
   assert.match(candidate.inputDigest, /^[0-9a-f]{64}$/);
   assert.equal(typeof candidate.score, 'number');
   assert.ok(Array.isArray(candidate.matchedFields));
@@ -54,6 +55,7 @@ const scanJson = run(['scan', 'examples/candidate-mapping-src', expected.scanSna
 writeFileSync(scanPath, scanJson);
 const cacheResult = runJson(['cache-candidate-model', '--cache-dir', cache]);
 assert.equal(cacheResult.status, 'cached');
+assert.match(cacheResult.modelRevision, /^[0-9a-f]{40}$/);
 
 const draft = mapWithScan(scanPath, 'draft.json');
 const perObject = {};
@@ -128,6 +130,7 @@ assert.equal(impact.candidates.some(item => item.id === 'target:review-draft'), 
 const report = {
   status: 'measured',
   model: 'AllMiniLML6V2Q',
+  modelRevision: cacheResult.modelRevision,
   precisionAt3,
   correctWithinTop,
   objectsMeasured: Object.keys(expected.mappings).length,

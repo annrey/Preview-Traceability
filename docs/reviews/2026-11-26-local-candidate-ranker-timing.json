@@ -3,6 +3,7 @@
   "date": "2026-11-26",
   "fixture": "examples/candidate-mapping-src plus examples/captured-orders.bundle.json",
   "model": "fastembed-rs 7.8.0 / AllMiniLML6V2Q",
+  "modelRevision": "751bff37182d3f1213fa05d7196b954e230abad9",
   "method": {
     "cache": "cache-candidate-model completed once before measurement and is excluded as explicit one-time setup",
     "withRankerFloorMs": "scan + map-candidates + confirm for one correct synthetic link; map-candidates median over five warm-cache runs",

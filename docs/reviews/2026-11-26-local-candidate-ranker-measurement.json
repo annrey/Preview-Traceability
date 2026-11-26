@@ -1,6 +1,7 @@
 {
   "status": "measured",
   "model": "AllMiniLML6V2Q",
+  "modelRevision": "751bff37182d3f1213fa05d7196b954e230abad9",
   "precisionAt3": 1,
   "correctWithinTop": 2,
   "objectsMeasured": 2,

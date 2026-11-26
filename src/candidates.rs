@@ -253,14 +253,18 @@ pub fn candidate_model_cache_root(explicit: Option<&str>) -> std::path::PathBuf 
 
 pub struct FastEmbedder {
     model: fastembed::TextEmbedding,
+    pub model_revision: String,
 }
 
-pub fn download_candidate_model(cache_dir: &std::path::Path) -> Result<(), String> {
+pub fn download_candidate_model(cache_dir: &std::path::Path) -> Result<String, String> {
     let options = fastembed::TextInitOptions::new(fastembed::EmbeddingModel::AllMiniLML6V2Q)
         .with_cache_dir(cache_dir.to_path_buf());
-    fastembed::TextEmbedding::try_new(options)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    fastembed::TextEmbedding::try_new(options).map_err(|error| error.to_string())?;
+    cached_model_snapshot(cache_dir)?
+        .file_name()
+        .and_then(|revision| revision.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| "candidate model cache revision is not valid UTF-8".into())
 }
 
 fn cached_model_snapshot(cache_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -303,7 +307,12 @@ pub fn fastembedder(cache_dir: &std::path::Path) -> Result<FastEmbedder, String>
         model_files,
         fastembed::InitOptionsUserDefined::new(),
     ).map_err(|error| error.to_string())?;
-    Ok(FastEmbedder { model })
+    let model_revision = snapshot
+        .file_name()
+        .and_then(|revision| revision.to_str())
+        .unwrap_or("unknown")
+        .to_string();
+    Ok(FastEmbedder { model, model_revision })
 }
 
 impl Embedder for FastEmbedder {
