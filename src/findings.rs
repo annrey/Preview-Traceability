@@ -251,7 +251,8 @@ pub fn load_finding(root: &Path, id: &str) -> Result<Value, LoadError> {
     serde_json::from_slice(&bytes).map_err(|e| LoadError::Corrupt(e.to_string()))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FindingIntegrity {
     Rehashed,
     LegacyUnrehashable,
