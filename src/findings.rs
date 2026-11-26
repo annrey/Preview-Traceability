@@ -196,20 +196,24 @@ pub fn save_finding(
     // A finding bound to a different bundle's digest must not be archived
     // against this one — the archived bytes would fail its own digest check.
     if let Some(bound) = finding["anchor"]["bundleSha256"].as_str() {
-        if bound != bundle_digest {
+        if !bound.eq_ignore_ascii_case(bundle_digest) {
             return Err(
                 "finding is bound to a different bundle digest; load that bundle before saving it"
                     .into(),
             );
         }
     }
-    archive_bundle(root, bundle_digest, bundle_bytes).map_err(|e| e.to_string())?;
+    let normalized_digest = bundle_digest.to_ascii_lowercase();
+    archive_bundle(root, &normalized_digest, bundle_bytes).map_err(|e| e.to_string())?;
     let id = sha256(finding_bytes);
+    let submitted_json = String::from_utf8(finding_bytes.to_vec())
+        .map_err(|_| "finding bytes must be valid UTF-8".to_string())?;
     let envelope = json!({
-        "finding": finding,
+        "envelopeVersion": 2,
+        "submittedJson": submitted_json,
         "meta": {
             "findingId": id,
-            "bundleDigest": bundle_digest,
+            "bundleDigest": normalized_digest,
             "snapshotId": finding["anchor"]["snapshotId"],
             "objectId": finding["anchor"]["objectId"],
             "title": finding["title"],
@@ -336,7 +340,8 @@ mod tests {
         assert_eq!(first, second, "same finding bytes land on the same ID");
         assert_eq!(archived_bundle(&root, &digest).as_deref(), Ok(&bundle[..]));
         let loaded = load_finding(&root, &first).unwrap();
-        assert_eq!(loaded["finding"]["title"], json!("Start fails"));
+        let round_tripped: Value = serde_json::from_str(loaded["submittedJson"].as_str().unwrap()).unwrap();
+        assert_eq!(round_tripped["title"], json!("Start fails"));
         let list = list_findings(&root).unwrap();
         assert_eq!(list.len(), 1, "a retried save never duplicates the finding");
         assert_eq!(list[0]["bundleDigest"], json!(digest));
@@ -398,6 +403,92 @@ mod tests {
             verified_archive(&root, &digest, sha256),
             Err(VerifiedArchive::DigestMismatch)
         ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn new_envelope_preserves_exact_submitted_bytes() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest = sha256(bundle);
+        let submitted = concat!(
+            "{\r\n",
+            "  \"schemaVersion\": 1,\r\n",
+            "  \"anchor\": {\"snapshotId\": \"v1\", \"objectId\": \"target:start\"},\r\n",
+            "  \"title\": \"Start \\u2026 fails\",\r\n",
+            "  \"reproduction\": \"click\",\r\n",
+            "  \"expected\": \"starts\",\r\n",
+            "  \"actual\": \"fails\"\r\n",
+            "}\n",
+        )
+        .as_bytes()
+        .to_vec();
+        let id = save_finding(&root, &submitted, &digest, bundle, sha256).unwrap();
+        let envelope = load_finding(&root, &id).unwrap();
+        assert_eq!(envelope["envelopeVersion"], json!(2));
+        assert_eq!(
+            envelope["submittedJson"].as_str().unwrap().as_bytes(),
+            submitted.as_slice()
+        );
+        assert_eq!(envelope["meta"]["findingId"], json!(sha256(&submitted)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn byte_equivalent_json_with_different_whitespace_gets_distinct_ids() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest = sha256(bundle);
+        let compact = br#"{"schemaVersion":1,"anchor":{"snapshotId":"v1","objectId":"target:start"},"title":"Start fails","reproduction":"click","expected":"starts","actual":"fails"}"#.to_vec();
+        let pretty = concat!(
+            "{\n",
+            "  \"schemaVersion\": 1,\n",
+            "  \"anchor\": { \"snapshotId\": \"v1\", \"objectId\": \"target:start\" },\n",
+            "  \"title\": \"Start fails\",\n",
+            "  \"reproduction\": \"click\",\n",
+            "  \"expected\": \"starts\",\n",
+            "  \"actual\": \"fails\"\n",
+            "}\n",
+        )
+        .as_bytes()
+        .to_vec();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&compact).unwrap(),
+            serde_json::from_slice::<Value>(&pretty).unwrap()
+        );
+        let compact_id = save_finding(&root, &compact, &digest, bundle, sha256).unwrap();
+        let pretty_id = save_finding(&root, &pretty, &digest, bundle, sha256).unwrap();
+        assert_ne!(compact_id, pretty_id);
+        for (id, original) in [(compact_id, compact), (pretty_id, pretty)] {
+            let envelope = load_finding(&root, &id).unwrap();
+            assert_eq!(
+                envelope["submittedJson"].as_str().unwrap().as_bytes(),
+                original.as_slice()
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mixed_case_bound_digest_uses_same_archive_key_without_rewriting_bytes() {
+        let root = test_root();
+        let bundle = br#"{"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}"#;
+        let digest = sha256(bundle);
+        let upper = digest.to_ascii_uppercase();
+        let submitted = format!(
+            "{{\"schemaVersion\":1,\"anchor\":{{\"snapshotId\":\"v1\",\"objectId\":\"target:start\",\"bundleSha256\":\"{upper}\"}},\"title\":\"Start fails\",\"reproduction\":\"click\",\"expected\":\"starts\",\"actual\":\"fails\"}}"
+        )
+        .into_bytes();
+        let id = save_finding(&root, &submitted, &digest, bundle, sha256).unwrap();
+        let envelope = load_finding(&root, &id).unwrap();
+        let round_tripped = envelope["submittedJson"].as_str().unwrap();
+        assert!(round_tripped.contains(&upper));
+        let archive_names: Vec<String> = fs::read_dir(bundles_dir(&root))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(archive_names.iter().any(|name| name == &format!("{digest}.json")));
+        assert!(!archive_names.iter().any(|name| name == &format!("{upper}.json")));
         let _ = fs::remove_dir_all(&root);
     }
 }
