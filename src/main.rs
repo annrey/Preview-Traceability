@@ -176,6 +176,8 @@ struct ReviewReport<'a> {
     unconfirmed_record_ids: BTreeSet<&'a str>,
     link_status: LinkStatus,
     bundle_verification: BundleVerification,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finding_integrity: Option<findings::FindingIntegrity>,
     scope: &'static str,
 }
 
@@ -872,42 +874,108 @@ fn inspect(bundle: &Value, version_id: &str, object_id: &str) -> Result<Value, S
     }))
 }
 
+enum FindingInput<'a> {
+    Bare(&'a [u8]),
+    StoreEnvelope {
+        bytes: Vec<u8>,
+        integrity: findings::FindingIntegrity,
+    },
+}
+
+fn invalid_finding_schema() -> ReviewError {
+    // The serde detail is deliberately dropped: it echoes the finding's own
+    // field names and values back, and a finding is private content.
+    ReviewError::InvalidFinding("finding does not match the schema".into())
+}
+
+fn normalize_review_input<'a>(
+    finding_bytes: &'a [u8],
+    expected_store_id: Option<&str>,
+) -> Result<(FindingInput<'a>, Finding), ReviewError> {
+    if let Ok(finding) = serde_json::from_slice::<Finding>(finding_bytes) {
+        return Ok((FindingInput::Bare(finding_bytes), finding));
+    }
+    let raw: Value = serde_json::from_slice(finding_bytes).map_err(|e| {
+        ReviewError::InvalidFinding(format!(
+            "finding does not match the schema (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
+    })?;
+    if let Some(version) = raw.get("envelopeVersion") {
+        if version.as_u64() != Some(2) {
+            return Err(ReviewError::InvalidFinding(
+                "unsupported finding envelope version".into(),
+            ));
+        }
+        let submitted = raw["submittedJson"]
+            .as_str()
+            .ok_or_else(|| ReviewError::InvalidFinding("stored finding is missing submitted bytes".into()))?;
+        let bytes = submitted.as_bytes().to_vec();
+        let actual_id = sha256_hex(&bytes);
+        let embedded_id = raw["meta"]["findingId"].as_str().ok_or_else(|| {
+            ReviewError::InvalidFinding("stored finding is missing its finding ID".into())
+        })?;
+        let id_matches = embedded_id.eq_ignore_ascii_case(&actual_id)
+            && expected_store_id
+                .map(|expected| expected.eq_ignore_ascii_case(&actual_id))
+                .unwrap_or(true);
+        if !id_matches {
+            return Err(ReviewError::InvalidFinding(
+                "stored finding bytes do not match their finding ID".into(),
+            ));
+        }
+        let finding = serde_json::from_slice::<Finding>(&bytes)
+            .map_err(|_| invalid_finding_schema())?;
+        return Ok((
+            FindingInput::StoreEnvelope {
+                bytes,
+                integrity: findings::FindingIntegrity::Rehashed,
+            },
+            finding,
+        ));
+    }
+    if raw.get("finding").is_some()
+        && raw.get("meta").is_some()
+        && raw.get("schemaVersion").is_none()
+    {
+        let finding = serde_json::from_value(raw["finding"].clone())
+            .map_err(|_| invalid_finding_schema())?;
+        return Ok((
+            FindingInput::StoreEnvelope {
+                bytes: Vec::new(),
+                integrity: findings::FindingIntegrity::LegacyUnrehashable,
+            },
+            finding,
+        ));
+    }
+    Err(invalid_finding_schema())
+}
+
+#[cfg(test)]
 fn review<'a>(
     bundle: &'a Bundle,
     bundle_bytes: &[u8],
     finding_bytes: &[u8],
 ) -> Result<ReviewReport<'a>, ReviewError> {
-    // Direct parse first: duplicate keys and unknown fields are strict
-    // failures, never silently collapsed. A stored-finding envelope
-    // ({finding, meta}) unwraps to the finding it carries — a reviewer
-    // opening the store file directly must not be rejected for the
-    // container shape. Envelopes are machine-written from bytes already
-    // validated at save time.
-    let finding: Finding = match serde_json::from_slice::<Finding>(finding_bytes) {
-        Ok(finding) => finding,
-        Err(_) => {
-            let raw: serde_json::Value = serde_json::from_slice(finding_bytes).map_err(|e| {
-                ReviewError::InvalidFinding(format!(
-                    "finding does not match the schema (line {}, column {})",
-                    e.line(),
-                    e.column()
-                ))
-            })?;
-            if raw.get("finding").is_some()
-                && raw.get("meta").is_some()
-                && raw.get("schemaVersion").is_none()
-            {
-                serde_json::from_value(raw["finding"].clone()).map_err(|_| {
-                    // The serde detail is deliberately dropped: it echoes the
-                    // finding's own field names and values back, and a finding
-                    // is private content.
-                    ReviewError::InvalidFinding("finding does not match the schema".into())
-                })?
-            } else {
-                return Err(ReviewError::InvalidFinding(
-                    "finding does not match the schema".into(),
-                ));
-            }
+    review_with_store_id(bundle, bundle_bytes, finding_bytes, None)
+}
+
+fn review_with_store_id<'a>(
+    bundle: &'a Bundle,
+    bundle_bytes: &[u8],
+    finding_bytes: &[u8],
+    expected_store_id: Option<&str>,
+) -> Result<ReviewReport<'a>, ReviewError> {
+    let (input, finding) = normalize_review_input(finding_bytes, expected_store_id)?;
+    let finding_integrity = match &input {
+        FindingInput::Bare(original) => {
+            debug_assert_eq!(*original, finding_bytes);
+            None
+        }
+        FindingInput::StoreEnvelope { bytes, integrity } => {
+            debug_assert!(*integrity == findings::FindingIntegrity::LegacyUnrehashable || !bytes.is_empty());
+            Some(*integrity)
         }
     };
     if finding.schema_version != 1 {
@@ -1052,6 +1120,7 @@ fn review<'a>(
         unconfirmed_record_ids,
         link_status,
         bundle_verification,
+        finding_integrity,
         scope: "Explicit direct bundle links only; runtime, source authenticity and causality are not verified.",
     })
 }
@@ -1213,7 +1282,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     format!("could not read {}: {e}", finding_path.display()),
                 )
             })?;
-            let report = review(&bundle, &bundle_bytes, &bytes).map_err(|e| {
+            let expected_store_id = finding_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .filter(|stem| stem.len() == 64 && stem.chars().all(|c| c.is_ascii_hexdigit()));
+            let report = review_with_store_id(&bundle, &bundle_bytes, &bytes, expected_store_id).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("{}: {e}", finding_path.display()),
@@ -1282,6 +1355,21 @@ async fn loopback_host_guard(
     }
 }
 
+fn save_bundle_source(
+    state: &ServerState,
+    root: &Path,
+    bound_digest: Option<String>,
+) -> Result<(String, Vec<u8>), findings::VerifiedArchive> {
+    match bound_digest {
+        Some(bound) if !bound.eq_ignore_ascii_case(&state.sha256) => {
+            let normalized = bound.to_ascii_lowercase();
+            findings::verified_archive(root, &normalized, sha256_hex)
+                .map(|bytes| (normalized, bytes))
+        }
+        _ => Ok((state.sha256.clone(), state.bytes.to_vec())),
+    }
+}
+
 async fn save_finding(
     State(state): State<ServerState>,
     headers: axum::http::HeaderMap,
@@ -1310,37 +1398,31 @@ async fn save_finding(
                 .as_str()
                 .map(str::to_string)
         });
-    let (bundle_digest, bundle_bytes) =
-        if let Some(bound) = bound_digest.filter(|digest| digest != &state.sha256) {
-            match findings::verified_archive(&root, &bound, sha256_hex) {
-                Ok(bytes) => (bound, bytes),
-                Err(error) => {
-                    let error = match error {
-                        findings::VerifiedArchive::Missing => {
-                            "finding is bound to original bundle bytes that are not archived"
-                                .to_string()
-                        }
-                        findings::VerifiedArchive::DigestMismatch => {
-                            "archived original bundle bytes do not match their digest".to_string()
-                        }
-                        findings::VerifiedArchive::Unreadable(error) => {
-                            format!("archived original bundle exists but cannot be read: {error}")
-                        }
-                    };
-                    return (
-                        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "status": "rejected",
-                            "error": error,
-                        }))
-                        .unwrap(),
-                    )
-                        .into_response();
+    let (bundle_digest, bundle_bytes) = match save_bundle_source(&state, &root, bound_digest) {
+        Ok(selected) => selected,
+        Err(error) => {
+            let error = match error {
+                findings::VerifiedArchive::Missing => {
+                    "finding is bound to original bundle bytes that are not archived".to_string()
                 }
-            }
-        } else {
-            (state.sha256.clone(), state.bytes.to_vec())
-        };
+                findings::VerifiedArchive::DigestMismatch => {
+                    "archived original bundle bytes do not match their digest".to_string()
+                }
+                findings::VerifiedArchive::Unreadable(error) => {
+                    format!("archived original bundle exists but cannot be read: {error}")
+                }
+            };
+            return (
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "status": "rejected",
+                    "error": error,
+                }))
+                .unwrap(),
+            )
+                .into_response();
+        }
+    };
     match findings::save_finding(&root, &body, &bundle_digest, &bundle_bytes, sha256_hex) {
         Ok(id) => (
             axum::http::StatusCode::OK,
@@ -1383,6 +1465,35 @@ async fn list_findings() -> impl IntoResponse {
     }
 }
 
+fn finding_archive_digest(root: &Path, id: &str) -> Result<String, findings::LoadError> {
+    Ok(findings::read_finding(root, id, sha256_hex)?.bundle_digest)
+}
+
+fn finding_detail_value(root: &Path, id: &str) -> Result<Value, findings::LoadError> {
+    let readback = findings::read_finding(root, id, sha256_hex)?;
+    match readback.integrity {
+        findings::FindingIntegrity::Rehashed if readback.finding_bytes.is_none() => {
+            return Err(findings::LoadError::Corrupt(
+                "verified finding readback lost its submitted bytes".into(),
+            ));
+        }
+        findings::FindingIntegrity::LegacyUnrehashable if readback.finding_bytes.is_some() => {
+            return Err(findings::LoadError::Corrupt(
+                "legacy finding readback invented submitted bytes".into(),
+            ));
+        }
+        _ => {}
+    }
+    let digest = readback.bundle_digest.clone();
+    let mut value = readback.envelope;
+    value["finding"] = readback.finding;
+    value["meta"] = readback.meta;
+    value["meta"]["originalBundleAvailable"] =
+        serde_json::json!(findings::verified_archive(root, &digest, sha256_hex).is_ok());
+    value["findingIntegrity"] = serde_json::json!(readback.integrity.as_str());
+    Ok(value)
+}
+
 async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> impl IntoResponse {
     if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.len() != 64 {
         return (
@@ -1392,19 +1503,10 @@ async fn get_finding(axum::extract::Path(id): axum::extract::Path<String>) -> im
             .into_response();
     }
     let root = findings::store_root();
-    match findings::load_finding(&root, &id) {
-        Ok(envelope) => {
-            let digest = envelope["meta"]["bundleDigest"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            let mut value = envelope;
-            value["meta"]["originalBundleAvailable"] =
-                serde_json::json!(findings::verified_archive(&root, &digest, sha256_hex).is_ok());
-            serde_json::to_string_pretty(&value)
-                .unwrap()
-                .into_response()
-        }
+    match finding_detail_value(&root, &id) {
+        Ok(value) => serde_json::to_string_pretty(&value)
+            .unwrap()
+            .into_response(),
         Err(findings::LoadError::NotFound) => (
             axum::http::StatusCode::NOT_FOUND,
             "finding not found".to_string(),
@@ -1432,8 +1534,8 @@ async fn get_finding_bundle(
             .into_response();
     }
     let root = findings::store_root();
-    let envelope = match findings::load_finding(&root, &id) {
-        Ok(envelope) => envelope,
+    let digest = match finding_archive_digest(&root, &id) {
+        Ok(digest) => digest,
         Err(findings::LoadError::NotFound) => {
             return (
                 axum::http::StatusCode::NOT_FOUND,
@@ -1449,10 +1551,6 @@ async fn get_finding_bundle(
                 .into_response();
         }
     };
-    let digest = envelope["meta"]["bundleDigest"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
     match findings::verified_archive(&root, &digest, sha256_hex) {
         Ok(bytes) => (
             [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -2173,5 +2271,197 @@ mod tests {
         let error = read_bundle(&path).unwrap_err();
         assert!(error.to_string().contains("over the"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn http_test_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "pt-http-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    fn http_fixture() -> (Vec<u8>, String, Vec<u8>) {
+        let bundle = serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"versions":[{"id":"v1","nodes":[{"id":"target:start","kind":"target"}]}]}))
+            .unwrap();
+        let digest = sha256_hex(&bundle);
+        let finding = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1,
+            "anchor":{"snapshotId":"v1","objectId":"target:start","bundleSha256":digest},
+            "title":"Start fails","reproduction":"click","expected":"starts","actual":"fails"
+        }))
+        .unwrap();
+        (bundle, digest, finding)
+    }
+
+    #[test]
+    fn finding_detail_uses_verified_bytes_and_reports_integrity() {
+        let root = http_test_root("detail");
+        let (bundle, digest, finding) = http_fixture();
+        let id = super::findings::save_finding(&root, &finding, &digest, &bundle, sha256_hex).unwrap();
+        let path = root.join("findings").join(format!("{id}.json"));
+        let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["meta"]["title"] = serde_json::json!("edited cache");
+        std::fs::write(&path, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
+
+        let detail = super::finding_detail_value(&root, &id).unwrap();
+        assert_eq!(detail["finding"]["title"], serde_json::json!("Start fails"));
+        assert_eq!(detail["meta"]["title"], serde_json::json!("Start fails"));
+        assert_eq!(detail["findingIntegrity"], serde_json::json!("rehashed"));
+        assert_eq!(detail["meta"]["originalBundleAvailable"], serde_json::json!(true));
+        let list = super::findings::list_findings(&root).unwrap();
+        assert_eq!(list[0]["title"], serde_json::json!("Start fails"));
+        assert_eq!(list[0]["findingIntegrity"], serde_json::json!("rehashed"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finding_bundle_uses_digest_from_verified_anchor_not_cached_meta() {
+        let root = http_test_root("bundle-digest");
+        let (bundle, digest, finding) = http_fixture();
+        let id = super::findings::save_finding(&root, &finding, &digest, &bundle, sha256_hex).unwrap();
+        let path = root.join("findings").join(format!("{id}.json"));
+        let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["meta"]["bundleDigest"] = serde_json::json!("0".repeat(64));
+        std::fs::write(&path, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
+
+        assert_eq!(super::finding_archive_digest(&root, &id).unwrap(), digest);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn damaged_v2_detail_and_bundle_lookup_fail_instead_of_using_cache() {
+        let root = http_test_root("damaged");
+        let (bundle, digest, finding) = http_fixture();
+        let id = super::findings::save_finding(&root, &finding, &digest, &bundle, sha256_hex).unwrap();
+        let path = root.join("findings").join(format!("{id}.json"));
+        let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["submittedJson"] = serde_json::json!(stored["submittedJson"].as_str().unwrap().replace("Start fails", "Changed claim"));
+        std::fs::write(&path, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
+
+        assert!(matches!(
+            super::finding_detail_value(&root, &id),
+            Err(super::findings::LoadError::Corrupt(_))
+        ));
+        assert!(matches!(
+            super::finding_archive_digest(&root, &id),
+            Err(super::findings::LoadError::Corrupt(_))
+        ));
+        let list = super::findings::list_findings(&root).unwrap();
+        assert_eq!(list[0]["damaged"], serde_json::json!(true));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn review_fixture() -> (super::Bundle, Vec<u8>) {
+        let bundle = serde_json::json!({"schemaVersion":1,"versions":[{
+            "id":"v1","label":"Review","nodes":[
+                {"id":"c","label":"Component","kind":"component"},
+                {"id":"e","label":"Evidence","kind":"evidence"}
+            ],"edges":[{"from":"c","to":"e","type":"supportedBy"}]
+        }]});
+        let bytes = serde_json::to_vec(&bundle).unwrap();
+        validate(&bytes).unwrap();
+        (serde_json::from_slice(&bytes).unwrap(), bytes)
+    }
+
+    fn submitted_review_finding(title: &str) -> Vec<u8> {
+        format!(
+            "{{\r\n  \"schemaVersion\": 1,\r\n  \"anchor\": {{\"snapshotId\": \"v1\", \"objectId\": \"c\"}},\r\n  \"title\": \"{title}\",\r\n  \"reproduction\": \"click\",\r\n  \"expected\": \"accept\",\r\n  \"actual\": \"reject\"\r\n}}\n"
+        )
+        .into_bytes()
+    }
+
+    fn v2_envelope(submitted: &[u8], id: &str, cached_title: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "envelopeVersion": 2,
+            "submittedJson": String::from_utf8(submitted.to_vec()).unwrap(),
+            "meta": {
+                "findingId": id,
+                "bundleDigest": "0".repeat(64),
+                "snapshotId": "edited-snapshot",
+                "objectId": "edited-object",
+                "title": cached_title
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn review_v2_envelope_uses_submitted_bytes_and_reports_rehashed() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let submitted = submitted_review_finding("Submitted title");
+        let id = sha256_hex(&submitted);
+        let envelope = v2_envelope(&submitted, &id, "Edited cache title");
+        let result = serde_json::to_value(review(&bundle, &bundle_bytes, &envelope).unwrap()).unwrap();
+        assert_eq!(result["finding"]["title"], serde_json::json!("Submitted title"));
+        assert_eq!(result["findingIntegrity"], serde_json::json!("rehashed"));
+    }
+
+    #[test]
+    fn review_legacy_envelope_reports_legacy_unrehashable() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let legacy = serde_json::to_vec(&serde_json::json!({
+            "finding": serde_json::from_slice::<serde_json::Value>(&submitted_review_finding("Legacy title")).unwrap(),
+            "meta": {"findingId":"a".repeat(64)}
+        }))
+        .unwrap();
+        let result = serde_json::to_value(review(&bundle, &bundle_bytes, &legacy).unwrap()).unwrap();
+        assert_eq!(result["finding"]["title"], serde_json::json!("Legacy title"));
+        assert_eq!(result["findingIntegrity"], serde_json::json!("legacy-unrehashable"));
+    }
+
+    #[test]
+    fn review_damaged_v2_envelope_is_invalid_input() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let submitted = submitted_review_finding("Original title");
+        let id = sha256_hex(&submitted);
+        let damaged_text = String::from_utf8(submitted.clone()).unwrap().replace("Original title", "Changed title");
+        let damaged = serde_json::to_vec(&serde_json::json!({
+            "envelopeVersion": 2,
+            "submittedJson": damaged_text,
+            "meta": {"findingId": id}
+        }))
+        .unwrap();
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &damaged),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+        assert!(super::normalize_review_input(&damaged, Some(&"f".repeat(64))).is_err());
+    }
+
+    #[test]
+    fn bare_finding_report_omits_finding_integrity() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let bare = submitted_review_finding("Bare title");
+        let result = serde_json::to_value(review(&bundle, &bundle_bytes, &bare).unwrap()).unwrap();
+        assert!(result.get("findingIntegrity").is_none());
+    }
+
+    #[test]
+    fn save_bundle_source_accepts_mixed_case_current_digest() {
+        let bundle = serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"versions":[]}))
+            .unwrap();
+        let digest = sha256_hex(&bundle);
+        let state = super::ServerState {
+            bytes: bundle.clone().into(),
+            bundle: std::sync::Arc::new(serde_json::from_slice(&bundle).unwrap()),
+            sha256: digest.clone(),
+            mode: "read-only",
+        };
+        let root = http_test_root("save-digest");
+        let (selected, bytes) = super::save_bundle_source(
+            &state,
+            &root,
+            Some(digest.to_ascii_uppercase()),
+        )
+        .unwrap();
+        assert_eq!(selected, digest);
+        assert_eq!(bytes, bundle);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

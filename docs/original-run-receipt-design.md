@@ -1,6 +1,6 @@
 # Original-run receipt design draft
 
-**Status** — Acceptance plan for the built-in assembly simulation. Implementation and V2 sign-off are pending.
+**Status** — Acceptance plan for the built-in assembly simulation. Exact submitted-byte storage and its list/detail/archive/CLI-envelope read path are implemented; finding schema v2 receipt decoding, browser frozen-run drafting, browser/Rust acceptance, and V2 sign-off remain pending.
 
 **Reviewed baseline** — Main at `0c68284` on 2026-11-25. PR #37 merged the design draft and its RPD link. This revision still writes finding schema v1. [Main revision](https://github.com/annrey/Preview-Traceability/tree/0c68284e0aaf535244a88cfe45024cf7d32e69fd) · [PR #37 files](https://github.com/annrey/Preview-Traceability/pull/37/files)
 
