@@ -89,6 +89,7 @@ use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
 
 mod adapters;
+mod candidates;
 mod capture;
 mod confirm;
 mod findings;

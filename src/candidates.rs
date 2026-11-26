@@ -1,0 +1,300 @@
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArtifactObject {
+    pub node_id: String,
+    pub label: String,
+    pub context_label: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceSymbol {
+    pub node_id: String,
+    pub label: String,
+    pub context_label: Option<String>,
+    pub description: Option<String>,
+    pub path: String,
+    pub symbol: String,
+    pub language: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RankedCandidate {
+    pub object_id: String,
+    pub source_node_id: String,
+    pub path: String,
+    pub symbol: String,
+    pub revision: Option<String>,
+    pub score: f32,
+    pub matched_fields: Vec<String>,
+}
+
+pub trait Embedder {
+    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String>;
+}
+
+
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+fn version<'a>(bundle: &'a Value, snapshot: &str) -> Result<&'a Value, String> {
+    bundle["versions"]
+        .as_array()
+        .and_then(|versions| versions.iter().find(|version| version["id"].as_str() == Some(snapshot)))
+        .ok_or_else(|| format!("no snapshot {snapshot} in bundle"))
+}
+
+fn optional_text(value: &Value) -> Option<String> {
+    value.as_str().filter(|text| !text.trim().is_empty()).map(str::to_owned)
+}
+
+/// Extract visible objects for ranking. Capture hotspots are the preferred
+/// artifact sketch because they identify what was actually visible; without
+/// a capture, target/component nodes are the bounded fallback.
+pub fn artifact_objects(bundle: &Value, snapshot: &str) -> Result<Vec<ArtifactObject>, String> {
+    let version = version(bundle, snapshot)?;
+    let hotspot_ids: BTreeSet<&str> = version["capture"]["hotspots"]
+        .as_array()
+        .map(|hotspots| hotspots.iter().filter_map(|hotspot| hotspot["nodeId"].as_str()).collect())
+        .unwrap_or_default();
+    let nodes = version["nodes"].as_array().ok_or("snapshot nodes must be an array")?;
+    Ok(nodes.iter().filter_map(|node| {
+        let id = node["id"].as_str()?;
+        let kind = node["kind"].as_str().unwrap_or("");
+        let include = if hotspot_ids.is_empty() {
+            matches!(kind, "target" | "component")
+        } else {
+            hotspot_ids.contains(id)
+        };
+        include.then(|| ArtifactObject {
+            node_id: id.to_string(),
+            label: node["label"].as_str().unwrap_or("").to_string(),
+            context_label: optional_text(&node["contextLabel"]),
+            description: optional_text(&node["description"]),
+        })
+    }).collect())
+}
+
+/// Extract implementation symbols from structured codeLinks. Each link is a
+/// separate pairing input because revision and symbol are per-link facts.
+pub fn source_symbols(bundle: &Value, snapshot: &str) -> Result<Vec<SourceSymbol>, String> {
+    let version = version(bundle, snapshot)?;
+    let nodes = version["nodes"].as_array().ok_or("snapshot nodes must be an array")?;
+    let mut out = Vec::new();
+    for node in nodes {
+        let Some(node_id) = node["id"].as_str() else { continue };
+        let Some(links) = node["codeLinks"].as_array() else { continue };
+        for link in links {
+            let (Some(path), Some(symbol)) = (link["path"].as_str(), link["symbol"].as_str()) else {
+                return Err(format!("node {node_id} has a codeLink without path or symbol"));
+            };
+            out.push(SourceSymbol {
+                node_id: node_id.to_string(),
+                label: node["label"].as_str().unwrap_or("").to_string(),
+                context_label: optional_text(&node["contextLabel"]),
+                description: optional_text(&node["description"]),
+                path: path.to_string(),
+                symbol: symbol.to_string(),
+                language: optional_text(&link["language"]),
+                revision: optional_text(&link["revision"]),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Stable digest of the exact artifact/source sketches, independent of input order.
+pub fn canonical_input_digest(artifacts: &[ArtifactObject], sources: &[SourceSymbol]) -> String {
+    let mut artifact_rows: Vec<_> = artifacts.iter().map(|object| serde_json::json!([
+        object.node_id, object.label, object.context_label, object.description
+    ])).collect();
+    let mut source_rows: Vec<_> = sources.iter().map(|source| serde_json::json!([
+        source.node_id, source.label, source.context_label, source.description,
+        source.path, source.symbol, source.language, source.revision
+    ])).collect();
+    artifact_rows.sort_by_key(|row| row.to_string());
+    source_rows.sort_by_key(|row| row.to_string());
+    let canonical = serde_json::json!({"artifacts": artifact_rows, "sources": source_rows}).to_string();
+    let digest = Sha256::digest(canonical.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn tokens(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for chunk in text.split(|c: char| !c.is_alphanumeric()) {
+        let mut start = 0;
+        let mut previous_lower = false;
+        for (index, c) in chunk.char_indices() {
+            let boundary = c.is_uppercase() && previous_lower;
+            if boundary {
+                let token = chunk[start..index].to_ascii_lowercase();
+                if !token.is_empty() { out.insert(token); }
+                start = index;
+            }
+            previous_lower = c.is_lowercase() || c.is_numeric();
+        }
+        let token = chunk[start..].to_ascii_lowercase();
+        if !token.is_empty() { out.insert(token); }
+    }
+    out
+}
+
+fn overlap(a: &str, b: &str) -> bool {
+    let a = tokens(a);
+    let b = tokens(b);
+    !a.is_disjoint(&b)
+}
+
+fn matched_fields(object: &ArtifactObject, source: &SourceSymbol) -> Vec<String> {
+    let object_fields = [
+        ("label", object.label.as_str()),
+        ("contextLabel", object.context_label.as_deref().unwrap_or("")),
+        ("description", object.description.as_deref().unwrap_or("")),
+    ];
+    let source_fields = [
+        ("label", source.label.as_str()),
+        ("path", source.path.as_str()),
+        ("symbol", source.symbol.as_str()),
+    ];
+    let mut out = Vec::new();
+    for (object_name, object_text) in object_fields {
+        for (source_name, source_text) in source_fields {
+            if !object_text.is_empty() && !source_text.is_empty() && overlap(object_text, source_text) {
+                out.push(format!("{object_name}<->{source_name}"));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn object_text(object: &ArtifactObject) -> String {
+    [Some(object.label.as_str()), object.context_label.as_deref(), object.description.as_deref()]
+        .into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+fn source_text(source: &SourceSymbol) -> String {
+    [
+        Some(source.label.as_str()),
+        source.context_label.as_deref(),
+        Some(source.symbol.as_str()),
+        Some(source.path.as_str()),
+    ].into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() { return 0.0 }
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let an = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let bn = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if an == 0.0 || bn == 0.0 { 0.0 } else { dot / (an * bn) }
+}
+
+/// Rank every object/source pairing with the supplied local embedder. The
+/// model only orders candidates; matched_fields remain deterministic explanations.
+pub fn rank_candidates(
+    embedder: &mut impl Embedder,
+    artifacts: &[ArtifactObject],
+    sources: &[SourceSymbol],
+    top: usize,
+) -> Result<Vec<RankedCandidate>, String> {
+    if artifacts.is_empty() || sources.is_empty() || top == 0 { return Ok(Vec::new()) }
+    let mut texts = Vec::new();
+    texts.extend(artifacts.iter().map(object_text));
+    texts.extend(sources.iter().map(source_text));
+    let embeddings = embedder.embed(&texts)?;
+    if embeddings.len() != texts.len() {
+        return Err("embedder returned a different number of vectors than inputs".into());
+    }
+    let (object_vectors, source_vectors) = embeddings.split_at(artifacts.len());
+    let mut ranked = Vec::new();
+    for (object_index, object) in artifacts.iter().enumerate() {
+        let mut pairs: Vec<(f32, usize)> = sources.iter().enumerate().map(|(source_index, _)| {
+            (cosine(&object_vectors[object_index], &source_vectors[source_index]), source_index)
+        }).collect();
+        pairs.sort_by(|(score_a, index_a), (score_b, index_b)| {
+            score_b.total_cmp(score_a).then_with(|| sources[*index_a].node_id.cmp(&sources[*index_b].node_id))
+        });
+        for (score, source_index) in pairs.into_iter().take(top) {
+            let source = &sources[source_index];
+            ranked.push(RankedCandidate {
+                object_id: object.node_id.clone(),
+                source_node_id: source.node_id.clone(),
+                path: source.path.clone(),
+                symbol: source.symbol.clone(),
+                revision: source.revision.clone(),
+                score,
+                matched_fields: matched_fields(object, source),
+            });
+        }
+    }
+    Ok(ranked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct ScriptEmbedder;
+    impl Embedder for ScriptEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha") { vec![1.0, 0.0] } else if text.contains("beta") { vec![0.0, 1.0] } else { vec![0.5, 0.5] }
+            }).collect())
+        }
+    }
+
+    fn artifact_bundle() -> Value {
+        json!({"versions":[{"id":"capture","nodes":[
+            {"id":"target:draft","kind":"target","label":"Review","contextLabel":"Queue draft","description":"Draft row action"},
+            {"id":"target:ready","kind":"target","label":"Review","contextLabel":"Open ready order","description":"Ready row action"},
+            {"id":"service:unrelated","kind":"service","label":"Unrelated"}
+        ],"capture":{"pngBase64":"iVBORw0KGgo=","width":100,"height":100,"hotspots":[
+            {"nodeId":"target:draft","x":0,"y":0,"width":10,"height":10},
+            {"nodeId":"target:ready","x":0,"y":20,"width":10,"height":10}
+        ]},"edges":[]}]})
+    }
+
+    #[test]
+    fn extraction_uses_hotspot_text_and_source_code_links() {
+        let artifacts = artifact_objects(&artifact_bundle(), "capture").unwrap();
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts[0].context_label.as_deref(), Some("Queue draft"));
+        let scan = json!({"versions":[{"id":"scan","nodes":[{"id":"module:src/reviewDraft.ts","label":"reviewDraft","kind":"service","codeLinks":[{"path":"src/reviewDraft.ts","symbol":"reviewDraft","language":"typescript","revision":"scan"}]}],"edges":[]}]});
+        let sources = source_symbols(&scan, "scan").unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].path, "src/reviewDraft.ts");
+        assert_eq!(sources[0].revision.as_deref(), Some("scan"));
+    }
+
+    #[test]
+    fn digest_is_order_independent_but_input_sensitive() {
+        let artifacts = artifact_objects(&artifact_bundle(), "capture").unwrap();
+        let scan = json!({"versions":[{"id":"scan","nodes":[{"id":"module:a","label":"a","kind":"service","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}]},{"id":"module:b","label":"b","kind":"service","codeLinks":[{"path":"b.ts","symbol":"beta","revision":"scan"}]}],"edges":[]}]});
+        let mut reversed = source_symbols(&scan, "scan").unwrap();
+        reversed.reverse();
+        assert_eq!(canonical_input_digest(&artifacts, &reversed), canonical_input_digest(&artifacts, &reversed));
+        let mut changed = reversed.clone();
+        changed[0].symbol = "gamma".into();
+        assert_ne!(canonical_input_digest(&artifacts, &reversed), canonical_input_digest(&artifacts, &changed));
+    }
+
+    #[test]
+    fn cosine_ranking_returns_top_candidates_and_token_match_explanations() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
+        let sources = vec![
+            SourceSymbol{node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"module:b".into(),label:"beta".into(),context_label:None,description:None,path:"b.ts".into(),symbol:"beta".into(),language:None,revision:Some("scan".into())},
+        ];
+        let mut embedder = ScriptEmbedder;
+        let ranked = rank_candidates(&mut embedder, &artifacts, &sources, 1).unwrap();
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].source_node_id, "module:a");
+        assert!(ranked[0].score > 0.99);
+        assert!(ranked[0].matched_fields.contains(&"label<->symbol".to_string()));
+    }
+}
