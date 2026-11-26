@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -302,12 +303,14 @@ const locker = spawn('python3', ['-c', 'import fcntl,sys,time; f=open(sys.argv[1
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 for (let attempt = 0; attempt < 100 && !existsSync(lockReadyPath); attempt += 1) sleep(20);
 assert.equal(existsSync(lockReadyPath), true, 'external ledger locker did not start');
+const lockerExit = once(locker, 'exit');
 try {
   const lockedDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--decision', 'rejected', '--note', 'wrong semantic match'], { encoding: 'utf8' });
   assert.notEqual(lockedDecision.status, 0);
   assert.match(lockedDecision.stderr, /ledger is locked/);
 } finally {
   locker.kill('SIGTERM');
+  await lockerExit;
 }
 
 // The same verdict may be recorded again when the reviewer is judging revised bundle bytes.
