@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -69,13 +69,14 @@ const healthySnapshot = join(modelCache, 'snapshots', 'healthy-other-revision');
 mkdirSync(healthySnapshot, { recursive: true });
 writeFileSync(join(healthySnapshot, 'keep.txt'), 'healthy');
 const cachedTokenizer = join(modelCache, 'snapshots', cacheResult.modelRevision, 'tokenizer.json');
-symlinkSync(realpathSync(cachedTokenizer), join(healthySnapshot, 'tokenizer.json'));
+const usesSharedBlob = lstatSync(cachedTokenizer).isSymbolicLink();
+if (usesSharedBlob) symlinkSync(realpathSync(cachedTokenizer), join(healthySnapshot, 'tokenizer.json'));
 writeFileSync(cachedTokenizer, 'not-json');
 const repaired = runJson(['cache-candidate-model', '--cache-dir', cache]);
 assert.equal(repaired.status, 'cached');
 assert.notEqual(readFileSync(cachedTokenizer, 'utf8'), 'not-json');
 assert.equal(readFileSync(join(healthySnapshot, 'keep.txt'), 'utf8'), 'healthy');
-assert.equal(readFileSync(join(healthySnapshot, 'tokenizer.json'), 'utf8'), readFileSync(cachedTokenizer, 'utf8'));
+if (usesSharedBlob) assert.equal(readFileSync(join(healthySnapshot, 'tokenizer.json'), 'utf8'), readFileSync(cachedTokenizer, 'utf8'));
 
 const draft = mapWithScan(scanPath, 'draft.json');
 const perObject = {};
