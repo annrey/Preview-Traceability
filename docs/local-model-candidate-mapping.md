@@ -1,6 +1,6 @@
 # Local small-model candidate mapping
 
-Status: synthetic prototype implemented. The local ranker now generates reviewable candidate drafts for the milestone fixture; fresh-reviewer timing and real-project proof remain open. This page records what we learned, what was built, and what the evidence does and does not prove.
+Status: synthetic prototype implemented, with one directional dogfooding proof. The local ranker now generates reviewable candidate drafts for the milestone fixture. An isolated AI reviewer proxy completed one real UI-regression mapping in 3m20s, but human fresh-reviewer timing and independent real-project proof remain open. This page records what we learned, what was built, and what the evidence does and does not prove.
 
 ## 1. Finding: how cognee builds graphs with local small models
 
@@ -64,6 +64,8 @@ Measured synthetic evidence is preserved in [precision/negative-case output](rev
 
 These results do **not** establish real-project precision or fresh-reviewer minutes saved. The timing file is explicitly a machine floor, not a human timing study.
 
+A directional dogfooding proof is recorded in [candidate-ranker real-project proof and Craft Anything comparison](reviews/2026-11-26-candidate-real-project-proof.md). In that exercise, the target was this repository's own web UI at a real pre-fix revision. The isolated AI reviewer proxy reached the correct module in **3m20s** and produced exactly one confirmed symptom-to-source edge plus a digest-validated finding. The correct module ranked **fourth** (score 0.177979), below a semantic false positive, so the exercise strengthens the case for compact candidate summaries and structural ranking signals rather than proving high precision. It does not close the human fresh-reviewer or independent real-project gates.
+
 ## 6. Acceptance for this milestone
 
 The milestone closes when the prototype demonstrates, on synthetic fixtures:
@@ -71,7 +73,7 @@ The milestone closes when the prototype demonstrates, on synthetic fixtures:
 - **Precision, not volume.** Measure precision@3 of the candidate ranking against hand-confirmed mappings. The success metric is reviewer time saved and corrections needed — not the number of edges generated.
 - **Negative cases stay negative.** Two same-label controls (the existing Review fixture), a renamed source file, and a wrong-revision anchor must surface as unresolved or stale, never as confident wrong mappings.
 - **The trust boundary holds in output.** Every model-generated edge carries `inferred` plus extractor provenance; `review`, path queries, and impact traversal treat them exactly like today's unconfirmed scan output.
-- **Timing signal for V1.** A first timing measurement of reviewer minutes from selected capture/source input to a confirmed symptom-to-source link, with and without the ranker, informs the ten-minute V1 budget.
+- **Timing signal for V1.** A first AI-proxy timing measurement exists (3m20s on one dogfooding case), but the milestone still needs unfamiliar human timing from selected capture/source input to a confirmed symptom-to-source link, with and without the ranker, before it can inform the ten-minute V1 budget as reviewer evidence.
 
 ## 7. Non-goals for the prototype
 
