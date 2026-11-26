@@ -3,7 +3,7 @@
 // command is the only network-permitted setup step; mapping loads cached model
 // files through the user-defined local loader and has no hub download path.
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -267,11 +267,18 @@ const duplicateDecision = spawnSync(binary, ['record-candidate-decision', ledger
 assert.notEqual(duplicateDecision.status, 0);
 assert.match(duplicateDecision.stderr, /duplicate candidate decision/);
 const lockPath = ledgerPath.replace(/\.json$/, '.lock');
-writeFileSync(lockPath, 'locked');
-const lockedDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--decision', 'rejected', '--note', 'wrong semantic match'], { encoding: 'utf8' });
-assert.notEqual(lockedDecision.status, 0);
-assert.match(lockedDecision.stderr, /ledger is locked/);
-spawnSync('rm', [lockPath]);
+const lockReadyPath = join(dir, 'ledger-lock-ready');
+const locker = spawn('python3', ['-c', 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); open(sys.argv[2],"w").write("ready"); time.sleep(30)', lockPath, lockReadyPath], { stdio: 'ignore' });
+const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+for (let attempt = 0; attempt < 100 && !existsSync(lockReadyPath); attempt += 1) sleep(20);
+assert.equal(existsSync(lockReadyPath), true, 'external ledger locker did not start');
+try {
+  const lockedDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--decision', 'rejected', '--note', 'wrong semantic match'], { encoding: 'utf8' });
+  assert.notEqual(lockedDecision.status, 0);
+  assert.match(lockedDecision.stderr, /ledger is locked/);
+} finally {
+  locker.kill('SIGTERM');
+}
 
 // The same verdict may be recorded again when the reviewer is judging revised bundle bytes.
 const revisedProof = JSON.parse(readFileSync(proofPath, 'utf8'));
