@@ -266,6 +266,18 @@ assert.equal(ordinaryProof.status, 'passed');
 assert.equal(ordinaryProof.confirmedCandidateSourceLinkCount, 1);
 assert.equal(ordinaryProof.confirmedNonCandidateSourceLinkCount, 1);
 
+// An ordinary confirmed source link by itself is not candidate proof.
+const ordinaryOnlyPath = join(dir, 'proof-ordinary-only.json');
+const ordinaryOnlyBundle = JSON.parse(readFileSync(join(dir, 'draft.json'), 'utf8'));
+ordinaryOnlyBundle.versions[0].edges.find(edge => edge.from === 'target:review-draft' && edge.to === 'service:review-draft' && edge.type === 'calls').confirmation = { state: 'confirmed', sinceVersion: expected.snapshot };
+writeFileSync(ordinaryOnlyPath, JSON.stringify(ordinaryOnlyBundle));
+const ordinaryOnlyProof = spawnSync(binary, ['check-mapping-proof', ordinaryOnlyPath, expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
+assert.equal(ordinaryOnlyProof.status, 1);
+const ordinaryOnlyResult = JSON.parse(ordinaryOnlyProof.stdout);
+assert.deepEqual(ordinaryOnlyResult.failures, ['zeroConfirmedCandidateSourceEdges']);
+assert.equal(ordinaryOnlyResult.confirmedCandidateSourceLinkCount, 0);
+assert.equal(ordinaryOnlyResult.confirmedNonCandidateSourceLinkCount, 1);
+
 const multiplePath = join(dir, 'proof-multiple.json');
 writeFileSync(multiplePath, proofBytes);
 const wrongCandidate = mappingEdges(JSON.parse(readFileSync(multiplePath, 'utf8')), 'target:review-draft').find(edge => edge.to !== correctSource);
