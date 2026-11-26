@@ -926,7 +926,7 @@ fn valid_receipt_id(value: &Value) -> bool {
 
 fn valid_receipt_timestamp(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() == 24
+    if !(bytes.len() == 24
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes[10] == b'T'
@@ -937,7 +937,28 @@ fn valid_receipt_timestamp(text: &str) -> bool {
         && bytes
             .iter()
             .enumerate()
-            .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13 | 16 | 19 | 23) || byte.is_ascii_digit())
+            .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13 | 16 | 19 | 23) || byte.is_ascii_digit()))
+    {
+        return false;
+    }
+    let number = |start: usize, len: usize| {
+        text[start..start + len].parse::<u32>().unwrap_or(u32::MAX)
+    };
+    let year = number(0, 4);
+    let month = number(5, 2);
+    let day = number(8, 2);
+    let hour = number(11, 2);
+    let minute = number(14, 2);
+    let second = number(17, 2);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    (1..=days).contains(&day) && hour < 24 && minute < 60 && second < 60
 }
 
 fn validate_receipt_shape(receipt: &Value) -> Result<(), ReviewError> {
@@ -1002,9 +1023,10 @@ fn validate_receipt_shape(receipt: &Value) -> Result<(), ReviewError> {
 
 fn touches_core(cells: &CellSet, core: &CellSet) -> bool {
     cells.iter().any(|(x, y)| {
-        [(x - 1, *y), (x + 1, *y), (*x, y - 1), (*x, y + 1)]
-            .iter()
-            .any(|cell| core.contains(cell))
+        x.checked_sub(1).is_some_and(|nx| core.contains(&(nx, *y)))
+            || x.checked_add(1).is_some_and(|nx| core.contains(&(nx, *y)))
+            || y.checked_sub(1).is_some_and(|ny| core.contains(&(*x, ny)))
+            || y.checked_add(1).is_some_and(|ny| core.contains(&(*x, ny)))
     })
 }
 
@@ -2956,10 +2978,27 @@ mod tests {
     }
 
     #[test]
+    fn receipt_boundary_coordinates_do_not_overflow_edge_checks() {
+        let (bundle, bundle_bytes) = review_fixture();
+        let mut value: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0]]))).unwrap();
+        value["runReceipt"]["observations"] = serde_json::json!([
+            {"candidate":{"id":"A","cells":[[2147483647,0],[-2147483648,0]]},"result":"no-edge-contact","overlaps":[]}
+        ]);
+        value["runReceipt"].as_object_mut().unwrap().remove("installed");
+        let result = review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(result.runtime_evidence["status"], "selfReportedConsistent");
+    }
+
+    #[test]
     fn malformed_receipt_timestamp_is_rejected() {
         let (bundle, bundle_bytes) = review_fixture();
         let mut value: serde_json::Value = serde_json::from_slice(&receipt_finding(serde_json::json!([[0,0],[1,0],[2,0]]))).unwrap();
         value["runReceipt"]["capturedAt"] = "2026-11-25 09:30:00.000Z".into();
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+        value["runReceipt"]["capturedAt"] = "2026-13-25T09:30:00.000Z".into();
         assert!(matches!(
             review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()),
             Err(ReviewError::InvalidFinding(_))
