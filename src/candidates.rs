@@ -282,18 +282,19 @@ pub fn download_candidate_model(cache_dir: &std::path::Path) -> Result<String, S
 }
 
 fn cached_model_snapshot(cache_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    let snapshots = cache_dir
-        .join("models--Xenova--all-MiniLM-L6-v2")
-        .join("snapshots");
-    let entries = std::fs::read_dir(&snapshots)
-        .map_err(|error| format!("candidate model cache is missing: {error}"))?;
-    for entry in entries {
-        let snapshot = entry.map_err(|error| error.to_string())?.path();
-        if REQUIRED_MODEL_FILES.iter().all(|file| snapshot.join(file).is_file()) {
-            return Ok(snapshot);
-        }
+    let repo = cache_dir.join("models--Xenova--all-MiniLM-L6-v2");
+    let revision = std::fs::read_to_string(repo.join("refs").join("main"))
+        .map_err(|error| format!("candidate model cache revision is missing: {error}"))?;
+    let revision = revision.trim();
+    if revision.len() != 40 || !revision.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        return Err("candidate model cache revision is malformed".into());
     }
-    Err("candidate model cache is incomplete".into())
+    let snapshot = repo.join("snapshots").join(revision);
+    if REQUIRED_MODEL_FILES.iter().all(|file| snapshot.join(file).is_file()) {
+        Ok(snapshot)
+    } else {
+        Err("candidate model cache is incomplete".into())
+    }
 }
 
 pub fn fastembedder(cache_dir: &std::path::Path) -> Result<FastEmbedder, String> {
@@ -499,6 +500,24 @@ mod tests {
     }
 
     #[test]
+    fn cached_snapshot_follows_current_revision_ref() {
+        let root=std::env::temp_dir().join(format!("pt-cache-rev-{}",std::process::id()));
+        let repo=root.join("models--Xenova--all-MiniLM-L6-v2");
+        let old=repo.join("snapshots").join("oldrev");
+        let current=repo.join("snapshots").join("751bff37182d3f1213fa05d7196b954e230abad9");
+        for file in REQUIRED_MODEL_FILES {
+            let path=old.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path,[]).unwrap();
+        }
+        std::fs::create_dir_all(repo.join("refs")).unwrap();
+        std::fs::write(repo.join("refs").join("main"),"751bff37182d3f1213fa05d7196b954e230abad9").unwrap();
+        std::fs::create_dir_all(&current).unwrap();
+        assert!(cached_model_snapshot(&root).is_err());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn candidate_model_cache_root_honors_override_and_workbench_home() {
         assert_eq!(candidate_model_cache_root(Some("custom-cache")).to_string_lossy(), "custom-cache");
         assert!(candidate_model_cache_root(None).ends_with("models/fastembed"));
@@ -532,7 +551,7 @@ mod tests {
         RankedCandidate{object_id:"target:draft".into(),source_node_id:source.into(),path:format!("{source}.ts"),symbol:source.into(),revision:Some(revision.into()),score,matched_fields:vec!["label<->symbol".into()],preferred_elsewhere:false}
     }
     fn provenance() -> Value {
-        json!({"extractor":"fastembed-rs","extractorVersion":"7.8.0","model":"AllMiniLML6V2Q","inputDigest":"0".repeat(64)})
+        json!({"extractor":"fastembed-rs","extractorVersion":"7.8.0","model":"AllMiniLML6V2Q","modelRevision":"751bff37182d3f1213fa05d7196b954e230abad9","inputDigest":"0".repeat(64)})
     }
 
     #[test]
