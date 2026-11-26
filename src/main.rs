@@ -1670,21 +1670,10 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.first().and_then(|arg| arg.to_str()) == Some("map-candidates") {
-        // SAFETY: candidate generation must never download. This is set at process
-        // startup, before the Tokio runtime or model worker threads are created.
-        unsafe { env::set_var("HF_HUB_OFFLINE", "1") };
-    }
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?
-        .block_on(async_main(args))
-}
-
-async fn async_main(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let args: Vec<_> = env::args_os().skip(1).collect();
     let command = args.first().and_then(|arg| arg.to_str());
     let (path, mode) = match (command, args.as_slice()) {
         (Some("-h" | "--help"), [_]) => {
@@ -1750,7 +1739,7 @@ async fn async_main(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::er
             } else {
                 return Err(USAGE.into());
             };
-            let _embedder = candidates::fastembedder(&cache_dir).map_err(|error| {
+            candidates::download_candidate_model(&cache_dir).map_err(|error| {
                 io::Error::other(format!("could not cache candidate embedding model: {error}"))
             })?;
             println!("{}", serde_json::to_string_pretty(&serde_json::json!({

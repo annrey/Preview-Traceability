@@ -1,9 +1,9 @@
 // Run after `cargo build --locked`: node tests/candidate-mapping-acceptance.mjs
 // Synthetic acceptance for the local candidate-mapping prototype. The cache
-// command is the only network-permitted setup step; mapping itself is invoked
-// with HF_HUB_OFFLINE=1 and also enforces offline mode internally.
+// command is the only network-permitted setup step; mapping loads cached model
+// files through the user-defined local loader and has no hub download path.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,7 +28,7 @@ function mapWithScan(inputScanPath, name) {
   const output = runJson([
     'map-candidates', artifact, expected.snapshot, inputScanPath, expected.scanSnapshot,
     '--cache-dir', cache, '--top', String(expected.top),
-  ], { env: { HF_HUB_OFFLINE: '1' } });
+  ]);
   const outputPath = join(dir, name);
   writeFileSync(outputPath, JSON.stringify(output, null, 2));
   run(['validate', outputPath]);
@@ -104,6 +104,21 @@ const wrongRevisionDraft = mapWithScan(wrongRevisionPath, 'wrong-revision-draft.
 const wrongEdges = mappingEdges(wrongRevisionDraft, expected.negativeCases.wrongRevision.object);
 const wrongEdge = wrongEdges.find(edge => edge.to === expected.negativeCases.wrongRevision.source);
 assert.equal(wrongEdge?.confirmation?.state, 'stale');
+
+// A typo in the scan snapshot must fail distinctly rather than emit an empty successful draft.
+const missingSnapshot = spawnSync(binary, [
+  'map-candidates', artifact, expected.snapshot, scanPath, 'missing-scan-snapshot', '--cache-dir', cache,
+], { encoding: 'utf8' });
+assert.notEqual(missingSnapshot.status, 0);
+assert.match(missingSnapshot.stderr, /missing-scan-snapshot/);
+
+// A missing cache must refuse generation and point at the explicit cache command.
+const emptyCache = join(dir, 'empty-cache');
+const missingCache = spawnSync(binary, [
+  'map-candidates', artifact, expected.snapshot, scanPath, expected.scanSnapshot, '--cache-dir', emptyCache,
+], { encoding: 'utf8' });
+assert.notEqual(missingCache.status, 0);
+assert.match(missingCache.stderr, /cache-candidate-model/);
 
 // Trust boundary: impact traversal exposes the target as an unconfirmed candidate of the module, never a confirmed dependent.
 const impact = runJson(['impact', join(dir, 'draft.json'), expected.snapshot, expected.mappings['target:review-draft']]);

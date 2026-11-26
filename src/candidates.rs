@@ -29,6 +29,7 @@ pub struct RankedCandidate {
     pub revision: Option<String>,
     pub score: f32,
     pub matched_fields: Vec<String>,
+    pub preferred_elsewhere: bool,
 }
 
 pub trait Embedder {
@@ -210,11 +211,14 @@ pub fn rank_candidates(
         return Err("embedder returned a different number of vectors than inputs".into());
     }
     let (object_vectors, source_vectors) = embeddings.split_at(artifacts.len());
+    let scores: Vec<Vec<f32>> = object_vectors.iter().map(|object_vector| {
+        source_vectors.iter().map(|source_vector| cosine(object_vector, source_vector)).collect()
+    }).collect();
     let mut ranked = Vec::new();
     for (object_index, object) in artifacts.iter().enumerate() {
-        let mut pairs: Vec<(f32, usize)> = sources.iter().enumerate().map(|(source_index, _)| {
-            (cosine(&object_vectors[object_index], &source_vectors[source_index]), source_index)
-        }).collect();
+        let mut pairs: Vec<(f32, usize)> = scores[object_index].iter().copied().enumerate()
+            .map(|(source_index, score)| (score, source_index))
+            .collect();
         pairs.sort_by(|(score_a, index_a), (score_b, index_b)| {
             score_b.total_cmp(score_a).then_with(|| sources[*index_a].node_id.cmp(&sources[*index_b].node_id))
         });
@@ -228,6 +232,9 @@ pub fn rank_candidates(
                 revision: source.revision.clone(),
                 score,
                 matched_fields: matched_fields(object, source),
+                preferred_elsewhere: scores.iter().enumerate().any(|(other_object, other_scores)| {
+                    other_object != object_index && other_scores[source_index] > score
+                }),
             });
         }
     }
@@ -248,10 +255,54 @@ pub struct FastEmbedder {
     model: fastembed::TextEmbedding,
 }
 
-pub fn fastembedder(cache_dir: &std::path::Path) -> Result<FastEmbedder, String> {
+pub fn download_candidate_model(cache_dir: &std::path::Path) -> Result<(), String> {
     let options = fastembed::TextInitOptions::new(fastembed::EmbeddingModel::AllMiniLML6V2Q)
         .with_cache_dir(cache_dir.to_path_buf());
-    let model = fastembed::TextEmbedding::try_new(options).map_err(|error| error.to_string())?;
+    fastembed::TextEmbedding::try_new(options)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn cached_model_snapshot(cache_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let snapshots = cache_dir
+        .join("models--Xenova--all-MiniLM-L6-v2")
+        .join("snapshots");
+    let entries = std::fs::read_dir(&snapshots)
+        .map_err(|error| format!("candidate model cache is missing: {error}"))?;
+    let required = [
+        "onnx/model_quantized.onnx",
+        "tokenizer.json",
+        "config.json",
+        "special_tokens_map.json",
+        "tokenizer_config.json",
+    ];
+    for entry in entries {
+        let snapshot = entry.map_err(|error| error.to_string())?.path();
+        if required.iter().all(|file| snapshot.join(file).is_file()) {
+            return Ok(snapshot);
+        }
+    }
+    Err("candidate model cache is incomplete".into())
+}
+
+pub fn fastembedder(cache_dir: &std::path::Path) -> Result<FastEmbedder, String> {
+    let snapshot = cached_model_snapshot(cache_dir)?;
+    let read = |file: &str| {
+        std::fs::read(snapshot.join(file)).map_err(|error| format!("could not read cached {file}: {error}"))
+    };
+    let tokenizer_files = fastembed::TokenizerFiles {
+        tokenizer_file: read("tokenizer.json")?,
+        config_file: read("config.json")?,
+        special_tokens_map_file: read("special_tokens_map.json")?,
+        tokenizer_config_file: read("tokenizer_config.json")?,
+    };
+    let model_files = fastembed::UserDefinedEmbeddingModel::new(read("onnx/model_quantized.onnx")?, tokenizer_files)
+        .with_pooling(fastembed::Pooling::Mean)
+        .with_quantization(fastembed::QuantizationMode::Dynamic);
+    let model = fastembed::TextEmbedding::try_new_from_user_defined(
+        model_files,
+        fastembed::InitOptionsUserDefined::new(),
+    ).map_err(|error| error.to_string())?;
     Ok(FastEmbedder { model })
 }
 
@@ -331,14 +382,9 @@ pub fn apply_candidate_edges(
                 "mappingCandidate": metadata,
             });
             let revision_matches = candidate.revision.as_deref() == Some(scan_snapshot);
-            let preferred_elsewhere = ranked.iter().any(|other| {
-                other.object_id != candidate.object_id
-                    && other.source_node_id == candidate.source_node_id
-                    && other.score > candidate.score
-            });
             let (state, reason) = if !revision_matches {
                 (Some("stale"), format!("source revision {} does not match scan snapshot {scan_snapshot}", candidate.revision.as_deref().unwrap_or("missing")))
-            } else if preferred_elsewhere {
+            } else if candidate.preferred_elsewhere {
                 (Some("unresolved"), "source scores higher for another visible object".to_string())
             } else if candidate.score < MIN_CANDIDATE_SCORE {
                 (Some("unresolved"), format!("candidate score {:.3} is below threshold {:.3}", candidate.score, MIN_CANDIDATE_SCORE))
@@ -408,6 +454,33 @@ mod tests {
         assert_ne!(canonical_input_digest(&artifacts, &reversed), canonical_input_digest(&artifacts, &changed));
     }
 
+    struct CompetitionEmbedder;
+    impl Embedder for CompetitionEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha object") { vec![1.0, 0.0] }
+                else if text.contains("beta object") { vec![0.0, 1.0] }
+                else if text.contains("beta dominant") { vec![0.0, 1.0] }
+                else { vec![0.6, 0.8] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn competition_uses_all_pairs_even_when_preferred_object_is_truncated() {
+        let artifacts=vec![
+            ArtifactObject{node_id:"a".into(),label:"alpha object".into(),context_label:None,description:None},
+            ArtifactObject{node_id:"b".into(),label:"beta object".into(),context_label:None,description:None},
+        ];
+        let sources=vec![
+            SourceSymbol{node_id:"shared".into(),label:"shared".into(),context_label:None,description:None,path:"shared.ts".into(),symbol:"shared".into(),language:None,revision:None},
+            SourceSymbol{node_id:"dominant".into(),label:"beta dominant".into(),context_label:None,description:None,path:"dominant.ts".into(),symbol:"dominant".into(),language:None,revision:None},
+        ];
+        let ranked=rank_candidates(&mut CompetitionEmbedder,&artifacts,&sources,1).unwrap();
+        let alpha_shared=ranked.iter().find(|candidate| candidate.object_id=="a" && candidate.source_node_id=="shared").unwrap();
+        assert!(alpha_shared.preferred_elsewhere);
+    }
+
     #[test]
     fn candidate_model_cache_root_honors_override_and_workbench_home() {
         assert_eq!(candidate_model_cache_root(Some("custom-cache")).to_string_lossy(), "custom-cache");
@@ -441,7 +514,7 @@ mod tests {
         ],"edges":[{"from":"module:a","to":"module:b","type":"dependsOn","inferred":true}]}]})
     }
     fn candidate(score: f32, source: &str, revision: &str) -> RankedCandidate {
-        RankedCandidate{object_id:"target:draft".into(),source_node_id:source.into(),path:format!("{source}.ts"),symbol:source.into(),revision:Some(revision.into()),score,matched_fields:vec!["label<->symbol".into()]}
+        RankedCandidate{object_id:"target:draft".into(),source_node_id:source.into(),path:format!("{source}.ts"),symbol:source.into(),revision:Some(revision.into()),score,matched_fields:vec!["label<->symbol".into()],preferred_elsewhere:false}
     }
     fn provenance() -> Value {
         json!({"extractor":"fastembed-rs","extractorVersion":"7.8.0","model":"AllMiniLML6V2Q","inputDigest":"0".repeat(64)})
@@ -470,6 +543,7 @@ mod tests {
     fn source_preferred_by_another_object_is_not_a_confident_mapping() {
         let mut artifact=artifact_value();
         let mut competing=candidate(0.47,"module:a","scan");
+        competing.preferred_elsewhere=true;
         let mut preferred=candidate(0.52,"module:a","scan");
         preferred.object_id="target:ready".into();
         let ranked=vec![competing.clone(),preferred];
