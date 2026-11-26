@@ -129,8 +129,12 @@ struct Finding {
     reproduction: String,
     expected: String,
     actual: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    run_receipt: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    run_receipt: Option<Option<Value>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1183,10 +1187,12 @@ fn runtime_evidence(finding: &Finding) -> Result<Value, ReviewError> {
             Ok(serde_json::json!({"status": if run_id.is_some() { "receiptUnavailable" } else { "notReferenced" }}))
         }
         2 => {
-            if run_id.is_none() || finding.run_receipt.is_none() {
+            let Some(Some(receipt)) = finding.run_receipt.as_ref() else {
+                return Err(invalid_finding_schema());
+            };
+            if run_id.is_none() {
                 return Err(invalid_finding_schema());
             }
-            let receipt = finding.run_receipt.as_ref().unwrap();
             validate_receipt_shape(receipt)?;
             Ok(assess_receipt(receipt, finding))
         }
@@ -3059,6 +3065,12 @@ mod tests {
         value["runReceipt"]["unexpected"] = true.into();
         assert!(matches!(
             review(&bundle, &bundle_bytes, &serde_json::to_vec(&value).unwrap()),
+            Err(ReviewError::InvalidFinding(_))
+        ));
+        let mut null_receipt_v1: serde_json::Value = serde_json::from_slice(&submitted_review_finding("null receipt")).unwrap();
+        null_receipt_v1["runReceipt"] = serde_json::Value::Null;
+        assert!(matches!(
+            review(&bundle, &bundle_bytes, &serde_json::to_vec(&null_receipt_v1).unwrap()),
             Err(ReviewError::InvalidFinding(_))
         ));
     }
