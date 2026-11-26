@@ -889,6 +889,11 @@ mod tests {
         let digest = sha256(bundle);
         let duplicate = br#"{"schemaVersion":1,"anchor":{"snapshotId":"v1","objectId":"target:start","objectId":"target:start"},"title":"Start fails","reproduction":"click","expected":"starts","actual":"fails"}"#;
         assert!(save_finding(&root, duplicate, &digest, bundle, sha256).is_err());
+        assert!(reject_duplicate_object_keys(
+            br#"{"anchor":{"objectId":"a","obje\u0063tId":"b"}}"#
+        )
+        .is_err());
+        assert!(reject_duplicate_object_keys(br#"{"items":[{"id":1},{"id":2}]}"#).is_ok());
 
         let valid = finding();
         let id = save_finding(&root, &valid, &digest, bundle, sha256).unwrap();
