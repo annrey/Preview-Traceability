@@ -1,0 +1,22 @@
+{
+  "status": "machine-floor measurement, not fresh-reviewer validation",
+  "date": "2026-11-26",
+  "fixture": "examples/candidate-mapping-src plus examples/captured-orders.bundle.json",
+  "model": "fastembed-rs 7.8.0 / AllMiniLML6V2Q",
+  "method": {
+    "cache": "cache-candidate-model completed once before measurement and is excluded as explicit one-time setup",
+    "withRankerFloorMs": "scan + map-candidates + confirm for one correct synthetic link; map-candidates median over five warm-cache runs",
+    "withoutRankerFloorMs": "scan + confirm for one correct synthetic link; selection/review judgment is not measurable in this machine-floor harness",
+    "excluded": "human reading, comparison, correction, assistance, and finding authoring time"
+  },
+  "measurementsMs": {
+    "scan": 6.2,
+    "mapCandidatesRuns": [302.5, 301.0, 293.1, 304.0, 297.1],
+    "mapCandidatesMedian": 301.0,
+    "confirm": 8.3,
+    "withRankerFloor": 315.5,
+    "withoutRankerFloor": 14.5,
+    "rankerMachineOverhead": 301.0
+  },
+  "interpretation": "The local ranker adds about 0.3 seconds of machine time per draft generation after caching. This does not establish reviewer minutes saved or the ten-minute V1 budget; it only shows that model generation is unlikely to dominate the budget on this small synthetic fixture. A timed reviewer study remains required."
+}
