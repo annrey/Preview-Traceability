@@ -4,7 +4,7 @@ Status: **directional evidence, not release-gate completion**. The exercise used
 
 ## 1. Real-project proof setup
 
-Target: Preview-Traceability itself at pre-fix revision `e8f5310f5bd3294253f9e1d52bab6c1ebb384253`, before the receipt selector fix in `1a3f17f`.
+Target: Preview-Traceability itself at pre-fix revision `e8f5310f5bd3294253f9e1d52bab6c1ebb384253`, before the receipt selector fix in `1a3f17f`. The ranking/confirmation CLI was the local `preview-provenance` binary built from candidate-ranker revision `653766e429c81afa825ffee0623a509697f2796f`.
 
 Observed symptom: in the finding editor's **Original runtime reference** selector, run A was selected and frozen, the assembly was reset, and run B was created. After selecting current run B, the control still offered superseded run A even though the explanatory copy said the draft referenced run B.
 
@@ -20,7 +20,7 @@ No target source was modified. The scan and candidate generation did not execute
 
 | Measurement | Result | Interpretation |
 | --- | --- | --- |
-| Fresh-reviewer proxy elapsed time | **3m20s** | Directional only; an isolated AI testing agent is not a human fresh reviewer. |
+| Fresh-reviewer proxy elapsed time | **3m20s** (`2026-11-26T10:45:52Z` start → `2026-11-26T10:49:12Z` stop) | Start was before reading the case inputs; stop was after the confirmed bundle and anchored finding existed. Directional only; an isolated AI testing agent is not a human fresh reviewer. |
 | Correct implementation module | `module:views/finding.ts` | Confirmed after source inspection. |
 | Correct candidate rank | **4th of 10**, score **0.177979** | Outside the synthetic top-3 hit-rate result and below the candidate threshold. |
 | Top candidate | `module:views/assembly.ts`, score **0.354114** | Semantic false positive: lifecycle/run-reset vocabulary matched, but the file did not own the visible control. |
