@@ -261,6 +261,97 @@ impl Embedder for FastEmbedder {
     }
 }
 
+
+pub const MIN_CANDIDATE_SCORE: f32 = 0.35;
+pub const AMBIGUITY_MARGIN: f32 = 0.03;
+
+fn note(text: &str) -> Value {
+    Value::String(text.chars().take(500).collect())
+}
+
+/// Merge scan structure into an artifact draft and append top-N model-ranked
+/// mapping candidates. The command output is a draft bundle; nothing here
+/// confirms or rewrites the input artifact.
+pub fn apply_candidate_edges(
+    artifact_bundle: &mut Value,
+    artifact_snapshot: &str,
+    scan_bundle: &Value,
+    scan_snapshot: &str,
+    ranked: &[RankedCandidate],
+    provenance: &Value,
+) -> Result<(), String> {
+    let scan_version = version(scan_bundle, scan_snapshot)?;
+    let scan_nodes = scan_version["nodes"].as_array().cloned().unwrap_or_default();
+    let scan_edges = scan_version["edges"].as_array().cloned().unwrap_or_default();
+
+    let versions = artifact_bundle["versions"].as_array_mut().ok_or("artifact versions must be an array")?;
+    let artifact_version = versions.iter_mut()
+        .find(|version| version["id"].as_str() == Some(artifact_snapshot))
+        .ok_or_else(|| format!("no snapshot {artifact_snapshot} in artifact bundle"))?;
+    let nodes = artifact_version["nodes"].as_array_mut().ok_or("artifact snapshot nodes must be an array")?;
+    let mut existing_nodes: BTreeSet<String> = nodes.iter().filter_map(|node| node["id"].as_str().map(str::to_owned)).collect();
+    for node in scan_nodes {
+        if let Some(id) = node["id"].as_str() {
+            if existing_nodes.insert(id.to_string()) {
+                nodes.push(node);
+            }
+        }
+    }
+    let edges = artifact_version["edges"].as_array_mut().ok_or("artifact snapshot edges must be an array")?;
+    let edge_key = |edge: &Value| format!("{}\u{1f}{}\u{1f}{}", edge["from"].as_str().unwrap_or(""), edge["to"].as_str().unwrap_or(""), edge["type"].as_str().unwrap_or(""));
+    let mut existing_edges: BTreeSet<String> = edges.iter().map(edge_key).collect();
+    for edge in scan_edges {
+        if existing_edges.insert(edge_key(&edge)) {
+            edges.push(edge);
+        }
+    }
+
+    let mut by_object: std::collections::BTreeMap<&str, Vec<&RankedCandidate>> = std::collections::BTreeMap::new();
+    for candidate in ranked {
+        by_object.entry(candidate.object_id.as_str()).or_default().push(candidate);
+    }
+    for candidates in by_object.values() {
+        let best = candidates.first().map(|candidate| candidate.score).unwrap_or(0.0);
+        let close_alternative = candidates.get(1).is_some_and(|candidate| {
+            candidate.score >= MIN_CANDIDATE_SCORE && best - candidate.score <= AMBIGUITY_MARGIN
+        });
+        for (index, candidate) in candidates.iter().enumerate() {
+            let key = format!("{}\u{1f}{}\u{1f}calls", candidate.object_id, candidate.source_node_id);
+            if existing_edges.contains(&key) { continue }
+            let mut metadata = provenance.clone();
+            metadata["score"] = serde_json::json!(candidate.score);
+            metadata["path"] = serde_json::json!(candidate.path);
+            metadata["symbol"] = serde_json::json!(candidate.symbol);
+            metadata["matchedFields"] = serde_json::json!(candidate.matched_fields);
+            let mut edge = serde_json::json!({
+                "from": candidate.object_id,
+                "to": candidate.source_node_id,
+                "type": "calls",
+                "inferred": true,
+                "mappingCandidate": metadata,
+            });
+            let revision_matches = candidate.revision.as_deref() == Some(scan_snapshot);
+            let (state, reason) = if !revision_matches {
+                (Some("stale"), format!("source revision {} does not match scan snapshot {scan_snapshot}", candidate.revision.as_deref().unwrap_or("missing")))
+            } else if candidate.score < MIN_CANDIDATE_SCORE {
+                (Some("unresolved"), format!("candidate score {:.3} is below threshold {:.3}", candidate.score, MIN_CANDIDATE_SCORE))
+            } else if close_alternative {
+                (Some("unresolved"), "multiple close candidates require reviewer resolution".to_string())
+            } else if index > 0 {
+                (Some("unresolved"), "lower-ranked alternative requires reviewer resolution".to_string())
+            } else {
+                (None, String::new())
+            };
+            if let Some(state) = state {
+                edge["confirmation"] = serde_json::json!({"state": state, "note": note(&reason)});
+            }
+            edges.push(edge);
+            existing_edges.insert(key);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,4 +423,51 @@ mod tests {
         assert!(ranked[0].score > 0.99);
         assert!(ranked[0].matched_fields.contains(&"label<->symbol".to_string()));
     }
+
+    fn artifact_value() -> Value {
+        json!({"schemaVersion":1,"versions":[{"id":"capture","label":"capture","nodes":[{"id":"target:draft","kind":"target","label":"Review"}],"edges":[]}]})
+    }
+    fn scan_value() -> Value {
+        json!({"versions":[{"id":"scan","label":"scan","nodes":[
+            {"id":"module:a","kind":"service","label":"alpha","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}]},
+            {"id":"module:b","kind":"service","label":"beta","codeLinks":[{"path":"b.ts","symbol":"beta","revision":"scan"}]}
+        ],"edges":[{"from":"module:a","to":"module:b","type":"dependsOn","inferred":true}]}]})
+    }
+    fn candidate(score: f32, source: &str, revision: &str) -> RankedCandidate {
+        RankedCandidate{object_id:"target:draft".into(),source_node_id:source.into(),path:format!("{source}.ts"),symbol:source.into(),revision:Some(revision.into()),score,matched_fields:vec!["label<->symbol".into()]}
+    }
+    fn provenance() -> Value {
+        json!({"extractor":"fastembed-rs","extractorVersion":"7.8.0","model":"AllMiniLML6V2Q","inputDigest":"0".repeat(64)})
+    }
+
+    #[test]
+    fn candidate_edges_are_inferred_and_lower_alternatives_unresolved() {
+        let mut artifact = artifact_value();
+        let ranked = vec![candidate(0.8,"module:a","scan"),candidate(0.4,"module:b","scan")];
+        apply_candidate_edges(&mut artifact,"capture",&scan_value(),"scan",&ranked,&provenance()).unwrap();
+        crate::validate(serde_json::to_string(&artifact).unwrap().as_bytes()).unwrap();
+        let version=&artifact["versions"][0];
+        assert!(version["nodes"].as_array().unwrap().iter().any(|n| n["id"]=="module:a"));
+        let edges=version["edges"].as_array().unwrap();
+        assert_eq!(edges.len(),3); // one scan dependency plus two mapping candidates
+        let mappings:Vec<_>=edges.iter().filter(|e|e["from"]=="target:draft").collect();
+        assert_eq!(mappings.len(),2);
+        assert!(mappings.iter().all(|e|e["inferred"]==json!(true)));
+        assert!(mappings[0]["confirmation"].is_null());
+        assert_eq!(mappings[1]["confirmation"]["state"],"unresolved");
+        assert_eq!(mappings[0]["mappingCandidate"]["model"],"AllMiniLML6V2Q");
+        assert!((mappings[0]["mappingCandidate"]["score"].as_f64().unwrap()-0.8).abs()<0.0001);
+    }
+
+    #[test]
+    fn close_candidates_and_wrong_revisions_are_not_confident() {
+        let mut artifact=artifact_value();
+        let ranked=vec![candidate(0.8,"module:a","scan"),candidate(0.79,"module:b","wrong-scan")];
+        apply_candidate_edges(&mut artifact,"capture",&scan_value(),"scan",&ranked,&provenance()).unwrap();
+        let edges=artifact["versions"][0]["edges"].as_array().unwrap();
+        let mappings:Vec<_>=edges.iter().filter(|e|e["from"]=="target:draft").collect();
+        assert_eq!(mappings[0]["confirmation"]["state"],"unresolved");
+        assert_eq!(mappings[1]["confirmation"]["state"],"stale");
+    }
+
 }

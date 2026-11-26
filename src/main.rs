@@ -113,6 +113,7 @@ const USAGE: &str = "Usage:
       [--map sidecar.json]
   preview-provenance scan <source-dir> [snapshot-id]
   preview-provenance cache-candidate-model [--cache-dir <dir>]
+  preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>]
   preview-provenance confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)
   preview-provenance serve [bundle.json]
   preview-provenance [bundle.json]
@@ -1746,6 +1747,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "model": candidates::CANDIDATE_MODEL,
                 "cacheDir": cache_dir,
             }))?);
+            return Ok(());
+        }
+        (Some("map-candidates"), _) => {
+            if args.len() < 5 || (args.len() - 5) % 2 != 0 {
+                return Err(USAGE.into());
+            }
+            let mut cache_dir = None;
+            let mut top = 3usize;
+            let mut index = 5;
+            while index < args.len() {
+                let flag = args[index].to_str().ok_or("option must be valid UTF-8")?;
+                let value = args.get(index + 1).and_then(|value| value.to_str()).ok_or("option value must be valid UTF-8")?;
+                match flag {
+                    "--cache-dir" => cache_dir = Some(value),
+                    "--top" => top = value.parse::<usize>().map_err(|_| "--top must be a decimal integer")?,
+                    _ => return Err(USAGE.into()),
+                }
+                index += 2;
+            }
+            if top == 0 || top > 10 { return Err("--top must be between 1 and 10".into()) }
+            let artifact_path = Path::new(&args[1]);
+            let scan_path = Path::new(&args[3]);
+            let artifact_snapshot = args[2].to_str().ok_or("artifact snapshot must be valid UTF-8")?;
+            let scan_snapshot = args[4].to_str().ok_or("scan snapshot must be valid UTF-8")?;
+            let mut artifact: Value = serde_json::from_slice(&read_bundle(artifact_path)?)?;
+            let scan_bundle: Value = serde_json::from_slice(&read_bundle(scan_path)?)?;
+            let artifacts = candidates::artifact_objects(&artifact, artifact_snapshot).map_err(io::Error::other)?;
+            let sources = candidates::source_symbols(&scan_bundle, scan_snapshot).map_err(io::Error::other)?;
+            // Candidate generation is offline by contract; caching is the only explicit download step.
+            unsafe { std::env::set_var("HF_HUB_OFFLINE", "1") };
+            let cache = candidates::candidate_model_cache_root(cache_dir);
+            let mut embedder = candidates::fastembedder(&cache).map_err(|error| {
+                io::Error::other(format!("cached candidate model is unavailable; run `preview-provenance cache-candidate-model` first: {error}"))
+            })?;
+            let digest = candidates::canonical_input_digest(&artifacts, &sources);
+            let ranked = candidates::rank_candidates(&mut embedder, &artifacts, &sources, top).map_err(io::Error::other)?;
+            let provenance = serde_json::json!({
+                "extractor":"fastembed-rs",
+                "extractorVersion":candidates::CANDIDATE_EXTRACTOR_VERSION,
+                "model":candidates::CANDIDATE_MODEL,
+                "inputDigest":digest,
+            });
+            candidates::apply_candidate_edges(&mut artifact, artifact_snapshot, &scan_bundle, scan_snapshot, &ranked, &provenance).map_err(io::Error::other)?;
+            println!("{}", serde_json::to_string_pretty(&artifact)?);
             return Ok(());
         }
         (Some("scan"), [_, root] | [_, root, _]) => {
