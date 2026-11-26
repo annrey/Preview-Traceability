@@ -4,6 +4,7 @@
 // files through the user-defined local loader and has no hub download path.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -122,10 +123,35 @@ const missingCache = spawnSync(binary, [
 assert.notEqual(missingCache.status, 0);
 assert.match(missingCache.stderr, /cache-candidate-model/);
 
-// Trust boundary: impact traversal exposes the target as an unconfirmed candidate of the module, never a confirmed dependent.
+// Trust boundary: impact/path/review expose candidate status rather than treating it as confirmed structure.
 const impact = runJson(['impact', join(dir, 'draft.json'), expected.snapshot, expected.mappings['target:review-draft']]);
 assert.equal(impact.items.some(item => item.id === 'target:review-draft'), false);
 assert.equal(impact.candidates.some(item => item.id === 'target:review-draft'), true);
+
+const pathResult = runJson(['path', join(dir, 'draft.json'), expected.snapshot, 'target:review-draft', expected.mappings['target:review-draft']]);
+assert.equal(pathResult.status, 'inferred_only');
+assert.deepEqual(pathResult.edges, []);
+
+const draftBytes = readFileSync(join(dir, 'draft.json'));
+const finding = {
+  schemaVersion: 1,
+  anchor: {
+    snapshotId: expected.snapshot,
+    objectId: 'target:review-draft',
+    bundleSha256: createHash('sha256').update(draftBytes).digest('hex'),
+  },
+  title: 'synthetic candidate boundary check',
+  reproduction: 'inspect the mapped draft',
+  expected: 'model candidates remain distinguishable',
+  actual: 'acceptance fixture',
+};
+const findingPath = join(dir, 'finding.json');
+writeFileSync(findingPath, JSON.stringify(finding));
+const review = runJson(['review', join(dir, 'draft.json'), findingPath]);
+assert.equal(review.bundleVerification, 'verified');
+const reviewedCandidates = review.outgoingEdges.filter(edge => edge.mappingCandidate);
+assert.ok(reviewedCandidates.length > 0);
+assert.ok(reviewedCandidates.every(edge => edge.inferred === true && edge.confirmation));
 
 const report = {
   status: 'measured',
@@ -139,7 +165,7 @@ const report = {
     sameLabel: 'no confident wrong mappings',
     renamedSource: 'all reviewer-visible candidates unresolved or stale',
     wrongRevision: 'stale',
-    trustBoundary: 'impact separates candidates from confirmed dependents',
+    trustBoundary: 'impact separates candidates, path stays inferred_only, and review preserves inferred/confirmation metadata',
   },
 };
 console.log(JSON.stringify(report, null, 2));

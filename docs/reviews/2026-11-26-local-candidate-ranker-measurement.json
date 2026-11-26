@@ -53,6 +53,6 @@
     "sameLabel": "no confident wrong mappings",
     "renamedSource": "all reviewer-visible candidates unresolved or stale",
     "wrongRevision": "stale",
-    "trustBoundary": "impact separates candidates from confirmed dependents"
+    "trustBoundary": "impact separates candidates, path stays inferred_only, and review preserves inferred/confirmation metadata"
   }
 }

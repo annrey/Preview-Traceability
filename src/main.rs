@@ -384,6 +384,7 @@ enum NodeStatus {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Edge {
     from: String,
     to: String,
@@ -401,10 +402,32 @@ struct Edge {
         skip_serializing_if = "Option::is_none"
     )]
     confirmation: Option<Confirmation>,
+    /// Provenance for a locally ranked candidate mapping. Unlike unknown
+    /// adapter metadata, this controlled field is preserved in review output.
+    #[serde(
+        default,
+        deserialize_with = "object_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    mapping_candidate: Option<MappingCandidate>,
     /// Optional importer/reviewer annotation on the link itself.
     /// Accepted and validated, never echoed into review output.
     #[serde(default, skip_serializing)]
     note: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MappingCandidate {
+    extractor: String,
+    extractor_version: String,
+    model: String,
+    model_revision: String,
+    input_digest: String,
+    score: f32,
+    path: String,
+    symbol: String,
+    matched_fields: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -647,6 +670,33 @@ fn validate_edge(
             return Err(format!(
                 "version {version_id} edge {index} note must be 1 to 500 characters on one line"
             ));
+        }
+    }
+    if let Some(candidate) = &edge.mapping_candidate {
+        for (field, value, max) in [
+            ("extractor", candidate.extractor.as_str(), 128),
+            ("extractorVersion", candidate.extractor_version.as_str(), 128),
+            ("model", candidate.model.as_str(), 128),
+            ("modelRevision", candidate.model_revision.as_str(), 128),
+            ("path", candidate.path.as_str(), 512),
+            ("symbol", candidate.symbol.as_str(), 256),
+        ] {
+            if !single_line_text(value, max) {
+                return Err(format!("version {version_id} edge {index} mappingCandidate.{field} must be 1 to {max} characters on one line"));
+            }
+        }
+        if candidate.input_digest.len() != 64
+            || !candidate.input_digest.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        {
+            return Err(format!("version {version_id} edge {index} mappingCandidate.inputDigest must be a lowercase sha256 hex digest"));
+        }
+        if !candidate.score.is_finite() || candidate.score.abs() > 1.0 {
+            return Err(format!("version {version_id} edge {index} mappingCandidate.score must be a finite cosine score between -1 and 1"));
+        }
+        if candidate.matched_fields.len() > 32
+            || candidate.matched_fields.iter().any(|field| !single_line_text(field, 128))
+        {
+            return Err(format!("version {version_id} edge {index} mappingCandidate.matchedFields must contain at most 32 bounded one-line entries"));
         }
     }
     if let Some(confirmation) = &edge.confirmation {
@@ -2405,6 +2455,32 @@ mod tests {
         let serialized = result.to_string();
         assert!(!serialized.contains("figma:frame-42"));
         assert!(!serialized.contains("src/c.ts"));
+    }
+
+    #[test]
+    fn validate_bounds_mapping_candidate_provenance() {
+        let valid_candidate = serde_json::json!({
+            "extractor":"fastembed-rs","extractorVersion":"7.8.0","model":"AllMiniLML6V2Q",
+            "modelRevision":"751bff37182d3f1213fa05d7196b954e230abad9",
+            "inputDigest":"0".repeat(64),"score":0.5,"path":"src/a.ts","symbol":"alpha",
+            "matchedFields":["label<->symbol"]
+        });
+        let base = serde_json::json!({"schemaVersion":1,"versions":[{"id":"v1","label":"Review","nodes":[
+            {"id":"c","label":"Component","kind":"component"},{"id":"s","label":"Service","kind":"service"}
+        ],"edges":[{"from":"c","to":"s","type":"calls","inferred":true,"mappingCandidate":valid_candidate}]}]});
+        validate(&serde_json::to_vec(&base).unwrap()).unwrap();
+        for (field, value) in [
+            ("inputDigest", serde_json::json!("A".repeat(64))),
+            ("score", serde_json::json!(1.2)),
+            ("matchedFields", serde_json::json!(vec!["x"; 33])),
+        ] {
+            let mut bad = base.clone();
+            bad["versions"][0]["edges"][0]["mappingCandidate"][field] = value;
+            assert!(validate(&serde_json::to_vec(&bad).unwrap()).is_err(), "{field}");
+        }
+        let mut unknown = base.clone();
+        unknown["versions"][0]["edges"][0]["mappingCandidate"]["unexpected"] = true.into();
+        assert!(validate(&serde_json::to_vec(&unknown).unwrap()).is_err());
     }
 
     #[test]

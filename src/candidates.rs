@@ -191,7 +191,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
     let an = a.iter().map(|x| x * x).sum::<f32>().sqrt();
     let bn = b.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if an == 0.0 || bn == 0.0 { 0.0 } else { dot / (an * bn) }
+    if an == 0.0 || bn == 0.0 { 0.0 } else { (dot / (an * bn)).clamp(-1.0, 1.0) }
 }
 
 /// Rank every object/source pairing with the supplied local embedder. The
