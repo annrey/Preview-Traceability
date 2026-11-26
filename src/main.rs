@@ -1821,7 +1821,7 @@ fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<(), 
     let mut ledger=if ledger_path.exists() { serde_json::from_slice::<Value>(&fs::read(ledger_path)?)? } else { serde_json::json!({"schemaVersion":1,"entries":[]}) };
     if ledger["schemaVersion"]!=serde_json::json!(1) { return Err("ledger schemaVersion must be 1".into()) }
     let entries=ledger["entries"].as_array_mut().ok_or("ledger entries must be an array")?;
-    if entries.iter().any(|e|e["snapshotId"].as_str()==Some(snapshot)&&e["objectId"].as_str()==Some(object_id)&&e["sourceNodeId"].as_str()==Some(source_id)&&e["decision"].as_str()==Some(decision)) { return Err("duplicate candidate decision".into()) }
+    if entries.iter().any(|e|e["snapshotId"].as_str()==Some(snapshot)&&e["objectId"].as_str()==Some(object_id)&&e["sourceNodeId"].as_str()==Some(source_id)&&e["decision"].as_str()==Some(decision)&&e["bundleSha256"].as_str()==Some(sha256_hex(&bytes).as_str())) { return Err("duplicate candidate decision".into()) }
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
     entries.push(serde_json::json!({"snapshotId":snapshot,"objectId":object_id,"sourceNodeId":source_id,"relation":"calls","decision":decision,"note":note,"bundleSha256":sha256_hex(&bytes),"recordedAtUnix":now}));
     let count=entries.len();

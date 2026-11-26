@@ -251,6 +251,14 @@ assert.notEqual(lockedDecision.status, 0);
 assert.match(lockedDecision.stderr, /ledger is locked/);
 spawnSync('rm', [lockPath]);
 
+// The same verdict may be recorded again when the reviewer is judging revised bundle bytes.
+const revisedProof = JSON.parse(readFileSync(proofPath, 'utf8'));
+revisedProof.versions[0].label += ' revised';
+const revisedProofPath = join(dir, 'proof-revised.json');
+writeFileSync(revisedProofPath, JSON.stringify(revisedProof));
+const revisedDecision = runJson(['record-candidate-decision', ledgerPath, revisedProofPath, expected.snapshot, 'target:review-draft', correctSource, '--decision', 'confirmed', '--note', 'same judgment on revised bytes']);
+assert.equal(revisedDecision.entryCount, 3);
+
 const report = {
   status: 'measured',
   model: 'AllMiniLML6V2Q',
