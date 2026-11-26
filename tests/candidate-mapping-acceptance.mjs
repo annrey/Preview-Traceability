@@ -197,6 +197,14 @@ const missingSummaryOut = spawnSync(binary, [
 ], { encoding: 'utf8' });
 assert.notEqual(missingSummaryOut.status, 0);
 assert.match(missingSummaryOut.stderr, /--format summary requires --out/);
+for (const input of [artifact, scanPath]) {
+  const overwrite = spawnSync(binary, [
+    'map-candidates', artifact, expected.snapshot, scanPath, expected.scanSnapshot,
+    '--cache-dir', cache, '--out', input, '--format', 'summary',
+  ], { encoding: 'utf8' });
+  assert.notEqual(overwrite.status, 0);
+  assert.match(overwrite.stderr, /must not overwrite an input bundle/);
+}
 
 const zeroProof = spawnSync(binary, ['check-mapping-proof', join(dir, 'draft.json'), expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
 assert.equal(zeroProof.status, 1);

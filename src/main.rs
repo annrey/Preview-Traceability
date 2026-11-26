@@ -1658,6 +1658,20 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (ma, mb);
+        fs::canonicalize(a).ok() == fs::canonicalize(b).ok()
+    }
+}
+
 fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let tmp = target.with_extension(format!("write-{}-tmp", std::process::id()));
@@ -2016,6 +2030,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let output = serde_json::to_vec_pretty(&artifact)?;
             validate(&output).map_err(|error| io::Error::other(format!("candidate mapping produced an invalid draft: {error}")))?;
             if let Some(out_path)=out {
+                for input in [artifact_path,scan_path] {
+                    if same_file(input,Path::new(out_path)) { return Err("--out must not overwrite an input bundle".into()) }
+                }
                 write_file_atomic(Path::new(out_path),&output)?;
                 if format=="summary" {
                     println!("{}",serde_json::to_string_pretty(&candidate_summary(&artifact,artifact_snapshot,scan_snapshot,out_path,&provenance))?);
