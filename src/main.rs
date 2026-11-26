@@ -1355,6 +1355,21 @@ async fn loopback_host_guard(
     }
 }
 
+fn save_bundle_source(
+    state: &ServerState,
+    root: &Path,
+    bound_digest: Option<String>,
+) -> Result<(String, Vec<u8>), findings::VerifiedArchive> {
+    match bound_digest {
+        Some(bound) if !bound.eq_ignore_ascii_case(&state.sha256) => {
+            let normalized = bound.to_ascii_lowercase();
+            findings::verified_archive(root, &normalized, sha256_hex)
+                .map(|bytes| (normalized, bytes))
+        }
+        _ => Ok((state.sha256.clone(), state.bytes.to_vec())),
+    }
+}
+
 async fn save_finding(
     State(state): State<ServerState>,
     headers: axum::http::HeaderMap,
@@ -1383,37 +1398,31 @@ async fn save_finding(
                 .as_str()
                 .map(str::to_string)
         });
-    let (bundle_digest, bundle_bytes) =
-        if let Some(bound) = bound_digest.filter(|digest| digest != &state.sha256) {
-            match findings::verified_archive(&root, &bound, sha256_hex) {
-                Ok(bytes) => (bound, bytes),
-                Err(error) => {
-                    let error = match error {
-                        findings::VerifiedArchive::Missing => {
-                            "finding is bound to original bundle bytes that are not archived"
-                                .to_string()
-                        }
-                        findings::VerifiedArchive::DigestMismatch => {
-                            "archived original bundle bytes do not match their digest".to_string()
-                        }
-                        findings::VerifiedArchive::Unreadable(error) => {
-                            format!("archived original bundle exists but cannot be read: {error}")
-                        }
-                    };
-                    return (
-                        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "status": "rejected",
-                            "error": error,
-                        }))
-                        .unwrap(),
-                    )
-                        .into_response();
+    let (bundle_digest, bundle_bytes) = match save_bundle_source(&state, &root, bound_digest) {
+        Ok(selected) => selected,
+        Err(error) => {
+            let error = match error {
+                findings::VerifiedArchive::Missing => {
+                    "finding is bound to original bundle bytes that are not archived".to_string()
                 }
-            }
-        } else {
-            (state.sha256.clone(), state.bytes.to_vec())
-        };
+                findings::VerifiedArchive::DigestMismatch => {
+                    "archived original bundle bytes do not match their digest".to_string()
+                }
+                findings::VerifiedArchive::Unreadable(error) => {
+                    format!("archived original bundle exists but cannot be read: {error}")
+                }
+            };
+            return (
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "status": "rejected",
+                    "error": error,
+                }))
+                .unwrap(),
+            )
+                .into_response();
+        }
+    };
     match findings::save_finding(&root, &body, &bundle_digest, &bundle_bytes, sha256_hex) {
         Ok(id) => (
             axum::http::StatusCode::OK,
@@ -2431,5 +2440,28 @@ mod tests {
         let bare = submitted_review_finding("Bare title");
         let result = serde_json::to_value(review(&bundle, &bundle_bytes, &bare).unwrap()).unwrap();
         assert!(result.get("findingIntegrity").is_none());
+    }
+
+    #[test]
+    fn save_bundle_source_accepts_mixed_case_current_digest() {
+        let bundle = serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"versions":[]}))
+            .unwrap();
+        let digest = sha256_hex(&bundle);
+        let state = super::ServerState {
+            bytes: bundle.clone().into(),
+            bundle: std::sync::Arc::new(serde_json::from_slice(&bundle).unwrap()),
+            sha256: digest.clone(),
+            mode: "read-only",
+        };
+        let root = http_test_root("save-digest");
+        let (selected, bytes) = super::save_bundle_source(
+            &state,
+            &root,
+            Some(digest.to_ascii_uppercase()),
+        )
+        .unwrap();
+        assert_eq!(selected, digest);
+        assert_eq!(bytes, bundle);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
