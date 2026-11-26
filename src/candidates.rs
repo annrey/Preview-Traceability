@@ -60,6 +60,9 @@ pub fn artifact_objects(bundle: &Value, snapshot: &str) -> Result<Vec<ArtifactOb
         .as_array()
         .map(|hotspots| hotspots.iter().filter_map(|hotspot| hotspot["nodeId"].as_str()).collect())
         .unwrap_or_default();
+    if !version["capture"].is_null() && hotspot_ids.is_empty() {
+        return Err(format!("capture in snapshot {snapshot} has no hotspots to anchor visible objects"));
+    }
     let nodes = version["nodes"].as_array().ok_or("snapshot nodes must be an array")?;
     Ok(nodes.iter().filter_map(|node| {
         let id = node["id"].as_str()?;
@@ -357,10 +360,17 @@ pub fn apply_candidate_edges(
         .find(|version| version["id"].as_str() == Some(artifact_snapshot))
         .ok_or_else(|| format!("no snapshot {artifact_snapshot} in artifact bundle"))?;
     let nodes = artifact_version["nodes"].as_array_mut().ok_or("artifact snapshot nodes must be an array")?;
-    let mut existing_nodes: BTreeSet<String> = nodes.iter().filter_map(|node| node["id"].as_str().map(str::to_owned)).collect();
+    let mut existing_nodes: std::collections::BTreeMap<String, Value> = nodes.iter()
+        .filter_map(|node| node["id"].as_str().map(|id| (id.to_string(), node.clone())))
+        .collect();
     for node in scan_nodes {
         if let Some(id) = node["id"].as_str() {
-            if existing_nodes.insert(id.to_string()) {
+            if let Some(existing) = existing_nodes.get(id) {
+                if *existing != node {
+                    return Err(format!("scan node {id} conflicts with an existing artifact node"));
+                }
+            } else {
+                existing_nodes.insert(id.to_string(), node.clone());
                 nodes.push(node);
             }
         }
@@ -368,7 +378,11 @@ pub fn apply_candidate_edges(
     let edges = artifact_version["edges"].as_array_mut().ok_or("artifact snapshot edges must be an array")?;
     let edge_key = |edge: &Value| format!("{}\u{1f}{}\u{1f}{}", edge["from"].as_str().unwrap_or(""), edge["to"].as_str().unwrap_or(""), edge["type"].as_str().unwrap_or(""));
     let mut existing_edges: BTreeSet<String> = edges.iter().map(edge_key).collect();
-    for edge in scan_edges {
+    for mut edge in scan_edges {
+        if let Some(object) = edge.as_object_mut() {
+            object.remove("confirmation");
+            object.insert("inferred".into(), true.into());
+        }
         if existing_edges.insert(edge_key(&edge)) {
             edges.push(edge);
         }
@@ -586,6 +600,35 @@ mod tests {
         let draft_edge=edges.iter().find(|e|e["from"]=="target:draft" && e["to"]=="module:a").unwrap();
         assert_eq!(draft_edge["confirmation"]["state"],"unresolved");
         assert!(draft_edge["confirmation"]["note"].as_str().unwrap().contains("another visible object"));
+    }
+
+    #[test]
+    fn conflicting_scan_node_ids_are_rejected_instead_of_reused() {
+        let mut artifact=artifact_value();
+        artifact["versions"][0]["nodes"].as_array_mut().unwrap().push(json!({"id":"module:a","kind":"service","label":"old module"}));
+        let error=apply_candidate_edges(&mut artifact,"capture",&scan_value(),"scan",&[],&provenance()).unwrap_err();
+        assert!(error.contains("conflicts"), "{error}");
+    }
+
+    #[test]
+    fn scan_confirmations_do_not_cross_into_the_artifact_draft() {
+        let mut scan=scan_value();
+        scan["versions"][0]["edges"][0]["confirmation"]=json!({"state":"confirmed","sinceVersion":"scan"});
+        scan["versions"][0]["edges"][0]["inferred"]=false.into();
+        let mut artifact=artifact_value();
+        apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
+        let dependency=artifact["versions"][0]["edges"].as_array().unwrap().iter().find(|edge| edge["type"]=="dependsOn").unwrap();
+        assert!(dependency["confirmation"].is_null());
+        assert_eq!(dependency["inferred"],true);
+        crate::validate(serde_json::to_string(&artifact).unwrap().as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn capture_without_hotspots_has_no_visible_objects_to_rank() {
+        let mut bundle=artifact_bundle();
+        bundle["versions"][0]["capture"]["hotspots"]=json!([]);
+        let error=artifact_objects(&bundle,"capture").unwrap_err();
+        assert!(error.contains("no hotspots"), "{error}");
     }
 
     #[test]
