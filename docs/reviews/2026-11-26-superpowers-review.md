@@ -122,7 +122,7 @@
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Scope pinned to clean `main` | **Verified** | `git rev-parse --short HEAD` → `505f28f`；`git status --short` 行数为 0 |
+| Scope pinned to `main` with no tracked working-tree changes | **Verified** | `git rev-parse --short HEAD` → `505f28f`；`git status --short` 行数为 0。该命令不统计被 `.gitignore` 隐藏的 `target/`、`web/dist/` 等构建输出，因此这里只证明 tracked tree 状态，不证明没有 ignored build output。 |
 | Rust tests | **Verified** | `cargo test --locked` exit 0；50 passed / 0 failed |
 | Web tests | **Verified** | `npm --prefix web test` exit 0；76 pass / 0 fail |
 | Rust lints | **Verified** | `cargo clippy --locked --all-targets -- -D warnings` exit 0 |
