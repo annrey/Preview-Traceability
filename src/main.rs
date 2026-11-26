@@ -1968,11 +1968,10 @@ fn finding_detail_value_with_reproduction(
     let mut value = readback.envelope;
     value["finding"] = readback.finding;
     value["meta"] = readback.meta;
-    value["meta"]["originalBundleAvailable"] =
-        serde_json::json!(findings::verified_archive(root, &digest, sha256_hex).is_ok());
+    let archive_verified = findings::verified_archive(root, &digest, sha256_hex).is_ok();
+    value["meta"]["originalBundleAvailable"] = serde_json::json!(archive_verified);
     value["findingIntegrity"] = serde_json::json!(readback.integrity.as_str());
-    let bundle_verified = finding_for_evidence.anchor.bundle_sha256.is_some()
-        && findings::verified_archive(root, &digest, sha256_hex).is_ok();
+    let bundle_verified = finding_for_evidence.anchor.bundle_sha256.is_some() && archive_verified;
     value["bundleVerification"] = serde_json::json!(if bundle_verified { "verified" } else { "legacyUnverified" });
     value["runtimeEvidence"] = runtime;
     value["laterReproduction"] = later;
