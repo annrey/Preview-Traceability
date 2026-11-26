@@ -190,6 +190,7 @@ export function renderFinding() {
             const exportBound = typeof anchor?.bundleSha256 === 'string' && /^[0-9a-f]{64}$/.test(anchor.bundleSha256);
             row.insertAdjacentHTML('afterend', `<div class="saved-finding-detail">
               <p><strong>${esc(String(claims.title ?? ''))}</strong></p>
+              <p class="muted">Finding ID <code>${esc(row.dataset.id!)}</code></p>
               <p class="muted">${esc(saved.meta.snapshotId)} / ${esc(saved.meta.objectId)} · bundle ${esc((saved.meta.bundleDigest ?? "").slice(0, 12))}… · original bundle ${saved.meta.originalBundleAvailable ? 'archived' : 'NOT available'}</p>
               <p><em>Reproduction:</em> ${esc(String(claims.reproduction ?? ''))}</p>
               <p><em>Expected:</em> ${esc(String(claims.expected ?? ''))}</p>
