@@ -50,13 +50,13 @@
     }
   },
   "current": {
-    "cliRevision": "896cc02613afa17de5889244562adbf92adf6b23",
+    "cliRevision": "78c2940c1c7d005340daa6d6e8c46ad48cc45665",
     "scanExtractor": "typescript-static-v1",
     "inputDigest": "7f2c609d744a50cc27e1bb5d216a74b57d760c5fcbe1c2956b634dffdbb3f509",
     "correctModule": {
       "rank": 1,
-      "score": 0.3272128701210022,
-      "state": "unresolved",
+      "score": 0.40049803256988525,
+      "state": "candidate",
       "matchedFields": [
         "contextLabel<->label",
         "contextLabel<->path",
@@ -70,7 +70,7 @@
     },
     "semanticFalsePositive": {
       "rank": 6,
-      "score": 0.2135346233844757,
+      "score": 0.22437545657157898,
       "state": "unresolved",
       "matchedFields": [
         "structure:dependencyDirection",
@@ -80,7 +80,7 @@
     "topFalsePositive": {
       "sourceNodeId": "module:views/capture-panel.ts",
       "rank": 2,
-      "score": 0.2572873532772064,
+      "score": 0.26039576530456543,
       "state": "unresolved"
     },
     "ranker": {
@@ -93,7 +93,7 @@
     "correctRankAfter": 1,
     "correctRankPositionsMovedUp": 4,
     "correctScoreBefore": 0.1866551637649536,
-    "correctScoreAfter": 0.3272128701210022,
+    "correctScoreAfter": 0.40049803256988525,
     "semanticFalsePositiveRankBefore": 4,
     "semanticFalsePositiveRankAfter": 6,
     "semanticFalsePositiveOutranksCorrectAfter": false,
