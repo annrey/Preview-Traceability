@@ -3,7 +3,7 @@
 //! `inferred` — the scan asserts candidates, and only a reviewer can
 //! confirm them, so fabricated structure never enters as confirmed mapping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -218,6 +218,320 @@ fn module_id(relative: &str) -> String {
     format!("module:{relative}")
 }
 
+#[derive(Default, Debug)]
+struct StructuralFacts {
+    visible_tokens: BTreeSet<String>,
+    controls: BTreeSet<String>,
+    events: BTreeSet<String>,
+    serialization: BTreeSet<String>,
+}
+
+fn source_tokens(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for chunk in text.split(|c: char| !c.is_alphanumeric()) {
+        let mut start = 0;
+        let mut previous_lower = false;
+        for (index, c) in chunk.char_indices() {
+            if c.is_uppercase() && previous_lower {
+                let token = chunk[start..index].to_ascii_lowercase();
+                if !token.is_empty() {
+                    out.insert(token);
+                }
+                start = index;
+            }
+            previous_lower = c.is_lowercase() || c.is_numeric();
+        }
+        let token = chunk[start..].to_ascii_lowercase();
+        if !token.is_empty() {
+            out.insert(token);
+        }
+    }
+    out
+}
+
+fn keep_fact_token(token: &str) -> bool {
+    token.chars().count() >= 2
+        && token.chars().count() <= 24
+        && token.chars().any(|c| c.is_alphabetic())
+        && !matches!(
+            token,
+            "the"
+                | "and"
+                | "for"
+                | "with"
+                | "that"
+                | "this"
+                | "from"
+                | "are"
+                | "you"
+                | "not"
+                | "const"
+                | "return"
+                | "function"
+                | "export"
+                | "import"
+                | "value"
+                | "as"
+                | "if"
+                | "in"
+                | "of"
+                | "or"
+                | "to"
+                | "be"
+                | "an"
+                | "is"
+                | "id"
+                | "key"
+                | "map"
+                | "new"
+                | "true"
+                | "false"
+                | "null"
+                | "undefined"
+        )
+}
+
+fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
+    let bytes = text.as_bytes();
+    let mut out = BTreeSet::new();
+    let mut inside_tag = false;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'<' if bytes
+                .get(index + 1)
+                .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'/') =>
+            {
+                inside_tag = true;
+            }
+            b'>' if inside_tag => {
+                inside_tag = false;
+                let start = index + 1;
+                let mut end = start;
+                while end < bytes.len() && !matches!(bytes[end], b'<' | b'{') {
+                    end += 1;
+                }
+                if end != start {
+                    if let Ok(fragment) = std::str::from_utf8(&bytes[start..end]) {
+                        let fragment = fragment.trim_matches(|c: char| {
+                            c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | ';')
+                        });
+                        if !fragment.is_empty()
+                            && fragment.chars().count() <= 160
+                            && fragment.chars().any(|c| c.is_alphabetic())
+                            && !fragment.contains("=>")
+                            && !fragment.contains('=')
+                        {
+                            out.extend(
+                                source_tokens(fragment)
+                                    .into_iter()
+                                    .filter(|token| keep_fact_token(token)),
+                            );
+                        }
+                    }
+                }
+                index = end;
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    out
+}
+
+fn attr_value(tag: &str, attr: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{attr}={quote}");
+        if let Some(pos) = tag.find(&needle) {
+            let rest = &tag[pos + needle.len()..];
+            if let Some(end) = rest.find(quote) {
+                let value = &rest[..end];
+                if !value.is_empty()
+                    && value.chars().count() <= 40
+                    && value
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+                {
+                    return Some(value.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_controls(lower: &str) -> BTreeSet<String> {
+    let mut controls = BTreeSet::new();
+    for kind in ["select", "input", "button", "textarea"] {
+        let open = format!("<{kind}");
+        let mut cursor = 0;
+        while let Some(pos) = lower[cursor..].find(&open).map(|pos| pos + cursor) {
+            let after = pos + open.len();
+            if lower[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                cursor = after;
+                continue;
+            }
+            let end = lower[pos..]
+                .find('>')
+                .map(|end| pos + end)
+                .unwrap_or_else(|| (pos + 300).min(lower.len()));
+            let tag = &lower[pos..end.min(lower.len())];
+            let name = attr_value(tag, "name").or_else(|| attr_value(tag, "id"));
+            controls.insert(
+                name.map(|name| format!("{kind}:{name}"))
+                    .unwrap_or_else(|| kind.to_string()),
+            );
+            cursor = end.max(after);
+        }
+        for quote in ['"', '\''] {
+            if lower.contains(&format!("createelement({quote}{kind}{quote})")) {
+                controls.insert(kind.to_string());
+            }
+        }
+    }
+    controls
+}
+
+fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut events = BTreeSet::new();
+    for kind in ["change", "click", "submit", "input"] {
+        if lower.contains(&format!(".on{kind}"))
+            || lower.contains(&format!("on{kind}"))
+            || lower.contains(&format!("addeventlistener('{kind}'"))
+            || lower.contains(&format!("addeventlistener(\"{kind}\""))
+        {
+            events.insert(kind.to_string());
+        }
+    }
+    for control in controls {
+        let Some((kind, name)) = control.split_once(':') else {
+            continue;
+        };
+        for quote in ['"', '\''] {
+            let needle = format!("nameditem({quote}{name}{quote})");
+            let mut cursor = 0;
+            while let Some(pos) = lower[cursor..].find(&needle).map(|pos| pos + cursor) {
+                let prefix = &lower[..pos];
+                for declarer in ["const ", "let ", "var "] {
+                    if let Some(declared) = prefix.rfind(declarer) {
+                        let variable: String = prefix[declared + declarer.len()..]
+                            .chars()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                            .collect();
+                        if !variable.is_empty() {
+                            for event in ["change", "click", "input"] {
+                                if lower.contains(&format!("{variable}.on{event}")) {
+                                    events.insert(format!("{event}:{name}"));
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+                cursor = pos + needle.len();
+            }
+        }
+        let tag_start = format!("<{kind}");
+        if let Some(pos) = lower.find(&tag_start) {
+            let end = lower[pos..]
+                .find('>')
+                .map(|end| pos + end)
+                .unwrap_or_else(|| (pos + 300).min(lower.len()));
+            let tag = &lower[pos..end.min(lower.len())];
+            if tag.contains(&format!("name=\"{name}\"")) || tag.contains(&format!("name='{name}'"))
+            {
+                for event in ["change", "click", "input"] {
+                    if tag.contains(&format!("on{event}")) {
+                        events.insert(format!("{event}:{name}"));
+                    }
+                }
+            }
+        }
+    }
+    events
+}
+
+fn extract_serialization(text: &str) -> BTreeSet<String> {
+    let lower = text.to_lowercase();
+    let mut out = BTreeSet::new();
+    let mut positions = Vec::new();
+    for needle in [
+        "serialize",
+        "deserialize",
+        "stringify",
+        "json.parse",
+        "runreceipt",
+    ] {
+        let mut cursor = 0;
+        while let Some(pos) = lower[cursor..].find(needle).map(|pos| pos + cursor) {
+            positions.push(pos);
+            cursor = pos + needle.len();
+        }
+    }
+    for pos in positions {
+        let start = pos.saturating_sub(80);
+        let end = (pos + 120).min(text.len());
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            continue;
+        }
+        for token in source_tokens(&text[start..end]) {
+            if keep_fact_token(&token)
+                && !matches!(
+                    token.as_str(),
+                    "serialize"
+                        | "deserialize"
+                        | "stringify"
+                        | "parse"
+                        | "const"
+                        | "return"
+                        | "await"
+                        | "async"
+                )
+            {
+                out.insert(token);
+            }
+        }
+    }
+    if lower.contains("json.stringify") || lower.contains("json.parse") {
+        out.insert("json".into());
+    }
+    out
+}
+
+fn structural_facts(text: &str) -> StructuralFacts {
+    let lower = text.to_lowercase();
+    let controls = extract_controls(&lower);
+    StructuralFacts {
+        visible_tokens: visible_ui_tokens(text),
+        events: extract_events(&lower, &controls),
+        controls,
+        serialization: extract_serialization(text),
+    }
+}
+
+fn bounded_join(values: &BTreeSet<String>, max_chars: usize) -> String {
+    let mut out = String::new();
+    for value in values {
+        let needed = value.chars().count() + usize::from(!out.is_empty());
+        if out.chars().count() + needed > max_chars {
+            if out.is_empty() {
+                return value.chars().take(max_chars).collect();
+            }
+            break;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(value);
+    }
+    out
+}
+
 /// Scan `root` and emit a draft bundle as JSON. The snapshot is a single
 /// version whose every edge is `inferred` — nothing here is confirmed
 /// mapping until a reviewer says so.
@@ -246,6 +560,12 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
         relatives.insert(file.clone(), relative);
     }
 
+    let mut contents: BTreeMap<PathBuf, String> = BTreeMap::new();
+    for file in &files {
+        contents.insert(file.clone(), fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?);
+    }
+
     let valid_symbol = |symbol: &str| {
         !symbol.trim().is_empty()
             && symbol.chars().count() <= 100
@@ -256,7 +576,7 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
     let mut skipped = Vec::new();
     let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut nodes = Vec::new();
-    for relative in relatives.values() {
+    for (file, relative) in &relatives {
         if module_id(relative).chars().count() > 128 {
             skipped.push(format!("{relative}: node id would exceed 128 characters"));
             dropped.insert(relative.clone());
@@ -305,14 +625,26 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
         if stem == "index" && !parent.is_empty() {
             node["contextLabel"] = json!(parent);
         }
+        let facts = structural_facts(contents.get(file).map(String::as_str).unwrap_or(""));
+        let mut plugin_data = serde_json::Map::new();
+        plugin_data.insert("scan.extractor".into(), json!("typescript-static-v1"));
+        for (key, values, max) in [
+            ("scan.visibletext", &facts.visible_tokens, 360),
+            ("scan.controls", &facts.controls, 240),
+            ("scan.events", &facts.events, 240),
+            ("scan.serialization", &facts.serialization, 240),
+        ] {
+            let value = bounded_join(values, max);
+            if !value.is_empty() { plugin_data.insert(key.into(), json!(value)); }
+        }
+        node["pluginData"] = Value::Object(plugin_data);
         nodes.push(node);
     }
 
     let mut edges = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (file, from_relative) in &relatives {
-        let text = fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let text = contents.get(file).ok_or_else(|| format!("missing scanned content for {}", file.display()))?;
         let dir = Path::new(from_relative).parent().unwrap_or(Path::new(""));
         for spec in import_specifiers(&text) {
             let Some(candidate) = normalize(dir, &spec) else {
@@ -415,5 +747,44 @@ import ('./spaced-paren');
         // that validate rejects it.
         crate::validate(serde_json::to_string(&bundle).unwrap().as_bytes())
             .expect("scanned bundle validates");
+    }
+
+    #[test]
+    fn structural_facts_extract_ui_ownership_without_secret_strings() {
+        let text = r#"
+const apiToken = 'sk-live-secret-token';
+export function renderFinding() {
+  return `<label>Original runtime reference <select name="run"><option value="">None</option></select></label><button id="save">Save finding</button>`;
+}
+const runField = form.elements.namedItem('run') as HTMLSelectElement;
+runField.onchange = () => {};
+document.querySelector('button')?.addEventListener('click', save);
+function serializeFinding(input) { return JSON.stringify(input); }
+"#;
+        let facts = structural_facts(text);
+        assert!(facts.visible_tokens.contains("original"));
+        assert!(facts.visible_tokens.contains("runtime"));
+        assert!(facts.visible_tokens.contains("reference"));
+        assert!(facts.controls.contains("select:run"));
+        assert!(facts.events.contains("change:run"));
+        assert!(facts.events.contains("click"));
+        assert!(facts.serialization.contains("finding"));
+        assert!(facts.serialization.contains("json"));
+        assert!(!format!("{facts:?}").contains("sk-live-secret-token"));
+    }
+
+    #[test]
+    fn structural_fact_values_remain_bounded_single_lines() {
+        let text = format!("<label>{}</label><select name=\"run\"></select>", "visible ".repeat(300));
+        let facts = structural_facts(&text);
+        for value in [
+            bounded_join(&facts.visible_tokens, 360),
+            bounded_join(&facts.controls, 240),
+            bounded_join(&facts.events, 240),
+            bounded_join(&facts.serialization, 240),
+        ] {
+            assert!(value.chars().count() <= 360);
+            assert!(!value.chars().any(|c| c == '\n' || c.is_control()));
+        }
     }
 }
