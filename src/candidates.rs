@@ -326,9 +326,11 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
     (score, fields)
 }
 
+const MAX_STRUCTURAL_SCORE: f32 = 0.40;
+
 fn hybrid_score(cosine_score: f32, structural: f32, has_structural_facts: bool) -> f32 {
     if !has_structural_facts { return cosine_score.clamp(-1.0, 1.0) }
-    (cosine_score.max(0.0) + structural).clamp(-1.0, 1.0)
+    ((cosine_score.max(0.0) + structural) / (1.0 + MAX_STRUCTURAL_SCORE)).clamp(-1.0, 1.0)
 }
 
 fn has_structural_facts(source: &SourceSymbol) -> bool {
@@ -449,6 +451,8 @@ pub fn rank_candidates(
 pub const CANDIDATE_MODEL: &str = "AllMiniLML6V2Q";
 pub const CANDIDATE_MODEL_REVISION: &str = "751bff37182d3f1213fa05d7196b954e230abad9";
 pub const CANDIDATE_EXTRACTOR_VERSION: &str = "7.8.0";
+pub const CANDIDATE_RANKER: &str = "structural-hybrid";
+pub const CANDIDATE_RANKER_VERSION: &str = "1";
 
 pub fn candidate_model_cache_root(explicit: Option<&str>) -> std::path::PathBuf {
     explicit.map(std::path::PathBuf::from).unwrap_or_else(|| {
@@ -825,6 +829,43 @@ mod tests {
                 "scan.events":"click"
             }}
         ],"edges":[{"from":"module:views/assembly.ts","to":"module:views/finding.ts","type":"dependsOn","inferred":true}]}]})
+    }
+
+    struct TieredEmbedder;
+    impl Embedder for TieredEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha selector") { vec![1.0, 0.0] }
+                else if text.contains("high") { vec![0.98, 0.199] }
+                else if text.contains("middle") { vec![0.9, 0.4359] }
+                else { vec![-1.0, 0.0] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn structure_alone_stays_below_the_candidate_threshold_without_embedding_support() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
+        let source=SourceSymbol{
+            node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into()),
+            visible_text:Some("alpha,selector,select".into()),controls:Some("select:alpha".into()),events:Some("change,change:alpha".into()),serialization:Some("alpha,select".into()),..Default::default()
+        };
+        let ranked=rank_candidates(&mut TieredEmbedder,&artifacts,&[source],1).unwrap();
+        assert!(ranked[0].score < MIN_CANDIDATE_SCORE, "structure alone should not clear the candidate threshold: {ranked:?}");
+    }
+
+    #[test]
+    fn high_embedding_scores_do_not_collapse_into_artificial_hybrid_ties() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
+        let source=|node:&str| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            visible_text:Some("alpha,selector,select".into()),..Default::default()
+        };
+        let sources=vec![source("high"),source("middle")];
+        let ranked=rank_candidates(&mut TieredEmbedder,&artifacts,&sources,2).unwrap();
+        let high=ranked.iter().find(|candidate| candidate.source_node_id=="high").unwrap();
+        let middle=ranked.iter().find(|candidate| candidate.source_node_id=="middle").unwrap();
+        assert!(high.score > middle.score, "high {high:?} middle {middle:?}");
     }
 
     #[test]
