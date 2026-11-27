@@ -65,7 +65,7 @@ Record per task, in a structured file under `docs/reviews/` named `YYYY-MM-DD-hu
 | `timeToConfirmedLinkSeconds` | primary; null on timeout/failure |
 | `timeToUsableFindingSeconds` | secondary; null on timeout/failure |
 | `linkOutcome` | `success` / `assisted-success` / `failed` / `timeout` for the confirmed-link outcome, independent of the finding outcome |
-| `findingOutcome` | same values for the exported-finding outcome, independent of the link outcome — a correct confirmation followed by an export timeout records `success` + `timeout`, never a single ambiguous state |
+| `findingOutcome` | same values plus `not-attempted`, independent of the link outcome — a correct confirmation followed by an export timeout records `success` + `timeout`, never a single ambiguous state; a link timeout or failure means the finding clock never started, which records `not-attempted` rather than a finding timeout the reviewer never had the chance to reach |
 | `wrongConfirmations` | count of edges confirmed then rejected or confirmed incorrectly |
 | `corrections` | count of reviewer self-corrections (wrong candidate pursued then abandoned) |
 | `correctCandidateRank` | rank of the correct candidate in the arm's candidate list, or null without ranker |
