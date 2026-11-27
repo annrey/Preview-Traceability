@@ -660,7 +660,7 @@ fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> 
                 .map(|end| pos + end)
                 .unwrap_or_else(|| byte_window_end(lower, pos, 300));
             let tag = &lower[pos..end.min(lower.len())];
-            if tag.contains(&format!("name=\"{}\"", name.to_ascii_lowercase())) || tag.contains(&format!("name='{}'", name.to_ascii_lowercase()))
+            if attr_value(tag, tag, "name").as_deref() == Some(name.to_ascii_lowercase().as_str())
             {
                 for event in ["change", "click", "input"] {
                     if tag.contains(&format!("on{event}")) {
@@ -1090,7 +1090,7 @@ const markup = `<input data-type="hidden" name="run"><input type = "hidden" name
     #[test]
     fn inline_handlers_are_extracted_from_later_controls() {
         let facts = structural_facts(r#"
-const markup = `<select name="first" onchange="a()"></select><select name="second" onchange="b()"></select>`;
+const markup = `<select name="first" onchange="a()"></select><select name = "second" onchange="b()"></select>`;
 "#);
         assert!(facts.events.contains("change:first"), "{facts:?}");
         assert!(facts.events.contains("change:second"), "{facts:?}");
