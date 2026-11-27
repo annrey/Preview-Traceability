@@ -1,6 +1,6 @@
 # Local small-model candidate mapping
 
-Status: synthetic prototype implemented, with one directional dogfooding proof. The local ranker now generates reviewable candidate drafts for the milestone fixture. An isolated AI reviewer proxy completed one real UI-regression mapping in 3m20s, but human fresh-reviewer timing and independent real-project proof remain open. This page records what we learned, what was built, and what the evidence does and does not prove.
+Status: synthetic prototype implemented, with one directional dogfooding proof and one reconstructed structural-ranking benchmark. The local ranker now generates reviewable candidate drafts for the milestone fixture. An isolated AI reviewer proxy completed one real UI-regression mapping in 3m20s, and structural ownership signals moved the reconstructed correct candidate from rank 5 to rank 1; human fresh-reviewer timing, generalized precision, and independent real-project proof remain open. This page records what we learned, what was built, and what the evidence does and does not prove.
 
 ## 1. Finding: how cognee builds graphs with local small models
 
@@ -35,7 +35,7 @@ Our problem is different from cognee's: they extract a graph from a text corpus;
 The first prototype is a **local candidate ranker**, not a knowledge graph:
 
 1. Inputs: the visible text and `contextLabel` of capture hotspots, the symbol list produced by `scan`, and existing stable object IDs with their `codeLinks`.
-2. A local embedding or small encoder model scores each `{visible object, source symbol}` pairing and returns the top N candidates per object.
+2. A local embedding or small encoder model scores each `{visible object, source symbol}` pairing. Conservative scan structural facts — visible UI text ownership, form-control construction, event ownership, serialization overlap, and dependency direction — are added as bounded ranking-only signals, and the top N candidates per object are returned.
 3. Each candidate records its extractor identity, model version, input digest, score, and matched fields, so a reviewer can see why it matched.
 4. Candidates are written to the draft bundle as `inferred` edges only. Multiple high-scoring candidates for one object produce an unresolved state, not a silent choice.
 5. The pipeline runs locally with no network calls and no target execution, consistent with the non-invasive boundary.
@@ -53,7 +53,7 @@ preview-provenance record-candidate-decision <ledger.json> <bundle> <snapshot> <
 node tests/candidate-mapping-acceptance.mjs
 ```
 
-`map-candidates` prints a draft bundle accepted by `validate` by default. With `--out <path>` it writes that bundle atomically instead; with `--format summary` it prints only a compact candidate table without capture bytes. `check-mapping-proof` answers the candidate-proof question directly (exactly one provenance-bearing confirmed source edge plus optional digest-verified finding), and `record-candidate-decision` keeps accepted/rejected reviewer judgments in a structured local ledger without mutating the bundle. It copies scan module nodes, adds only `inferred` candidate edges, and records extractor, extractor version, model, canonical input digest, score, and matched sketch fields in `mappingCandidate` metadata. It does not execute or modify source files and never confirms a link.
+`map-candidates` prints a draft bundle accepted by `validate` by default. With `--out <path>` it writes that bundle atomically instead; with `--format summary` it prints only a compact candidate table without capture bytes. `check-mapping-proof` answers the candidate-proof question directly (exactly one provenance-bearing confirmed source edge plus optional digest-verified finding), and `record-candidate-decision` keeps accepted/rejected reviewer judgments in a structured local ledger without mutating the bundle. It copies scan module nodes, adds only `inferred` candidate edges, and records extractor, extractor version, model, ranker/ranker version, canonical input digest, normalized hybrid ranking score, and matched sketch/structural fields in `mappingCandidate` metadata. It does not execute or modify source files and never confirms a link.
 
 Measured synthetic evidence is preserved in [precision/negative-case output](reviews/2026-11-26-local-candidate-ranker-measurement.json) and [machine-floor timing](reviews/2026-11-26-local-candidate-ranker-timing.json):
 
@@ -67,6 +67,8 @@ Measured synthetic evidence is preserved in [precision/negative-case output](rev
 These results do **not** establish real-project precision or fresh-reviewer minutes saved. The timing file is explicitly a machine floor, not a human timing study.
 
 A directional dogfooding proof is recorded in [candidate-ranker real-project proof and Craft Anything comparison](reviews/2026-11-26-candidate-real-project-proof.md). In that exercise, the target was this repository's own web UI at a real pre-fix revision. The isolated AI reviewer proxy reached the correct module in **3m20s** and produced exactly one confirmed symptom-to-source edge plus a digest-validated finding. The correct module ranked **fourth** (score 0.177979), below a semantic false positive, so the exercise strengthens the case for compact candidate summaries and structural ranking signals rather than proving high precision. It does not close the human fresh-reviewer or independent real-project gates.
+
+A follow-up reconstructed selector benchmark is recorded in [structural candidate ranking measurement](reviews/2026-11-26-structural-candidate-ranking.json). Using the same object wording and the real pre-fix `web/src` tree locally, the correct `module:views/finding.ts` moved from **rank 5 (score 0.186655)** to **rank 1 (score 0.400498)**; the known vocabulary-sharing false positive `module:views/assembly.ts` moved from **rank 4** to **rank 6** and no longer outranks the owner. This is a single reconstructed ranking benchmark, not generalized real-project precision and not a reviewer-timing result.
 
 ## 6. Acceptance for this milestone
 

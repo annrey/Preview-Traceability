@@ -430,6 +430,10 @@ struct MappingCandidate {
     path: String,
     symbol: String,
     matched_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ranker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ranker_version: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -687,13 +691,20 @@ fn validate_edge(
                 return Err(format!("version {version_id} edge {index} mappingCandidate.{field} must be 1 to {max} characters on one line"));
             }
         }
+        for (field, value) in [("ranker", candidate.ranker.as_deref()), ("rankerVersion", candidate.ranker_version.as_deref())] {
+            if let Some(value) = value {
+                if !single_line_text(value, 128) {
+                    return Err(format!("version {version_id} edge {index} mappingCandidate.{field} must be 1 to 128 characters on one line"));
+                }
+            }
+        }
         if candidate.input_digest.len() != 64
             || !candidate.input_digest.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         {
             return Err(format!("version {version_id} edge {index} mappingCandidate.inputDigest must be a lowercase sha256 hex digest"));
         }
         if !candidate.score.is_finite() || candidate.score.abs() > 1.0 {
-            return Err(format!("version {version_id} edge {index} mappingCandidate.score must be a finite cosine score between -1 and 1"));
+            return Err(format!("version {version_id} edge {index} mappingCandidate.score must be a finite ranking score between -1 and 1"));
         }
         if candidate.matched_fields.len() > 32
             || candidate.matched_fields.iter().any(|field| !single_line_text(field, 128))
@@ -1725,6 +1736,8 @@ fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &
                     "matchedFields": edge["mappingCandidate"]["matchedFields"],
                     "inputDigest": edge["mappingCandidate"]["inputDigest"],
                     "modelRevision": edge["mappingCandidate"]["modelRevision"],
+                    "ranker": edge["mappingCandidate"]["ranker"],
+                    "rankerVersion": edge["mappingCandidate"]["rankerVersion"],
                 });
                 if let Some(note) = edge["confirmation"]["note"].as_str() { row["reason"] = note.into(); }
                 row
@@ -2048,6 +2061,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "model":candidates::CANDIDATE_MODEL,
                 "modelRevision":embedder.model_revision,
                 "inputDigest":digest,
+                "ranker":candidates::CANDIDATE_RANKER,
+                "rankerVersion":candidates::CANDIDATE_RANKER_VERSION,
             });
             let preexisting_candidates: BTreeSet<String>=artifact["versions"].as_array().into_iter().flatten()
                 .filter(|v| v["id"].as_str()==Some(artifact_snapshot))

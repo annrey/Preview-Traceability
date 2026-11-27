@@ -49,6 +49,8 @@ function assertProvenance(edge) {
   assert.equal(candidate.extractor, 'fastembed-rs');
   assert.equal(candidate.model, 'AllMiniLML6V2Q');
   assert.equal(candidate.modelRevision, PINNED_MODEL_REVISION);
+  assert.equal(candidate.ranker, 'structural-hybrid');
+  assert.equal(candidate.rankerVersion, '4');
   assert.match(candidate.inputDigest, /^[0-9a-f]{64}$/);
   assert.equal(typeof candidate.score, 'number');
   assert.ok(Array.isArray(candidate.matchedFields));
@@ -225,7 +227,7 @@ const rerankedSummary = JSON.parse(run([
 ]));
 assert.equal(rerankedSummary.retainedCandidateCount, 1);
 const rerankedRows = rerankedSummary.objects.flatMap(object => object.candidates);
-assert.ok(rerankedRows.every(candidate => /^[0-9a-f]{64}$/.test(candidate.inputDigest) && candidate.modelRevision === PINNED_MODEL_REVISION));
+assert.ok(rerankedRows.every(candidate => /^[0-9a-f]{64}$/.test(candidate.inputDigest) && candidate.modelRevision === PINNED_MODEL_REVISION && candidate.ranker === 'structural-hybrid' && candidate.rankerVersion === '4'));
 assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest).length, 1);
 assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest)[0].state, 'confirmed');
 const unchangedSummary = JSON.parse(run([

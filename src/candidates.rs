@@ -8,7 +8,7 @@ pub struct ArtifactObject {
     pub description: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourceSymbol {
     pub node_id: String,
     pub label: String,
@@ -18,6 +18,12 @@ pub struct SourceSymbol {
     pub symbol: String,
     pub language: Option<String>,
     pub revision: Option<String>,
+    pub visible_text: Option<String>,
+    pub controls: Option<String>,
+    pub events: Option<String>,
+    pub serialization: Option<String>,
+    pub depends_on: BTreeSet<String>,
+    pub depended_by: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,7 +45,7 @@ pub trait Embedder {
 
 
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn version<'a>(bundle: &'a Value, snapshot: &str) -> Result<&'a Value, String> {
     bundle["versions"]
@@ -87,6 +93,16 @@ pub fn artifact_objects(bundle: &Value, snapshot: &str) -> Result<Vec<ArtifactOb
 pub fn source_symbols(bundle: &Value, snapshot: &str) -> Result<Vec<SourceSymbol>, String> {
     let version = version(bundle, snapshot)?;
     let nodes = version["nodes"].as_array().ok_or("snapshot nodes must be an array")?;
+    let mut depends_on: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut depended_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    if let Some(edges) = version["edges"].as_array() {
+        for edge in edges {
+            if edge["type"].as_str() != Some("dependsOn") { continue }
+            let (Some(from), Some(to)) = (edge["from"].as_str(), edge["to"].as_str()) else { continue };
+            depends_on.entry(from.to_string()).or_default().insert(to.to_string());
+            depended_by.entry(to.to_string()).or_default().insert(from.to_string());
+        }
+    }
     let mut out = Vec::new();
     for node in nodes {
         let Some(node_id) = node["id"].as_str() else { continue };
@@ -104,6 +120,12 @@ pub fn source_symbols(bundle: &Value, snapshot: &str) -> Result<Vec<SourceSymbol
                 symbol: symbol.to_string(),
                 language: optional_text(&link["language"]),
                 revision: optional_text(&link["revision"]),
+                visible_text: optional_text(&node["pluginData"]["scan.visibletext"]),
+                controls: optional_text(&node["pluginData"]["scan.controls"]),
+                events: optional_text(&node["pluginData"]["scan.events"]),
+                serialization: optional_text(&node["pluginData"]["scan.serialization"]),
+                depends_on: depends_on.get(node_id).cloned().unwrap_or_default(),
+                depended_by: depended_by.get(node_id).cloned().unwrap_or_default(),
             });
         }
     }
@@ -117,7 +139,9 @@ pub fn canonical_input_digest(artifacts: &[ArtifactObject], sources: &[SourceSym
     ])).collect();
     let mut source_rows: Vec<_> = sources.iter().map(|source| serde_json::json!([
         source.node_id, source.label, source.context_label, source.description,
-        source.path, source.symbol, source.language, source.revision
+        source.path, source.symbol, source.language, source.revision,
+        source.visible_text, source.controls, source.events, source.serialization,
+        source.depends_on, source.depended_by
     ])).collect();
     artifact_rows.sort_by_key(|row| row.to_string());
     source_rows.sort_by_key(|row| row.to_string());
@@ -190,6 +214,131 @@ fn source_text(source: &SourceSymbol) -> String {
     ].into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
+
+fn comma_values(value: Option<&str>) -> BTreeSet<String> {
+    value.map(|value| value.split(',').map(str::trim).filter(|part| !part.is_empty()).map(str::to_string).collect()).unwrap_or_default()
+}
+
+fn significant_object_tokens(object: &ArtifactObject) -> BTreeSet<String> {
+    tokens(&object_text(object))
+        .into_iter()
+        .filter(|token| token.chars().count() >= 3 && !matches!(token.as_str(),
+            "the" | "and" | "for" | "with" | "that" | "this" | "from" | "choosing" | "choose" | "editor"))
+        .collect()
+}
+
+fn control_kind_matches(kind: &str, object_tokens: &BTreeSet<String>) -> bool {
+    match kind {
+        "select" => object_tokens.iter().any(|token| matches!(token.as_str(), "select" | "selector" | "dropdown")),
+        "button" => object_tokens.contains("button"),
+        "input" | "textarea" => object_tokens.iter().any(|token| matches!(token.as_str(), "input" | "textarea" | "field" | "textbox")),
+        _ => false,
+    }
+}
+
+fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec<String>) {
+    let object_tokens = significant_object_tokens(object);
+    let mut score = 0.0f32;
+    let mut fields = Vec::new();
+
+    if let Some(visible_text) = source.visible_text.as_deref() {
+        let visible = comma_values(Some(visible_text));
+        let matches = object_tokens.intersection(&visible).count() as f32;
+        if matches > 0.0 {
+            score += (0.04 * matches).min(0.12);
+            fields.push("structure:visibleText".to_string());
+        }
+    }
+
+    let controls = comma_values(source.controls.as_deref());
+    let events = comma_values(source.events.as_deref());
+    let mut best_control: Option<(f32, f32)> = None;
+    for control in &controls {
+        let mut parts = control.splitn(2, ':');
+        let kind = parts.next().unwrap_or("");
+        let name = parts.next();
+        let mut ownership = 0.0f32;
+        if control_kind_matches(kind, &object_tokens) {
+            ownership += 0.08;
+        }
+        if let Some(name) = name {
+            if tokens(name).iter().any(|token| object_tokens.contains(token)) {
+                ownership += 0.04;
+            }
+        }
+        if ownership == 0.0 { continue }
+        let mut expected_events = BTreeSet::new();
+        match kind {
+            "select" => { expected_events.insert("change"); }
+            "button" => { expected_events.insert("click"); }
+            "input" | "textarea" => {
+                expected_events.insert("input");
+                expected_events.insert("change");
+            }
+            _ => {}
+        }
+        let mut event_score = 0.0f32;
+        for expected in expected_events {
+            if events.contains(expected) {
+                event_score += 0.06;
+            }
+            if let Some(control_name) = name {
+                if events.contains(&format!("{expected}:{control_name}")) {
+                    event_score += 0.02;
+                }
+            }
+        }
+        event_score = event_score.min(0.08);
+        let total = ownership + event_score;
+        if best_control.as_ref().is_none_or(|(best_ownership, best_event)| total > best_ownership + best_event) {
+            best_control = Some((ownership, event_score));
+        }
+    }
+    let control_score = best_control.as_ref().map(|(ownership, _)| *ownership).unwrap_or(0.0);
+    if control_score > 0.0 {
+        score += control_score;
+        fields.push("structure:controlOwnership".to_string());
+    }
+    let event_score = best_control.as_ref().map(|(_, event_score)| *event_score).unwrap_or(0.0);
+    if event_score > 0.0 {
+        score += event_score;
+        fields.push("structure:eventOwnership".to_string());
+    }
+
+    if let Some(serialization) = source.serialization.as_deref() {
+        let serialization = comma_values(Some(serialization));
+        let matches = object_tokens.intersection(&serialization).count() as f32;
+        if matches > 0.0 {
+            score += (0.03 * matches).min(0.06);
+            fields.push("structure:serialization".to_string());
+        }
+    }
+
+    let has_ui_ownership = control_score > 0.0;
+    if has_ui_ownership && !source.depended_by.is_empty() {
+        score += 0.02;
+        fields.push("structure:dependencyDirection".to_string());
+    } else if !has_ui_ownership && !source.depends_on.is_empty() && fields.iter().any(|field| field == "structure:visibleText") {
+        score -= 0.02;
+        fields.push("structure:dependencyDirection".to_string());
+    }
+
+    (score, fields)
+}
+
+fn hybrid_score(cosine_score: f32, structural: f32, has_structural_facts: bool) -> f32 {
+    if !has_structural_facts { return cosine_score.clamp(-1.0, 1.0) }
+    if cosine_score <= 0.0 { return cosine_score.clamp(-1.0, 1.0) }
+    (cosine_score + structural * cosine_score.powf(0.25) * (1.0 - cosine_score)).clamp(-1.0, 1.0)
+}
+
+fn has_structural_facts(source: &SourceSymbol) -> bool {
+    source.visible_text.is_some()
+        || source.controls.is_some()
+        || source.events.is_some()
+        || source.serialization.is_some()
+}
+
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() { return 0.0 }
     let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
@@ -218,13 +367,19 @@ pub fn rank_candidates(
     let scores: Vec<Vec<f32>> = object_vectors.iter().map(|object_vector| {
         source_vectors.iter().map(|source_vector| cosine(object_vector, source_vector)).collect()
     }).collect();
+    let final_scores: Vec<Vec<f32>> = artifacts.iter().enumerate().map(|(object_index, object)| {
+        sources.iter().enumerate().map(|(source_index, source)| {
+            let (structural, _) = structural_score(object, source);
+            hybrid_score(scores[object_index][source_index], structural, has_structural_facts(source))
+        }).collect()
+    }).collect();
 
     // A destination node may carry several code links (for example across
     // revisions). Rank destination nodes, not individual links, while keeping
     // the best-scoring link as the provenance-bearing representative.
     let mut best_by_object: Vec<std::collections::BTreeMap<String, (f32, usize)>> = Vec::new();
     let mut close_links_by_object: Vec<std::collections::BTreeMap<String, bool>> = Vec::new();
-    for object_scores in scores.iter() {
+    for object_scores in final_scores.iter() {
         let mut best = std::collections::BTreeMap::new();
         for (source_index, source) in sources.iter().enumerate() {
             let score = object_scores[source_index];
@@ -272,7 +427,14 @@ pub fn rank_candidates(
                 symbol: source.symbol.clone(),
                 revision: source.revision.clone(),
                 score: *score,
-                matched_fields: matched_fields(object, source),
+                matched_fields: {
+                    let mut fields = matched_fields(object, source);
+                    let (_, structural_fields) = structural_score(object, source);
+                    fields.extend(structural_fields);
+                    fields.sort();
+                    fields.dedup();
+                    fields
+                },
                 competing_elsewhere: best_by_object.iter().enumerate().any(|(other_object, other_scores)| {
                     other_object != object_index
                         && other_scores.get(&source.node_id).is_some_and(|(other_score, _)| other_score >= score)
@@ -288,6 +450,8 @@ pub fn rank_candidates(
 pub const CANDIDATE_MODEL: &str = "AllMiniLML6V2Q";
 pub const CANDIDATE_MODEL_REVISION: &str = "751bff37182d3f1213fa05d7196b954e230abad9";
 pub const CANDIDATE_EXTRACTOR_VERSION: &str = "7.8.0";
+pub const CANDIDATE_RANKER: &str = "structural-hybrid";
+pub const CANDIDATE_RANKER_VERSION: &str = "4";
 
 pub fn candidate_model_cache_root(explicit: Option<&str>) -> std::path::PathBuf {
     explicit.map(std::path::PathBuf::from).unwrap_or_else(|| {
@@ -452,7 +616,28 @@ pub fn apply_candidate_edges(
         if let Some(id) = node["id"].as_str() {
             if let Some(existing) = existing_nodes.get(id) {
                 if *existing != node {
-                    return Err(format!("scan node {id} conflicts with an existing artifact node"));
+                    let mut existing_without_scan = existing.clone();
+                    let mut node_without_scan = node.clone();
+                    existing_without_scan.as_object_mut().map(|object| object.remove("pluginData"));
+                    node_without_scan.as_object_mut().map(|object| object.remove("pluginData"));
+                    if existing_without_scan != node_without_scan {
+                        return Err(format!("scan node {id} conflicts with an existing artifact node"));
+                    }
+                    let Some(existing_node) = nodes.iter_mut().find(|existing_node| existing_node["id"].as_str() == Some(id)) else {
+                        return Err(format!("scan node {id} changed while merging scan metadata"));
+                    };
+                    let object = existing_node.as_object_mut().ok_or_else(|| format!("scan node {id} must be an object"))?;
+                    let mut merged = serde_json::Map::new();
+                    if let Some(existing_data) = object.get("pluginData").and_then(Value::as_object) {
+                        for (key, value) in existing_data {
+                            if !key.starts_with("scan.") { merged.insert(key.clone(), value.clone()); }
+                        }
+                    }
+                    if let Some(scan_data) = node["pluginData"].as_object() {
+                        for (key, value) in scan_data { merged.insert(key.clone(), value.clone()); }
+                    }
+                    if merged.is_empty() { object.remove("pluginData"); } else if merged.len() <= 50 { object.insert("pluginData".into(), Value::Object(merged)); }
+                    existing_nodes.insert(id.to_string(), existing_node.clone());
                 }
             } else {
                 existing_nodes.insert(id.to_string(), node.clone());
@@ -608,12 +793,246 @@ mod tests {
             ArtifactObject{node_id:"b".into(),label:"beta object".into(),context_label:None,description:None},
         ];
         let sources=vec![
-            SourceSymbol{node_id:"shared".into(),label:"shared".into(),context_label:None,description:None,path:"shared.ts".into(),symbol:"shared".into(),language:None,revision:None},
-            SourceSymbol{node_id:"dominant".into(),label:"beta dominant".into(),context_label:None,description:None,path:"dominant.ts".into(),symbol:"dominant".into(),language:None,revision:None},
+            SourceSymbol{node_id:"shared".into(),label:"shared".into(),context_label:None,description:None,path:"shared.ts".into(),symbol:"shared".into(),language:None,revision:None,..Default::default()},
+            SourceSymbol{node_id:"dominant".into(),label:"beta dominant".into(),context_label:None,description:None,path:"dominant.ts".into(),symbol:"dominant".into(),language:None,revision:None,..Default::default()},
         ];
         let ranked=rank_candidates(&mut CompetitionEmbedder,&artifacts,&sources,1).unwrap();
         let alpha_shared=ranked.iter().find(|candidate| candidate.object_id=="a" && candidate.source_node_id=="shared").unwrap();
         assert!(alpha_shared.competing_elsewhere);
+    }
+
+    struct StructuralEmbedder;
+    impl Embedder for StructuralEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("Original runtime reference") { vec![1.0, 0.0] }
+                else if text.contains("assembly") { vec![0.45, 0.893] }
+                else if text.contains("finding") { vec![0.35, 0.937] }
+                else { vec![0.0, 1.0] }
+            }).collect())
+        }
+    }
+
+    fn structural_scan_bundle() -> Value {
+        json!({"versions":[{"id":"scan","nodes":[
+            {"id":"module:views/finding.ts","kind":"service","label":"finding","codeLinks":[{"path":"views/finding.ts","symbol":"finding","revision":"scan"}],"pluginData":{
+                "scan.extractor":"typescript-static-v1",
+                "scan.visibletext":"original,runtime,reference,receipt,run",
+                "scan.controls":"select:run",
+                "scan.events":"change,change:run",
+                "scan.serialization":"finding,receipt,json"
+            }},
+            {"id":"module:views/assembly.ts","kind":"service","label":"assembly","codeLinks":[{"path":"views/assembly.ts","symbol":"assembly","revision":"scan"}],"pluginData":{
+                "scan.extractor":"typescript-static-v1",
+                "scan.visibletext":"runtime,run,reset",
+                "scan.events":"click"
+            }}
+        ],"edges":[{"from":"module:views/assembly.ts","to":"module:views/finding.ts","type":"dependsOn","inferred":true}]}]})
+    }
+
+    struct TieredEmbedder;
+    impl Embedder for TieredEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha selector") { vec![1.0, 0.0] }
+                else if text.contains("high") { vec![0.98, 0.199] }
+                else if text.contains("middle") { vec![0.9, 0.4359] }
+                else { vec![-1.0, 0.0] }
+            }).collect())
+        }
+    }
+
+    struct EqualAlphaEmbedder;
+    impl Embedder for EqualAlphaEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha selector") { vec![1.0, 0.0] } else { vec![0.5, 0.8660254] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn mixed_scans_use_one_score_scale_so_factless_modules_do_not_bury_ui_owners() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
+        let source=|node:&str,visible:Option<&str>| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            visible_text:visible.map(str::to_string),controls:visible.map(|_| "select:alpha".to_string()),events:visible.map(|_| "change,change:alpha".to_string()),..Default::default()
+        };
+        let sources=vec![source("owner",Some("alpha")),source("factless",None)];
+        let ranked=rank_candidates(&mut EqualAlphaEmbedder,&artifacts,&sources,2).unwrap();
+        let owner=ranked.iter().find(|candidate| candidate.source_node_id=="owner").unwrap();
+        let factless=ranked.iter().find(|candidate| candidate.source_node_id=="factless").unwrap();
+        assert!(owner.score > factless.score, "owner {owner:?} factless {factless:?}");
+    }
+
+    #[test]
+    fn structure_alone_stays_below_the_candidate_threshold_without_embedding_support() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
+        let source=SourceSymbol{
+            node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into()),
+            visible_text:Some("alpha,selector,select".into()),controls:Some("select:alpha".into()),events:Some("change,change:alpha".into()),serialization:Some("alpha,select".into()),..Default::default()
+        };
+        let ranked=rank_candidates(&mut TieredEmbedder,&artifacts,&[source],1).unwrap();
+        assert!(ranked[0].score < MIN_CANDIDATE_SCORE, "structure alone should not clear the candidate threshold: {ranked:?}");
+    }
+
+    #[test]
+    fn high_embedding_scores_do_not_collapse_into_artificial_hybrid_ties() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
+        let source=|node:&str| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            visible_text:Some("alpha,selector,select".into()),..Default::default()
+        };
+        let sources=vec![source("high"),source("middle")];
+        let ranked=rank_candidates(&mut TieredEmbedder,&artifacts,&sources,2).unwrap();
+        let high=ranked.iter().find(|candidate| candidate.source_node_id=="high").unwrap();
+        let middle=ranked.iter().find(|candidate| candidate.source_node_id=="middle").unwrap();
+        assert!(high.score > middle.score, "high {high:?} middle {middle:?}");
+    }
+
+    #[test]
+    fn structural_owner_outranks_vocabulary_sharing_caller() {
+        let artifacts = vec![ArtifactObject{
+            node_id:"target:original-runtime-reference".into(),
+            label:"Original runtime reference".into(),
+            context_label:Some("finding editor".into()),
+            description:Some("selector for choosing a frozen receipt or current run".into()),
+        }];
+        let scan = structural_scan_bundle();
+        let sources = source_symbols(&scan,"scan").unwrap();
+        let ranked = rank_candidates(&mut StructuralEmbedder,&artifacts,&sources,2).unwrap();
+        assert_eq!(ranked[0].source_node_id,"module:views/finding.ts");
+        assert!(ranked[0].score > ranked[1].score, "owner {:?} caller {:?}", ranked[0], ranked[1]);
+        assert!(ranked[0].matched_fields.iter().any(|field| field == "structure:visibleText"));
+        assert!(ranked[0].matched_fields.iter().any(|field| field == "structure:controlOwnership"));
+        assert!(ranked[0].matched_fields.iter().any(|field| field == "structure:eventOwnership"));
+        assert!(ranked[0].matched_fields.iter().any(|field| field == "structure:serialization"));
+    }
+
+    struct HalfEmbedder;
+    impl Embedder for HalfEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("Run selector") { vec![1.0, 0.0] } else { vec![0.5, 0.8660254] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn camel_case_control_names_still_contribute_name_ownership() {
+        let artifacts = vec![ArtifactObject{
+            node_id:"target:run".into(),label:"Run selector".into(),context_label:None,
+            description:Some("select the current run".into()),
+        }];
+        let source=|node:&str,controls:Option<&str>,events:Option<&str>| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            controls:controls.map(str::to_string),events:events.map(str::to_string),..Default::default()
+        };
+        let sources=vec![
+            source("named",Some("select:runId"),Some("change,change:runId")),
+            source("plain",Some("select"),Some("change")),
+        ];
+        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let named=ranked.iter().find(|candidate| candidate.source_node_id=="named").unwrap();
+        let plain=ranked.iter().find(|candidate| candidate.source_node_id=="plain").unwrap();
+        assert!(named.score > plain.score, "named {named:?} plain {plain:?}");
+    }
+
+    #[test]
+    fn control_ownership_does_not_combine_kind_and_name_from_unrelated_controls() {
+        let artifacts = vec![ArtifactObject{
+            node_id:"target:run".into(),label:"Run selector".into(),context_label:None,
+            description:Some("select the current run".into()),
+        }];
+        let source=|node:&str,controls:&str,events:&str| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            controls:Some(controls.into()),events:Some(events.into()),..Default::default()
+        };
+        let sources=vec![
+            source("owner","select:run","change,change:run"),
+            source("split","select:country,input:run","change,change:run"),
+        ];
+        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let owner=ranked.iter().find(|candidate| candidate.source_node_id=="owner").unwrap();
+        let split=ranked.iter().find(|candidate| candidate.source_node_id=="split").unwrap();
+        assert!(owner.score > split.score, "owner {owner:?} split {split:?}");
+    }
+
+    #[test]
+    fn camel_case_named_handlers_receive_their_named_event_bonus() {
+        let artifacts = vec![ArtifactObject{
+            node_id:"target:run".into(),label:"Run selector".into(),context_label:None,
+            description:Some("select the current run".into()),
+        }];
+        let source=|node:&str,events:&str| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            controls:Some("select:runId".into()),events:Some(events.into()),..Default::default()
+        };
+        let sources=vec![source("named","change,change:runId"),source("generic","change")];
+        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let named=ranked.iter().find(|candidate| candidate.source_node_id=="named").unwrap();
+        let generic=ranked.iter().find(|candidate| candidate.source_node_id=="generic").unwrap();
+        assert!(named.score > generic.score, "named {named:?} generic {generic:?}");
+    }
+
+    #[test]
+    fn tied_controls_keep_the_matching_named_handler_credit() {
+        let artifacts = vec![ArtifactObject{
+            node_id:"target:run".into(),label:"Run selector".into(),context_label:None,
+            description:Some("select the current run".into()),
+        }];
+        let source=|node:&str,controls:&str| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            controls:Some(controls.into()),events:Some("change,change:runName".into()),..Default::default()
+        };
+        let sources=vec![source("tied","select:runId,select:runName"),source("sole","select:runName")];
+        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let tied=ranked.iter().find(|candidate| candidate.source_node_id=="tied").unwrap();
+        let sole=ranked.iter().find(|candidate| candidate.source_node_id=="sole").unwrap();
+        assert!((tied.score - sole.score).abs() < 0.000001, "tied {tied:?} sole {sole:?}");
+    }
+
+    #[test]
+    fn structural_facts_and_dependency_direction_change_the_input_digest() {
+        let artifacts = artifact_objects(&artifact_bundle(), "capture").unwrap();
+        let scan = structural_scan_bundle();
+        let sources = source_symbols(&scan,"scan").unwrap();
+        let mut without_structure = scan.clone();
+        for node in without_structure["versions"][0]["nodes"].as_array_mut().unwrap() {
+            node.as_object_mut().unwrap().remove("pluginData");
+        }
+        without_structure["versions"][0]["edges"]=json!([]);
+        let plain_sources = source_symbols(&without_structure,"scan").unwrap();
+        assert_ne!(canonical_input_digest(&artifacts,&sources), canonical_input_digest(&artifacts,&plain_sources));
+    }
+
+    struct NegativeEmbedder;
+    impl Embedder for NegativeEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha control") { vec![1.0, 0.0] } else { vec![-1.0, 0.0] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn dependency_edges_alone_do_not_change_plain_embedding_scores() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
+        let mut source = SourceSymbol{node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into()),..Default::default()};
+        source.depends_on.insert("module:owner".into());
+        let ranked=rank_candidates(&mut NegativeEmbedder,&artifacts,&[source],1).unwrap();
+        assert!((ranked[0].score + 1.0).abs() < 0.0001, "score changed despite no structural pluginData: {ranked:?}");
+    }
+
+    #[test]
+    fn scan_nodes_without_structural_facts_keep_plain_embedding_explanations() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
+        let sources = vec![
+            SourceSymbol{node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into()),..Default::default()},
+        ];
+        let ranked=rank_candidates(&mut ScriptEmbedder,&artifacts,&sources,1).unwrap();
+        assert!((ranked[0].score - 1.0).abs() < 0.0001);
+        assert!(!ranked[0].matched_fields.iter().any(|field| field.starts_with("structure:")));
     }
 
     #[test]
@@ -636,8 +1055,8 @@ mod tests {
     fn top_one_still_marks_a_close_runner_up_as_ambiguous() {
         let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
         let sources = vec![
-            SourceSymbol{node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into())},
-            SourceSymbol{node_id:"module:a2".into(),label:"alpha copy".into(),context_label:None,description:None,path:"a2.ts".into(),symbol:"alphaCopy".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into()),..Default::default()},
+            SourceSymbol{node_id:"module:a2".into(),label:"alpha copy".into(),context_label:None,description:None,path:"a2.ts".into(),symbol:"alphaCopy".into(),language:None,revision:Some("scan".into()),..Default::default()},
         ];
         let ranked=rank_candidates(&mut ScriptEmbedder,&artifacts,&sources,1).unwrap();
         assert_eq!(ranked.len(),1);
@@ -657,7 +1076,7 @@ mod tests {
             ArtifactObject{node_id:"a".into(),label:"same".into(),context_label:None,description:None},
             ArtifactObject{node_id:"b".into(),label:"same".into(),context_label:None,description:None},
         ];
-        let sources=vec![SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"same.ts".into(),symbol:"same".into(),language:None,revision:None}];
+        let sources=vec![SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"same.ts".into(),symbol:"same".into(),language:None,revision:None,..Default::default()}];
         let ranked=rank_candidates(&mut TieEmbedder,&artifacts,&sources,1).unwrap();
         assert!(ranked.iter().all(|candidate| candidate.competing_elsewhere));
     }
@@ -676,9 +1095,9 @@ mod tests {
     fn close_links_on_a_distant_runner_up_do_not_ambiguate_the_winner() {
         let artifacts=vec![ArtifactObject{node_id:"a".into(),label:"object".into(),context_label:None,description:None}];
         let sources=vec![
-            SourceSymbol{node_id:"winner".into(),label:"winner".into(),context_label:None,description:None,path:"winner.ts".into(),symbol:"winner".into(),language:None,revision:Some("scan".into())},
-            SourceSymbol{node_id:"loser".into(),label:"distant one".into(),context_label:None,description:None,path:"one.ts".into(),symbol:"one".into(),language:None,revision:Some("scan".into())},
-            SourceSymbol{node_id:"loser".into(),label:"distant two".into(),context_label:None,description:None,path:"two.ts".into(),symbol:"two".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"winner".into(),label:"winner".into(),context_label:None,description:None,path:"winner.ts".into(),symbol:"winner".into(),language:None,revision:Some("scan".into()),..Default::default()},
+            SourceSymbol{node_id:"loser".into(),label:"distant one".into(),context_label:None,description:None,path:"one.ts".into(),symbol:"one".into(),language:None,revision:Some("scan".into()),..Default::default()},
+            SourceSymbol{node_id:"loser".into(),label:"distant two".into(),context_label:None,description:None,path:"two.ts".into(),symbol:"two".into(),language:None,revision:Some("scan".into()),..Default::default()},
         ];
         let ranked=rank_candidates(&mut DistantTieEmbedder,&artifacts,&sources,1).unwrap();
         assert_eq!(ranked.len(),1);
@@ -686,12 +1105,35 @@ mod tests {
         assert!(!ranked[0].close_alternative);
     }
 
+    struct SameNodeStructuralEmbedder;
+    impl Embedder for SameNodeStructuralEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha control") { vec![1.0, 0.0] } else { vec![0.8, 0.6] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn structural_scores_do_not_hide_close_links_on_one_destination_node() {
+        let artifacts=vec![ArtifactObject{node_id:"a".into(),label:"alpha control".into(),context_label:None,description:None}];
+        let source=|path:&str| SourceSymbol{
+            node_id:"shared".into(),label:"same".into(),context_label:None,description:None,
+            path:path.into(),symbol:"same".into(),language:None,revision:Some("scan".into()),
+            visible_text:Some("alpha".into()),..Default::default()
+        };
+        let sources=vec![source("one.ts"),source("two.ts")];
+        let ranked=rank_candidates(&mut SameNodeStructuralEmbedder,&artifacts,&sources,1).unwrap();
+        assert_eq!(ranked.len(),1);
+        assert!(ranked[0].close_alternative,"hybrid scoring must compare both links on the same final scale: {ranked:?}");
+    }
+
     #[test]
     fn close_links_on_one_destination_node_are_still_ambiguous() {
         let artifacts=vec![ArtifactObject{node_id:"a".into(),label:"same".into(),context_label:None,description:None}];
         let sources=vec![
-            SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"one.ts".into(),symbol:"one".into(),language:None,revision:Some("scan".into())},
-            SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"two.ts".into(),symbol:"two".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"one.ts".into(),symbol:"one".into(),language:None,revision:Some("scan".into()),..Default::default()},
+            SourceSymbol{node_id:"shared".into(),label:"same".into(),context_label:None,description:None,path:"two.ts".into(),symbol:"two".into(),language:None,revision:Some("scan".into()),..Default::default()},
         ];
         let ranked=rank_candidates(&mut TieEmbedder,&artifacts,&sources,1).unwrap();
         assert_eq!(ranked.len(),1);
@@ -702,9 +1144,9 @@ mod tests {
     fn ranking_returns_distinct_destination_nodes_before_using_links() {
         let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
         let sources = vec![
-            SourceSymbol{node_id:"module:multi".into(),label:"multi".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into())},
-            SourceSymbol{node_id:"module:multi".into(),label:"multi".into(),context_label:None,description:None,path:"b.ts".into(),symbol:"beta".into(),language:None,revision:Some("scan".into())},
-            SourceSymbol{node_id:"module:other".into(),label:"other".into(),context_label:None,description:None,path:"c.ts".into(),symbol:"beta".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"module:multi".into(),label:"multi".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into()),..Default::default()},
+            SourceSymbol{node_id:"module:multi".into(),label:"multi".into(),context_label:None,description:None,path:"b.ts".into(),symbol:"beta".into(),language:None,revision:Some("scan".into()),..Default::default()},
+            SourceSymbol{node_id:"module:other".into(),label:"other".into(),context_label:None,description:None,path:"c.ts".into(),symbol:"beta".into(),language:None,revision:Some("scan".into()),..Default::default()},
         ];
         let ranked=rank_candidates(&mut ScriptEmbedder,&artifacts,&sources,2).unwrap();
         let ids:std::collections::BTreeSet<_>=ranked.iter().map(|candidate| candidate.source_node_id.as_str()).collect();
@@ -721,8 +1163,8 @@ mod tests {
     fn cosine_ranking_returns_top_candidates_and_token_match_explanations() {
         let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
         let sources = vec![
-            SourceSymbol{node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into())},
-            SourceSymbol{node_id:"module:b".into(),label:"beta".into(),context_label:None,description:None,path:"b.ts".into(),symbol:"beta".into(),language:None,revision:Some("scan".into())},
+            SourceSymbol{node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into()),..Default::default()},
+            SourceSymbol{node_id:"module:b".into(),label:"beta".into(),context_label:None,description:None,path:"b.ts".into(),symbol:"beta".into(),language:None,revision:Some("scan".into()),..Default::default()},
         ];
         let mut embedder = ScriptEmbedder;
         let ranked = rank_candidates(&mut embedder, &artifacts, &sources, 1).unwrap();
@@ -780,6 +1222,29 @@ mod tests {
         let draft_edge=edges.iter().find(|e|e["from"]=="target:draft" && e["to"]=="module:a").unwrap();
         assert_eq!(draft_edge["confirmation"]["state"],"unresolved");
         assert!(draft_edge["confirmation"]["note"].as_str().unwrap().contains("another visible object"));
+    }
+
+    #[test]
+    fn refreshed_scan_metadata_does_not_block_legacy_draft_reranking() {
+        let mut artifact=artifact_value();
+        artifact["versions"][0]["nodes"].as_array_mut().unwrap().push(json!({"id":"module:a","kind":"service","label":"alpha","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}]}));
+        let mut scan=scan_value();
+        scan["versions"][0]["nodes"][0]["pluginData"]=json!({"scan.extractor":"typescript-static-v1","scan.controls":"select:run"});
+        apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
+        let nodes=artifact["versions"][0]["nodes"].as_array().unwrap();
+        let module=nodes.iter().find(|node| node["id"]=="module:a").unwrap();
+        assert_eq!(module["pluginData"]["scan.extractor"],"typescript-static-v1");
+    }
+
+    #[test]
+    fn scan_metadata_refresh_preserves_plugin_data_entry_limits() {
+        let mut artifact=artifact_value();
+        let data=(0..50).map(|index| (format!("adapter.a{index:02}"),json!("x"))).collect::<serde_json::Map<_,_>>();
+        artifact["versions"][0]["nodes"].as_array_mut().unwrap().push(json!({"id":"module:a","kind":"service","label":"alpha","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}],"pluginData":data}));
+        let mut scan=scan_value();
+        scan["versions"][0]["nodes"][0]["pluginData"]=json!({"scan.extractor":"typescript-static-v1","scan.controls":"select:run"});
+        apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
+        crate::validate(&serde_json::to_vec(&artifact).unwrap()).unwrap();
     }
 
     #[test]
