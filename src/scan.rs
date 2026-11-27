@@ -291,6 +291,90 @@ fn keep_fact_token(token: &str) -> bool {
         )
 }
 
+fn secret_shaped_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("credential")
+        || lower.contains("authorization")
+        || lower.contains("apikey")
+        || lower.contains("api key")
+        || lower.contains("token")
+        || lower.contains("bearer ")
+        || lower.contains("sk-")
+        || lower.contains("ghp_")
+        || lower.contains("xox")
+}
+
+fn redacted_code(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    #[derive(Clone, Copy, PartialEq)]
+    enum State { Normal, Single, Double, Template, LineComment, BlockComment }
+    let mut state = State::Normal;
+    while let Some(c) = chars.next() {
+        match state {
+            State::Normal => {
+                if c == '/' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    out.push(' ');
+                    out.push(' ');
+                    state = State::LineComment;
+                } else if c == '/' && chars.peek() == Some(&'*') {
+                    chars.next();
+                    out.push(' ');
+                    out.push(' ');
+                    state = State::BlockComment;
+                } else if c == '\'' {
+                    out.push(' ');
+                    state = State::Single;
+                } else if c == '"' {
+                    out.push(' ');
+                    state = State::Double;
+                } else if c == '`' {
+                    out.push(' ');
+                    state = State::Template;
+                } else {
+                    out.push(c);
+                }
+            }
+            State::Single | State::Double | State::Template => {
+                let closing = match state {
+                    State::Single => '\'',
+                    State::Double => '"',
+                    _ => '`',
+                };
+                if c == '\\' {
+                    out.push(' ');
+                    if chars.next().is_some() { out.push(' '); }
+                } else {
+                    if c == closing { state = State::Normal; }
+                    out.push(if c == '\n' { '\n' } else { ' ' });
+                }
+            }
+            State::LineComment => {
+                if c == '\n' {
+                    out.push('\n');
+                    state = State::Normal;
+                } else {
+                    out.push(' ');
+                }
+            }
+            State::BlockComment => {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    out.push(' ');
+                    out.push(' ');
+                    state = State::Normal;
+                } else {
+                    out.push(if c == '\n' { '\n' } else { ' ' });
+                }
+            }
+        }
+    }
+    out
+}
+
 fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
     let bytes = text.as_bytes();
     let mut out = BTreeSet::new();
@@ -319,6 +403,7 @@ fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
                         if !fragment.is_empty()
                             && fragment.chars().count() <= 160
                             && fragment.chars().any(|c| c.is_alphabetic())
+                            && !secret_shaped_text(fragment)
                             && !fragment.contains("=>")
                             && !fragment.contains('=')
                         {
@@ -457,7 +542,8 @@ fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> 
 }
 
 fn extract_serialization(text: &str) -> BTreeSet<String> {
-    let lower = text.to_lowercase();
+    let redacted = redacted_code(text);
+    let lower = redacted.to_lowercase();
     let mut out = BTreeSet::new();
     let mut positions = Vec::new();
     for needle in [
@@ -475,11 +561,11 @@ fn extract_serialization(text: &str) -> BTreeSet<String> {
     }
     for pos in positions {
         let start = pos.saturating_sub(80);
-        let end = (pos + 120).min(text.len());
-        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        let end = (pos + 120).min(redacted.len());
+        if !redacted.is_char_boundary(start) || !redacted.is_char_boundary(end) {
             continue;
         }
-        for token in source_tokens(&text[start..end]) {
+        for token in source_tokens(&redacted[start..end]) {
             if keep_fact_token(&token)
                 && !matches!(
                     token.as_str(),
@@ -646,7 +732,7 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
     for (file, from_relative) in &relatives {
         let text = contents.get(file).ok_or_else(|| format!("missing scanned content for {}", file.display()))?;
         let dir = Path::new(from_relative).parent().unwrap_or(Path::new(""));
-        for spec in import_specifiers(&text) {
+        for spec in import_specifiers(text) {
             let Some(candidate) = normalize(dir, &spec) else {
                 continue;
             };
@@ -771,6 +857,21 @@ function serializeFinding(input) { return JSON.stringify(input); }
         assert!(facts.serialization.contains("finding"));
         assert!(facts.serialization.contains("json"));
         assert!(!format!("{facts:?}").contains("sk-live-secret-token"));
+    }
+
+    #[test]
+    fn structural_facts_do_not_copy_secret_shaped_or_string_literal_content() {
+        let text = r##"
+export function renderFinding() {
+  return `<div>token sk-live-secret-token</div>`;
+}
+const payload = serializeFinding("secretInternalValue");
+"##;
+        let facts = structural_facts(text);
+        let rendered = format!("{facts:?}");
+        for forbidden in ["sk-live-secret-token", "secretInternalValue", "secretinternal", "live"] {
+            assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
+        }
     }
 
     #[test]
