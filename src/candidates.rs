@@ -326,12 +326,10 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
     (score, fields)
 }
 
-const MAX_STRUCTURAL_SCORE: f32 = 0.40;
-
-fn hybrid_score(cosine_score: f32, structural: f32, has_structural_facts: bool, structural_scale: bool) -> f32 {
-    if !structural_scale { return cosine_score.clamp(-1.0, 1.0) }
-    let structural = if has_structural_facts { structural } else { 0.0 };
-    ((cosine_score.max(0.0) + structural) / (1.0 + MAX_STRUCTURAL_SCORE)).clamp(-1.0, 1.0)
+fn hybrid_score(cosine_score: f32, structural: f32, has_structural_facts: bool) -> f32 {
+    if !has_structural_facts { return cosine_score.clamp(-1.0, 1.0) }
+    let embedding = cosine_score.max(0.0);
+    (embedding + structural * embedding * (1.0 - embedding)).clamp(-1.0, 1.0)
 }
 
 fn has_structural_facts(source: &SourceSymbol) -> bool {
@@ -369,11 +367,10 @@ pub fn rank_candidates(
     let scores: Vec<Vec<f32>> = object_vectors.iter().map(|object_vector| {
         source_vectors.iter().map(|source_vector| cosine(object_vector, source_vector)).collect()
     }).collect();
-    let structural_scale = sources.iter().any(has_structural_facts);
     let final_scores: Vec<Vec<f32>> = artifacts.iter().enumerate().map(|(object_index, object)| {
         sources.iter().enumerate().map(|(source_index, source)| {
             let (structural, _) = structural_score(object, source);
-            hybrid_score(scores[object_index][source_index], structural, has_structural_facts(source), structural_scale)
+            hybrid_score(scores[object_index][source_index], structural, has_structural_facts(source))
         }).collect()
     }).collect();
 
@@ -454,7 +451,7 @@ pub const CANDIDATE_MODEL: &str = "AllMiniLML6V2Q";
 pub const CANDIDATE_MODEL_REVISION: &str = "751bff37182d3f1213fa05d7196b954e230abad9";
 pub const CANDIDATE_EXTRACTOR_VERSION: &str = "7.8.0";
 pub const CANDIDATE_RANKER: &str = "structural-hybrid";
-pub const CANDIDATE_RANKER_VERSION: &str = "1";
+pub const CANDIDATE_RANKER_VERSION: &str = "2";
 
 pub fn candidate_model_cache_root(explicit: Option<&str>) -> std::path::PathBuf {
     explicit.map(std::path::PathBuf::from).unwrap_or_else(|| {
@@ -845,6 +842,15 @@ mod tests {
         }
     }
 
+    struct EqualAlphaEmbedder;
+    impl Embedder for EqualAlphaEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha selector") { vec![1.0, 0.0] } else { vec![0.5, 0.8660254] }
+            }).collect())
+        }
+    }
+
     #[test]
     fn mixed_scans_use_one_score_scale_so_factless_modules_do_not_bury_ui_owners() {
         let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
@@ -853,7 +859,7 @@ mod tests {
             visible_text:visible.map(str::to_string),controls:visible.map(|_| "select:alpha".to_string()),events:visible.map(|_| "change,change:alpha".to_string()),..Default::default()
         };
         let sources=vec![source("owner",Some("alpha")),source("factless",None)];
-        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let ranked=rank_candidates(&mut EqualAlphaEmbedder,&artifacts,&sources,2).unwrap();
         let owner=ranked.iter().find(|candidate| candidate.source_node_id=="owner").unwrap();
         let factless=ranked.iter().find(|candidate| candidate.source_node_id=="factless").unwrap();
         assert!(owner.score > factless.score, "owner {owner:?} factless {factless:?}");
@@ -984,6 +990,27 @@ mod tests {
         let tied=ranked.iter().find(|candidate| candidate.source_node_id=="tied").unwrap();
         let sole=ranked.iter().find(|candidate| candidate.source_node_id=="sole").unwrap();
         assert!((tied.score - sole.score).abs() < 0.000001, "tied {tied:?} sole {sole:?}");
+    }
+
+    struct NearEmbedder;
+    impl Embedder for NearEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha selector") { vec![1.0, 0.0] }
+                else if text.contains("owner") { vec![0.5, 0.8660254] }
+                else { vec![0.48, 0.877058] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn close_embedding_runner_up_keeps_ambiguity_in_mixed_scans() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
+        let owner=SourceSymbol{node_id:"owner".into(),label:"owner".into(),context_label:None,description:None,path:"owner.ts".into(),symbol:"owner".into(),language:None,revision:Some("scan".into()),visible_text:Some("alpha".into()),..Default::default()};
+        let runner=SourceSymbol{node_id:"runner".into(),label:"runner".into(),context_label:None,description:None,path:"runner.ts".into(),symbol:"runner".into(),language:None,revision:Some("scan".into()),..Default::default()};
+        let ranked=rank_candidates(&mut NearEmbedder,&artifacts,&[owner,runner],2).unwrap();
+        let owner=ranked.iter().find(|candidate| candidate.source_node_id=="owner").unwrap();
+        assert!(owner.close_alternative, "{owner:?}");
     }
 
     #[test]
