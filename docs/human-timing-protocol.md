@@ -24,7 +24,7 @@ Record per reviewer: prior familiarity with the target project's stack, and noth
 Small-N within-subject comparison, counterbalanced:
 
 - Each reviewer completes **two tasks**: Task C (a visible control symptom) and Task N (a non-control symptom — status/banner/row, per the rpd-review guidance). Different objects, same target project and revision.
-- **Arms**: one task with the candidate ranker available (`map-candidates` output), one without (scan output only). Arm assignment alternates per reviewer; which task pairs with which arm also alternates, so task difficulty and arm are not confounded by order.
+- **Arms**: one task with the candidate ranker available (`map-candidates` output), one without (scan output only). Task order and arm-to-task pairing are counterbalanced as **independent** dimensions — if only the pairing alternates, Task C keeps the same position for every reviewer and practice effects become inseparable from task difficulty. Assign reviewers in rotation: R1 = C+ranker then N−ranker; R2 = N−ranker then C+ranker; R3 = C−ranker then N+ranker; R4 = N+ranker then C−ranker; repeat. Each task/arm/order combination then appears across a four-reviewer rotation.
 - Minimum useful sample: **two reviewers** (four timed tasks). One reviewer is a signal, not a measurement; record it as such.
 - The proctor knows the correct answer; the reviewer does not. Full blinding is impossible in this design — the ranker output is visible — so the counterbalancing and the assistance log carry the honesty of the comparison.
 
