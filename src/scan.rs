@@ -477,6 +477,10 @@ fn skip_balanced_expression(bytes: &[u8], start: usize) -> usize {
 }
 
 fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
+    visible_ui_tokens_at_depth(text, 0)
+}
+
+fn visible_ui_tokens_at_depth(text: &str, depth: usize) -> BTreeSet<String> {
     let bytes = text.as_bytes();
     let mut out = BTreeSet::new();
     let mut inside_tag = false;
@@ -496,7 +500,13 @@ fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
                 while cursor < bytes.len() && bytes[cursor] != b'<' {
                     if bytes[cursor] == b'{' {
                         add_visible_fragment(&mut out, &bytes[segment_start..cursor]);
-                        cursor = skip_balanced_expression(bytes, cursor);
+                        let expression_end = skip_balanced_expression(bytes, cursor);
+                        if depth < 8 && expression_end <= bytes.len() && expression_end > cursor + 1 && bytes[expression_end - 1] == b'}' {
+                            if let Ok(expression) = std::str::from_utf8(&bytes[cursor + 1..expression_end - 1]) {
+                                out.extend(visible_ui_tokens_at_depth(expression, depth + 1));
+                            }
+                        }
+                        cursor = expression_end;
                         segment_start = cursor;
                     } else {
                         cursor += 1;
@@ -1067,6 +1077,13 @@ const markup = `<select name="first" onchange="a()"></select><select name="secon
 "#);
         assert!(facts.events.contains("change:first"), "{facts:?}");
         assert!(facts.events.contains("change:second"), "{facts:?}");
+    }
+
+    #[test]
+    fn visible_text_inside_conditional_markup_is_extracted() {
+        let facts = structural_facts(r#"const view = <div>{ready && <span>Original runtime reference</span>}</div>;"#);
+        assert!(facts.visible_tokens.contains("original"), "{facts:?}");
+        assert!(facts.visible_tokens.contains("runtime"), "{facts:?}");
     }
 
     #[test]
