@@ -1,0 +1,87 @@
+# Human reviewer timing protocol
+
+Status: protocol draft — not yet executed. This document defines how to measure the remaining open evidence for the candidate-mapping milestone and V1: **unfamiliar human reviewer timing** from selected capture/source input to a confirmed symptom-to-source link and a usable finding. No timing run counts as evidence unless it follows this protocol; ad-hoc demos and author-run walkthroughs are not reviewer evidence.
+
+## 1. Evidence question
+
+Can a reviewer who is unfamiliar with this workbench start from a selected capture and source slice and reach:
+
+1. **primary outcome** — one correct, explicitly confirmed symptom-to-source link, and
+2. **secondary outcome** — a usable exported finding anchored to the same object,
+
+within ten minutes each, without a pre-authored bundle? And does the local candidate ranker measurably change time, corrections, or wrong confirmations compared with the same task without it?
+
+## 2. Who counts as a reviewer
+
+- **Unfamiliar**: has never used the workbench canvas, CLI, or bundle format before the session, and has not read the implementation of the task target. Reading the README quickstart during the timed session is allowed — first-use documentation is part of the product.
+- **Excluded**: the product author(s), anyone who authored the task fixture, and anyone who has seen the task's correct answer. Their runs may be recorded as pilot runs but never as reviewer evidence.
+- AI reviewer proxies (like the 3m20s dogfooding run) are directional pilot evidence only, permanently distinct from human timing.
+
+Record per reviewer: prior familiarity with the target project's stack, and nothing else personal.
+
+## 3. Design
+
+Small-N within-subject comparison, counterbalanced:
+
+- Each reviewer completes **two tasks**: Task C (a visible control symptom) and Task N (a non-control symptom — status/banner/row, per the rpd-review guidance). Different objects, same target project and revision.
+- **Arms**: one task with the candidate ranker available (`map-candidates` output), one without (scan output only). Arm assignment alternates per reviewer; which task pairs with which arm also alternates, so task difficulty and arm are not confounded by order.
+- Minimum useful sample: **two reviewers** (four timed tasks). One reviewer is a signal, not a measurement; record it as such.
+- The proctor knows the correct answer; the reviewer does not. Full blinding is impossible in this design — the ranker output is visible — so the counterbalancing and the assistance log carry the honesty of the comparison.
+
+## 4. Task packages
+
+Each task package is prepared before the session and frozen at a recorded revision:
+
+- one capture (screenshot + hotspot) of the symptom, real or high-fidelity synthetic;
+- the matching source slice as a directory, at a pinned revision;
+- a one-sentence symptom statement written as a user would report it, without implementation vocabulary;
+- the correct answer sealed with the proctor only: the owning source module/symbol and why.
+
+First execution uses the synthetic captured-orders class of fixture. A later real-project repetition follows the same protocol with consented local material; originals stay local and only sanitized conclusions are committed.
+
+## 5. Procedure
+
+1. Proctor states: the symptom sentence, where the inputs are, and that the goal is a confirmed link plus exported finding. Nothing else.
+2. **Clock starts** when the reviewer first opens the inputs or documentation, whichever is earlier.
+3. The reviewer may read any documentation and use any workbench command or view. The proctor stays silent except for the assistance rules below.
+4. **Clock stops** for the primary outcome when a correct symptom-to-source edge is confirmed in the bundle; restarted for the secondary outcome and stopped again when the exported finding validates against the anchor.
+5. **Timeout: 15 minutes per outcome.** A timeout is recorded as a failure with the furthest state reached, not as a zero.
+
+Assistance rules:
+
+- Proctor answers only operational blockage (command crashes, unreadable output) and counts every intervention as one assistance event with a one-line cause.
+- Proctor never hints at the correct file, never interprets candidates, never confirms whether a choice is right.
+- If the reviewer asks "is this correct?", the proctor answers only "the check is yours to make" — that exchange is not assistance.
+
+## 6. Measurements
+
+Record per task, in a structured file under `docs/reviews/` named `YYYY-MM-DD-human-timing-<n>.json`:
+
+| Field | Definition |
+| --- | --- |
+| `arm` | `with-ranker` or `without-ranker` |
+| `taskKind` | `control` or `non-control` |
+| `reviewerIndex` | ordinal only, never a name |
+| `timeToConfirmedLinkSeconds` | primary; null on timeout/failure |
+| `timeToUsableFindingSeconds` | secondary; null on timeout/failure |
+| `outcome` | `success` / `assisted-success` / `failed` / `timeout` |
+| `wrongConfirmations` | count of edges confirmed then rejected or confirmed incorrectly |
+| `corrections` | count of reviewer self-corrections (wrong candidate pursued then abandoned) |
+| `correctCandidateRank` | rank of the correct candidate in the arm's candidate list, or null without ranker |
+| `candidatesInspected` | how many candidates the reviewer examined in source before confirming |
+| `assistanceEvents` | list of one-line causes |
+| `notes` | one paragraph maximum; observable behavior only, no speculation |
+
+## 7. Decision rules
+
+- **V1 timing evidence is positive** when at least two reviewers reach the primary outcome within ten minutes on both arms, with wrong confirmations at zero or near-zero. The ranker comparison then informs, but does not gate, the ten-minute criterion.
+- **Ranker value is positive** when the with-ranker arm shows materially lower median time or fewer corrections than the without-ranker arm. If arms are indistinguishable, that is a finding against further ranker investment — simplify instead.
+- **Any wrong confirmation that survives to the finding** is a protocol-level failure of the trust boundary, regardless of time. Investigate before further timing runs.
+- Failure patterns, not just times, decide the next prototype slice: candidates never inspected → ergonomics/summary problem; correct candidate absent → recall problem; correct candidate present but rejected → explanation/provenance problem.
+
+## 8. Honesty rules
+
+- A pilot run (proctor debugging the package) is recorded as a pilot, never as reviewer data.
+- Partial results are committed as-is; a failed or timed-out task is evidence, not waste.
+- No committed artifact may contain real-project material beyond sanitized conclusions.
+- The timing file states the product revision, task package revision, and model cache revision so a later improvement cannot masquerade as the same measurement.

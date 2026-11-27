@@ -77,7 +77,7 @@ The milestone closes when the prototype demonstrates, on synthetic fixtures:
 - **Precision, not volume.** Measure precision@3 of the candidate ranking against hand-confirmed mappings. The success metric is reviewer time saved and corrections needed — not the number of edges generated.
 - **Negative cases stay negative.** Two same-label controls (the existing Review fixture), a renamed source file, and a wrong-revision anchor must surface as unresolved or stale, never as confident wrong mappings.
 - **The trust boundary holds in output.** Every model-generated edge carries `inferred` plus extractor provenance; `review`, path queries, and impact traversal treat them exactly like today's unconfirmed scan output.
-- **Timing signal for V1.** A first AI-proxy timing measurement exists (3m20s on one dogfooding case), but the milestone still needs unfamiliar human timing from selected capture/source input to a confirmed symptom-to-source link, with and without the ranker, before it can inform the ten-minute V1 budget as reviewer evidence.
+- **Timing signal for V1.** A first AI-proxy timing measurement exists (3m20s on one dogfooding case), but the milestone still needs unfamiliar human timing from selected capture/source input to a confirmed symptom-to-source link, with and without the ranker, before it can inform the ten-minute V1 budget as reviewer evidence. The measurement design is fixed in the [human reviewer timing protocol](human-timing-protocol.md).
 
 ## 7. Non-goals for the prototype
 
