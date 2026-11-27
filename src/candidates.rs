@@ -825,6 +825,35 @@ mod tests {
         assert!(ranked[0].matched_fields.iter().any(|field| field == "structure:serialization"));
     }
 
+    struct HalfEmbedder;
+    impl Embedder for HalfEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("Run selector") { vec![1.0, 0.0] } else { vec![0.5, 0.8660254] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn camel_case_control_names_still_contribute_name_ownership() {
+        let artifacts = vec![ArtifactObject{
+            node_id:"target:run".into(),label:"Run selector".into(),context_label:None,
+            description:Some("select the current run".into()),
+        }];
+        let source=|node:&str,controls:Option<&str>,events:Option<&str>| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            controls:controls.map(str::to_string),events:events.map(str::to_string),..Default::default()
+        };
+        let sources=vec![
+            source("named",Some("select:runId"),Some("change,change:runId")),
+            source("plain",Some("select"),Some("change")),
+        ];
+        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let named=ranked.iter().find(|candidate| candidate.source_node_id=="named").unwrap();
+        let plain=ranked.iter().find(|candidate| candidate.source_node_id=="plain").unwrap();
+        assert!(named.score > plain.score, "named {named:?} plain {plain:?}");
+    }
+
     #[test]
     fn structural_facts_and_dependency_direction_change_the_input_digest() {
         let artifacts = artifact_objects(&artifact_bundle(), "capture").unwrap();

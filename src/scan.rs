@@ -425,20 +425,22 @@ fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
     out
 }
 
-fn attr_value(tag: &str, attr: &str) -> Option<String> {
+fn attr_value(tag_lower: &str, tag_original: &str, attr: &str) -> Option<String> {
     for quote in ['"', '\''] {
         let needle = format!("{attr}={quote}");
-        if let Some(pos) = tag.find(&needle) {
-            let rest = &tag[pos + needle.len()..];
+        if let Some(pos) = tag_lower.find(&needle) {
+            let value_start = pos + needle.len();
+            let rest = &tag_lower[value_start..];
             if let Some(end) = rest.find(quote) {
-                let value = &rest[..end];
-                if !value.is_empty()
-                    && value.chars().count() <= 40
-                    && value
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
-                {
-                    return Some(value.to_string());
+                let value_end = value_start + end;
+                if tag_original.is_char_boundary(value_start) && tag_original.is_char_boundary(value_end) {
+                    let value = &tag_original[value_start..value_end];
+                    if !value.is_empty()
+                        && value.chars().count() <= 40
+                        && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+                    {
+                        return Some(value.to_string());
+                    }
                 }
             }
         }
@@ -446,7 +448,13 @@ fn attr_value(tag: &str, attr: &str) -> Option<String> {
     None
 }
 
-fn extract_controls(lower: &str) -> BTreeSet<String> {
+fn byte_window_end(text: &str, start: usize, max_len: usize) -> usize {
+    let mut end = (start + max_len).min(text.len());
+    while !text.is_char_boundary(end) { end -= 1; }
+    end
+}
+
+fn extract_controls(lower: &str, original: &str) -> BTreeSet<String> {
     let mut controls = BTreeSet::new();
     for kind in ["select", "input", "button", "textarea"] {
         let open = format!("<{kind}");
@@ -464,9 +472,11 @@ fn extract_controls(lower: &str) -> BTreeSet<String> {
             let end = lower[pos..]
                 .find('>')
                 .map(|end| pos + end)
-                .unwrap_or_else(|| (pos + 300).min(lower.len()));
-            let tag = &lower[pos..end.min(lower.len())];
-            let name = attr_value(tag, "name").or_else(|| attr_value(tag, "id"));
+                .unwrap_or_else(|| byte_window_end(lower, pos, 300));
+            let end = end.min(lower.len());
+            let tag_lower = &lower[pos..end];
+            let tag_original = &original[pos..end];
+            let name = attr_value(tag_lower, tag_original, "name").or_else(|| attr_value(tag_lower, tag_original, "id"));
             controls.insert(
                 name.map(|name| format!("{kind}:{name}"))
                     .unwrap_or_else(|| kind.to_string()),
@@ -498,7 +508,7 @@ fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> 
             continue;
         };
         for quote in ['"', '\''] {
-            let needle = format!("nameditem({quote}{name}{quote})");
+            let needle = format!("nameditem({quote}{}{quote})", name.to_ascii_lowercase());
             let mut cursor = 0;
             while let Some(pos) = lower[cursor..].find(&needle).map(|pos| pos + cursor) {
                 let prefix = &lower[..pos];
@@ -526,9 +536,9 @@ fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> 
             let end = lower[pos..]
                 .find('>')
                 .map(|end| pos + end)
-                .unwrap_or_else(|| (pos + 300).min(lower.len()));
+                .unwrap_or_else(|| byte_window_end(lower, pos, 300));
             let tag = &lower[pos..end.min(lower.len())];
-            if tag.contains(&format!("name=\"{name}\"")) || tag.contains(&format!("name='{name}'"))
+            if tag.contains(&format!("name=\"{}\"", name.to_ascii_lowercase())) || tag.contains(&format!("name='{}'", name.to_ascii_lowercase()))
             {
                 for event in ["change", "click", "input"] {
                     if tag.contains(&format!("on{event}")) {
@@ -550,8 +560,7 @@ fn extract_serialization(text: &str) -> BTreeSet<String> {
         "serialize",
         "deserialize",
         "stringify",
-        "json.parse",
-        "runreceipt",
+        "json.parse"
     ] {
         let mut cursor = 0;
         while let Some(pos) = lower[cursor..].find(needle).map(|pos| pos + cursor) {
@@ -590,8 +599,8 @@ fn extract_serialization(text: &str) -> BTreeSet<String> {
 }
 
 fn structural_facts(text: &str) -> StructuralFacts {
-    let lower = text.to_lowercase();
-    let controls = extract_controls(&lower);
+    let lower = text.to_ascii_lowercase();
+    let controls = extract_controls(&lower, text);
     StructuralFacts {
         visible_tokens: visible_ui_tokens(text),
         events: extract_events(&lower, &controls),
@@ -890,6 +899,29 @@ const payload = serializeFinding("secretInternalValue");
         let text = format!("{} function serializeFinding(input) {{ return JSON.stringify(input); }}", "İ".repeat(300));
         let facts = structural_facts(&text);
         assert!(facts.serialization.contains("finding"));
+    }
+
+    #[test]
+    fn camel_case_named_controls_keep_event_association() {
+        let facts = structural_facts(r#"
+const markup = `<select name="runId"></select>`;
+const runField = form.elements.namedItem('runId') as HTMLSelectElement;
+runField.onchange = () => {};
+"#);
+        assert!(facts.events.contains("change:runId"), "{facts:?}");
+    }
+
+    #[test]
+    fn unicode_in_unclosed_control_markup_does_not_panic() {
+        let text = format!("<select name=\"run\" {}", "İ".repeat(200));
+        let facts = structural_facts(&text);
+        assert!(facts.controls.contains("select:run"));
+    }
+
+    #[test]
+    fn control_names_preserve_camel_case_for_token_matching() {
+        let facts = structural_facts(r#"<label>Run <select name="runId"></select></label>"#);
+        assert!(facts.controls.contains("select:runId"));
     }
 
     #[test]
