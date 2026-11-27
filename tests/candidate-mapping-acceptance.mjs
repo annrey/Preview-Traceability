@@ -50,7 +50,7 @@ function assertProvenance(edge) {
   assert.equal(candidate.model, 'AllMiniLML6V2Q');
   assert.equal(candidate.modelRevision, PINNED_MODEL_REVISION);
   assert.equal(candidate.ranker, 'structural-hybrid');
-  assert.equal(candidate.rankerVersion, '2');
+  assert.equal(candidate.rankerVersion, '4');
   assert.match(candidate.inputDigest, /^[0-9a-f]{64}$/);
   assert.equal(typeof candidate.score, 'number');
   assert.ok(Array.isArray(candidate.matchedFields));
