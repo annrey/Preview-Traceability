@@ -627,7 +627,13 @@ fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> 
             }
         }
         let tag_start = format!("<{kind}");
-        if let Some(pos) = lower.find(&tag_start) {
+        let mut cursor = 0;
+        while let Some(pos) = lower[cursor..].find(&tag_start).map(|pos| pos + cursor) {
+            let after = pos + tag_start.len();
+            if lower[after..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+                cursor = after;
+                continue;
+            }
             let end = lower[pos..]
                 .find('>')
                 .map(|end| pos + end)
@@ -641,6 +647,7 @@ fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> 
                     }
                 }
             }
+            cursor = end.max(after);
         }
     }
     events
@@ -1033,6 +1040,15 @@ const visible = `<select name="run"></select>`;
         for forbidden in ["apiToken", "apitoken", "sk-live-secret"] {
             assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
         }
+    }
+
+    #[test]
+    fn inline_handlers_are_extracted_from_later_controls() {
+        let facts = structural_facts(r#"
+const markup = `<select name="first" onchange="a()"></select><select name="second" onchange="b()"></select>`;
+"#);
+        assert!(facts.events.contains("change:first"), "{facts:?}");
+        assert!(facts.events.contains("change:second"), "{facts:?}");
     }
 
     #[test]
