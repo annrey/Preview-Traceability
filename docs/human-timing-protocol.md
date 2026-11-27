@@ -45,7 +45,7 @@ First execution uses the synthetic captured-orders class of fixture. A later rea
 2. **Clock starts** when the reviewer first opens the inputs or documentation, whichever is earlier.
 3. The reviewer may read any documentation and use the workbench commands and views **available in their assigned arm**. Before clock start, the proctor names the arm's tooling boundary: in the `without-ranker` arm, `map-candidates` and any pre-generated candidate output are not part of the task, and the reviewer is told so. Because the README documents `map-candidates`, a reviewer may still discover it: any ranker use in the `without-ranker` arm is recorded as a `crossover` event with what was used and when, and that task is reported but excluded from the arm comparison. The proctor stays silent except for the assistance rules below.
 4. **Clock stops** for the primary outcome when a correct symptom-to-source edge is confirmed in the bundle; restarted for the secondary outcome and stopped again when the exported finding validates against the anchor.
-5. **Timeout: 15 minutes per outcome.** A timeout is recorded as a failure with the furthest state reached, not as a zero.
+5. **Timeout: 15 minutes per outcome.** Each outcome's timeout is recorded on that outcome only, with the furthest state reached, not as a zero — the other outcome keeps its own status.
 
 Assistance rules:
 
@@ -64,7 +64,8 @@ Record per task, in a structured file under `docs/reviews/` named `YYYY-MM-DD-hu
 | `reviewerIndex` | ordinal only, never a name |
 | `timeToConfirmedLinkSeconds` | primary; null on timeout/failure |
 | `timeToUsableFindingSeconds` | secondary; null on timeout/failure |
-| `outcome` | `success` / `assisted-success` / `failed` / `timeout` |
+| `linkOutcome` | `success` / `assisted-success` / `failed` / `timeout` for the confirmed-link outcome, independent of the finding outcome |
+| `findingOutcome` | same values for the exported-finding outcome, independent of the link outcome — a correct confirmation followed by an export timeout records `success` + `timeout`, never a single ambiguous state |
 | `wrongConfirmations` | count of edges confirmed then rejected or confirmed incorrectly |
 | `corrections` | count of reviewer self-corrections (wrong candidate pursued then abandoned) |
 | `correctCandidateRank` | rank of the correct candidate in the arm's candidate list, or null without ranker |
