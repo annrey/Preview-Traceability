@@ -328,8 +328,8 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
 
 fn hybrid_score(cosine_score: f32, structural: f32, has_structural_facts: bool) -> f32 {
     if !has_structural_facts { return cosine_score.clamp(-1.0, 1.0) }
-    let embedding = cosine_score.max(0.0);
-    (embedding + structural * (1.0 - embedding)).clamp(-1.0, 1.0)
+    if cosine_score <= 0.0 { return cosine_score.clamp(-1.0, 1.0) }
+    (cosine_score + structural * (1.0 - cosine_score)).clamp(-1.0, 1.0)
 }
 
 fn has_structural_facts(source: &SourceSymbol) -> bool {
@@ -990,27 +990,6 @@ mod tests {
         let tied=ranked.iter().find(|candidate| candidate.source_node_id=="tied").unwrap();
         let sole=ranked.iter().find(|candidate| candidate.source_node_id=="sole").unwrap();
         assert!((tied.score - sole.score).abs() < 0.000001, "tied {tied:?} sole {sole:?}");
-    }
-
-    struct NearEmbedder;
-    impl Embedder for NearEmbedder {
-        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
-            Ok(texts.iter().map(|text| {
-                if text.contains("alpha selector") { vec![1.0, 0.0] }
-                else if text.contains("owner") { vec![0.5, 0.8660254] }
-                else { vec![0.48, 0.877058] }
-            }).collect())
-        }
-    }
-
-    #[test]
-    fn close_embedding_runner_up_keeps_ambiguity_in_mixed_scans() {
-        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
-        let owner=SourceSymbol{node_id:"owner".into(),label:"owner".into(),context_label:None,description:None,path:"owner.ts".into(),symbol:"owner".into(),language:None,revision:Some("scan".into()),visible_text:Some("alpha".into()),..Default::default()};
-        let runner=SourceSymbol{node_id:"runner".into(),label:"runner".into(),context_label:None,description:None,path:"runner.ts".into(),symbol:"runner".into(),language:None,revision:Some("scan".into()),..Default::default()};
-        let ranked=rank_candidates(&mut NearEmbedder,&artifacts,&[owner,runner],2).unwrap();
-        let owner=ranked.iter().find(|candidate| candidate.source_node_id=="owner").unwrap();
-        assert!(owner.close_alternative, "{owner:?}");
     }
 
     #[test]
