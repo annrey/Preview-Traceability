@@ -251,48 +251,48 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
     }
 
     let controls = comma_values(source.controls.as_deref());
-    let mut control_score = 0.0f32;
-    let mut expected_events = BTreeSet::new();
-    let mut control_names = BTreeSet::new();
+    let mut best_control: Option<(f32, String, Option<String>)> = None;
     for control in &controls {
         let mut parts = control.splitn(2, ':');
         let kind = parts.next().unwrap_or("");
         let name = parts.next();
+        let mut ownership = 0.0f32;
         if control_kind_matches(kind, &object_tokens) {
-            control_score += 0.08;
-            match kind {
-                "select" => { expected_events.insert("change"); }
-                "button" => { expected_events.insert("click"); }
-                "input" | "textarea" => {
-                    expected_events.insert("input");
-                    expected_events.insert("change");
-                }
-                _ => {}
-            }
+            ownership += 0.08;
         }
         if let Some(name) = name {
-            for token in tokens(name) {
-                if object_tokens.contains(&token) {
-                    control_score += 0.04;
-                    control_names.insert(token);
-                }
+            if tokens(name).iter().any(|token| object_tokens.contains(token)) {
+                ownership += 0.04;
             }
         }
+        if ownership > 0.0 && best_control.as_ref().is_none_or(|(best, _, _)| ownership > *best) {
+            best_control = Some((ownership, kind.to_string(), name.map(str::to_string)));
+        }
     }
-    control_score = control_score.min(0.12);
+    let control_score = best_control.as_ref().map(|(ownership, _, _)| *ownership).unwrap_or(0.0);
     if control_score > 0.0 {
         score += control_score;
         fields.push("structure:controlOwnership".to_string());
     }
 
     let events = comma_values(source.events.as_deref());
-    if !expected_events.is_empty() {
+    if let Some((_, kind, name)) = best_control {
+        let mut expected_events = BTreeSet::new();
+        match kind.as_str() {
+            "select" => { expected_events.insert("change"); }
+            "button" => { expected_events.insert("click"); }
+            "input" | "textarea" => {
+                expected_events.insert("input");
+                expected_events.insert("change");
+            }
+            _ => {}
+        }
         let mut event_score = 0.0f32;
         for expected in expected_events {
             if events.contains(expected) {
                 event_score += 0.06;
             }
-            for control_name in &control_names {
+            if let Some(control_name) = &name {
                 if events.contains(&format!("{expected}:{control_name}")) {
                     event_score += 0.02;
                 }
@@ -873,6 +873,43 @@ mod tests {
         let named=ranked.iter().find(|candidate| candidate.source_node_id=="named").unwrap();
         let plain=ranked.iter().find(|candidate| candidate.source_node_id=="plain").unwrap();
         assert!(named.score > plain.score, "named {named:?} plain {plain:?}");
+    }
+
+    #[test]
+    fn control_ownership_does_not_combine_kind_and_name_from_unrelated_controls() {
+        let artifacts = vec![ArtifactObject{
+            node_id:"target:run".into(),label:"Run selector".into(),context_label:None,
+            description:Some("select the current run".into()),
+        }];
+        let source=|node:&str,controls:&str,events:&str| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            controls:Some(controls.into()),events:Some(events.into()),..Default::default()
+        };
+        let sources=vec![
+            source("owner","select:run","change,change:run"),
+            source("split","select:country,input:run","change,change:run"),
+        ];
+        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let owner=ranked.iter().find(|candidate| candidate.source_node_id=="owner").unwrap();
+        let split=ranked.iter().find(|candidate| candidate.source_node_id=="split").unwrap();
+        assert!(owner.score > split.score, "owner {owner:?} split {split:?}");
+    }
+
+    #[test]
+    fn camel_case_named_handlers_receive_their_named_event_bonus() {
+        let artifacts = vec![ArtifactObject{
+            node_id:"target:run".into(),label:"Run selector".into(),context_label:None,
+            description:Some("select the current run".into()),
+        }];
+        let source=|node:&str,events:&str| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            controls:Some("select:runId".into()),events:Some(events.into()),..Default::default()
+        };
+        let sources=vec![source("named","change,change:runId"),source("generic","change")];
+        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let named=ranked.iter().find(|candidate| candidate.source_node_id=="named").unwrap();
+        let generic=ranked.iter().find(|candidate| candidate.source_node_id=="generic").unwrap();
+        assert!(named.score > generic.score, "named {named:?} generic {generic:?}");
     }
 
     #[test]
