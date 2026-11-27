@@ -533,10 +533,10 @@ fn attr_value(tag_lower: &str, tag_original: &str, attr: &str) -> Option<String>
         offset = cursor;
         let boundary = name_start == 0 || tag_lower[..name_start].chars().last().is_some_and(char::is_whitespace);
         if !boundary { continue }
-        while tag_lower[cursor..].chars().next().is_some_and(char::is_whitespace) { cursor += 1; }
+        while let Some(c) = tag_lower[cursor..].chars().next().filter(|c| c.is_whitespace()) { cursor += c.len_utf8(); }
         if !tag_lower[cursor..].starts_with('=') { continue }
         cursor += 1;
-        while tag_lower[cursor..].chars().next().is_some_and(char::is_whitespace) { cursor += 1; }
+        while let Some(c) = tag_lower[cursor..].chars().next().filter(|c| c.is_whitespace()) { cursor += c.len_utf8(); }
         let Some(quote) = tag_lower[cursor..].chars().next().filter(|c| matches!(c, '"' | '\'')) else { continue };
         cursor += 1;
         let value_start = cursor;
@@ -1079,6 +1079,12 @@ const markup = `<input data-type="hidden" name="run"><input type = "hidden" name
 "#);
         assert!(facts.controls.contains("input:run"), "{facts:?}");
         assert!(!facts.controls.contains("input:hiddenrun"), "{facts:?}");
+    }
+
+    #[test]
+    fn unicode_attribute_spacing_does_not_panic() {
+        let facts = structural_facts("<input type\u{00a0}=\u{00a0}\"hidden\" name=\"run\">");
+        assert!(!facts.controls.contains("input:run"), "{facts:?}");
     }
 
     #[test]
