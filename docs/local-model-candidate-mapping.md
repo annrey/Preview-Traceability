@@ -70,7 +70,19 @@ A directional dogfooding proof is recorded in [candidate-ranker real-project pro
 
 A follow-up reconstructed selector benchmark is recorded in [structural candidate ranking measurement](reviews/2026-11-26-structural-candidate-ranking.json). Using the same object wording and the real pre-fix `web/src` tree locally, the correct `module:views/finding.ts` moved from **rank 5 (score 0.186655)** to **rank 1 (score 0.400498)**; the known vocabulary-sharing false positive `module:views/assembly.ts` moved from **rank 4** to **rank 6** and no longer outranks the owner. This is a single reconstructed ranking benchmark, not generalized real-project precision and not a reviewer-timing result.
 
-## 6. Acceptance for this milestone
+## 6. Known extractor and metadata limitations
+
+The structural ranker remains a conservative text-scan heuristic. Three review findings were escalated rather than silently patched because the correct resolution needs an explicit parser or schema decision. These limitations affect candidate-ranking evidence only; they never confirm a link.
+
+| Limitation | Current behavior | Risk | Recommended resolution |
+| --- | --- | --- | --- |
+| TypeScript/JSX lexical ambiguity | `/` may be a comment starter, division operator, regex delimiter, or part of visible URL text. The current scanner uses textual context rather than a TypeScript lexer. | Commented controls can be treated as live, or live markup can be hidden, producing inaccurate structural ranking facts. | Build a parser-backed extractor as `scan.extractor` v2 instead of layering more lexical heuristics. |
+| JSX expression string semantics | Recursive expression scanning cannot distinguish markup returned for rendering from markup-shaped strings passed to functions such as `replace`. | Ordinary string arguments can add false visible-text ownership evidence. | In the parser-backed extractor, count JSX/template markup conservatively and exclude ordinary function string arguments unless dataflow proves they are rendered. |
+| `pluginData` entry cap conflict | Bundle validation allows at most 50 `pluginData` entries per node. If a legacy artifact node already uses all 50 entries for adapter metadata, fresh `scan.*` facts cannot also be represented. | The saved draft can omit scan facts even though ranking used the fresh scan bundle, making displayed metadata diverge from ranking input in this edge case. | Decide explicitly whether scan facts win, adapter metadata wins, the schema cap is versioned/raised, or existing artifact nodes should not receive scan metadata at all. The recommended default is not to overwrite user adapter metadata; use scan bundles and edge provenance as the authoritative ranking record. |
+
+These items are suitable for a small parser/metadata hardening milestone after human reviewer-timing work, unless ranking noise appears in practice before then.
+
+## 7. Acceptance for this milestone
 
 The milestone closes when the prototype demonstrates, on synthetic fixtures:
 
@@ -79,7 +91,7 @@ The milestone closes when the prototype demonstrates, on synthetic fixtures:
 - **The trust boundary holds in output.** Every model-generated edge carries `inferred` plus extractor provenance; `review`, path queries, and impact traversal treat them exactly like today's unconfirmed scan output.
 - **Timing signal for V1.** A first AI-proxy timing measurement exists (3m20s on one dogfooding case), but the milestone still needs unfamiliar human timing from selected capture/source input to a confirmed symptom-to-source link, with and without the ranker, before it can inform the ten-minute V1 budget as reviewer evidence.
 
-## 7. Non-goals for the prototype
+## 8. Non-goals for the prototype
 
 - No vector store, no graph database, no persistent memory across projects.
 - No fine-tuning. If a small off-the-shelf model cannot produce useful candidates, that is a milestone finding, not a prompt to train one.
