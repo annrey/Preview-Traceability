@@ -329,7 +329,7 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
 fn hybrid_score(cosine_score: f32, structural: f32, has_structural_facts: bool) -> f32 {
     if !has_structural_facts { return cosine_score.clamp(-1.0, 1.0) }
     let embedding = cosine_score.max(0.0);
-    (embedding + structural * embedding * (1.0 - embedding)).clamp(-1.0, 1.0)
+    (embedding + structural * (1.0 - embedding)).clamp(-1.0, 1.0)
 }
 
 fn has_structural_facts(source: &SourceSymbol) -> bool {
