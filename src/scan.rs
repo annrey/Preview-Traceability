@@ -514,21 +514,30 @@ fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
 }
 
 fn attr_value(tag_lower: &str, tag_original: &str, attr: &str) -> Option<String> {
-    for quote in ['"', '\''] {
-        let needle = format!("{attr}={quote}");
-        if let Some(pos) = tag_lower.find(&needle) {
-            let value_start = pos + needle.len();
-            let rest = &tag_lower[value_start..];
-            if let Some(end) = rest.find(quote) {
-                let value_end = value_start + end;
-                if tag_original.is_char_boundary(value_start) && tag_original.is_char_boundary(value_end) {
-                    let value = &tag_original[value_start..value_end];
-                    if !value.is_empty()
-                        && value.chars().count() <= 40
-                        && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
-                    {
-                        return Some(value.to_string());
-                    }
+    let mut offset = 0usize;
+    while let Some(pos) = tag_lower[offset..].find(attr).map(|pos| pos + offset) {
+        let name_start = pos;
+        let mut cursor = pos + attr.len();
+        offset = cursor;
+        let boundary = name_start == 0 || tag_lower[..name_start].chars().last().is_some_and(char::is_whitespace);
+        if !boundary { continue }
+        while tag_lower[cursor..].chars().next().is_some_and(char::is_whitespace) { cursor += 1; }
+        if !tag_lower[cursor..].starts_with('=') { continue }
+        cursor += 1;
+        while tag_lower[cursor..].chars().next().is_some_and(char::is_whitespace) { cursor += 1; }
+        let Some(quote) = tag_lower[cursor..].chars().next().filter(|c| matches!(c, '"' | '\'')) else { continue };
+        cursor += 1;
+        let value_start = cursor;
+        let rest = &tag_lower[value_start..];
+        if let Some(end) = rest.find(quote) {
+            let value_end = value_start + end;
+            if tag_original.is_char_boundary(value_start) && tag_original.is_char_boundary(value_end) {
+                let value = &tag_original[value_start..value_end];
+                if !value.is_empty()
+                    && value.chars().count() <= 40
+                    && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+                {
+                    return Some(value.to_string());
                 }
             }
         }
@@ -1040,6 +1049,15 @@ const visible = `<select name="run"></select>`;
         for forbidden in ["apiToken", "apitoken", "sk-live-secret"] {
             assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
         }
+    }
+
+    #[test]
+    fn control_type_matching_uses_real_attribute_names_and_spacing() {
+        let facts = structural_facts(r#"
+const markup = `<input data-type="hidden" name="run"><input type = "hidden" name="hiddenrun">`;
+"#);
+        assert!(facts.controls.contains("input:run"), "{facts:?}");
+        assert!(!facts.controls.contains("input:hiddenrun"), "{facts:?}");
     }
 
     #[test]
