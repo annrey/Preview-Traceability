@@ -693,7 +693,7 @@ fn validate_edge(
             return Err(format!("version {version_id} edge {index} mappingCandidate.inputDigest must be a lowercase sha256 hex digest"));
         }
         if !candidate.score.is_finite() || candidate.score.abs() > 1.0 {
-            return Err(format!("version {version_id} edge {index} mappingCandidate.score must be a finite cosine score between -1 and 1"));
+            return Err(format!("version {version_id} edge {index} mappingCandidate.score must be a finite ranking score between -1 and 1"));
         }
         if candidate.matched_fields.len() > 32
             || candidate.matched_fields.iter().any(|field| !single_line_text(field, 128))
