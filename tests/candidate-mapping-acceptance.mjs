@@ -227,7 +227,7 @@ const rerankedSummary = JSON.parse(run([
 ]));
 assert.equal(rerankedSummary.retainedCandidateCount, 1);
 const rerankedRows = rerankedSummary.objects.flatMap(object => object.candidates);
-assert.ok(rerankedRows.every(candidate => /^[0-9a-f]{64}$/.test(candidate.inputDigest) && candidate.modelRevision === PINNED_MODEL_REVISION));
+assert.ok(rerankedRows.every(candidate => /^[0-9a-f]{64}$/.test(candidate.inputDigest) && candidate.modelRevision === PINNED_MODEL_REVISION && candidate.ranker === 'structural-hybrid' && candidate.rankerVersion === '1'));
 assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest).length, 1);
 assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest)[0].state, 'confirmed');
 const unchangedSummary = JSON.parse(run([

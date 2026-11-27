@@ -1736,6 +1736,8 @@ fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &
                     "matchedFields": edge["mappingCandidate"]["matchedFields"],
                     "inputDigest": edge["mappingCandidate"]["inputDigest"],
                     "modelRevision": edge["mappingCandidate"]["modelRevision"],
+                    "ranker": edge["mappingCandidate"]["ranker"],
+                    "rankerVersion": edge["mappingCandidate"]["rankerVersion"],
                 });
                 if let Some(note) = edge["confirmation"]["note"].as_str() { row["reason"] = note.into(); }
                 row
