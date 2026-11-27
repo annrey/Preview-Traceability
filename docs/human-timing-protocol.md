@@ -9,7 +9,7 @@ Can a reviewer who is unfamiliar with this workbench start from a selected captu
 1. **primary outcome** — one correct, explicitly confirmed symptom-to-source link, and
 2. **secondary outcome** — a usable exported finding anchored to the same object,
 
-within ten minutes each, without a pre-authored bundle? And does the local candidate ranker measurably change time, corrections, or wrong confirmations compared with the same task without it?
+within a combined ten minutes measured from opening the inputs, without a pre-authored bundle? And does the local candidate ranker measurably change time, corrections, or wrong confirmations compared with the same task without it?
 
 ## 2. Who counts as a reviewer
 
