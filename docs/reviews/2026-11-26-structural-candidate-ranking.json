@@ -50,12 +50,12 @@
     }
   },
   "current": {
-    "cliRevision": "1527c8d11fa05f540cecb43f487119c884ebba39",
+    "cliRevision": "e1f703614663f0ef84f84299169f7bde49c266f7",
     "scanExtractor": "typescript-static-v1",
     "inputDigest": "7f2c609d744a50cc27e1bb5d216a74b57d760c5fcbe1c2956b634dffdbb3f509",
     "correctModule": {
       "rank": 1,
-      "score": 0.41903939843177795,
+      "score": 0.5119931101799011,
       "state": "candidate",
       "matchedFields": [
         "contextLabel<->label",
@@ -70,7 +70,7 @@
     },
     "semanticFalsePositive": {
       "rank": 8,
-      "score": 0.18020251393318176,
+      "score": 0.24074651300907135,
       "state": "unresolved",
       "matchedFields": [
         "structure:dependencyDirection",
@@ -80,12 +80,12 @@
     "topFalsePositive": {
       "sourceNodeId": "module:finding.ts",
       "rank": 2,
-      "score": 0.22321559488773346,
+      "score": 0.28877657651901245,
       "state": "unresolved"
     },
     "ranker": {
       "name": "structural-hybrid",
-      "version": "1"
+      "version": "2"
     }
   },
   "comparison": {
@@ -93,13 +93,13 @@
     "correctRankAfter": 1,
     "correctRankPositionsMovedUp": 4,
     "correctScoreBefore": 0.1866551637649536,
-    "correctScoreAfter": 0.41903939843177795,
+    "correctScoreAfter": 0.5119931101799011,
     "semanticFalsePositiveRankBefore": 4,
     "semanticFalsePositiveRankAfter": 8,
     "semanticFalsePositiveOutranksCorrectAfter": false,
     "correctModuleMovedUp": true
   },
-  "structuralRanking": "Hybrid ranking normalizes the non-negative local embedding score plus bounded visible-text, control-ownership, event-ownership, serialization-overlap, and dependency-direction signals by the maximum structural contribution. Scan bundles without structural facts keep ordinary cosine ordering. All output remains inferred candidate ordering only.",
+  "structuralRanking": "Hybrid ranking adds bounded visible-text, control-ownership, event-ownership, serialization-overlap, and dependency-direction signals as an embedding-gated headroom boost. Scan bundles without structural facts keep ordinary cosine ordering; structure without positive embedding support does not promote a candidate. All output remains inferred candidate ordering only.",
   "limitations": [
     "single reconstructed object and one target repository revision",
     "local real source tree was scanned read-only but source and capture bytes are not committed",
