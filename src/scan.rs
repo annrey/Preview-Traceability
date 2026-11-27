@@ -646,12 +646,6 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
         relatives.insert(file.clone(), relative);
     }
 
-    let mut contents: BTreeMap<PathBuf, String> = BTreeMap::new();
-    for file in &files {
-        contents.insert(file.clone(), fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {}: {e}", file.display()))?);
-    }
-
     let valid_symbol = |symbol: &str| {
         !symbol.trim().is_empty()
             && symbol.chars().count() <= 100
@@ -662,6 +656,7 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
     let mut skipped = Vec::new();
     let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut nodes = Vec::new();
+    let mut imports_by_file: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for (file, relative) in &relatives {
         if module_id(relative).chars().count() > 128 {
             skipped.push(format!("{relative}: node id would exceed 128 characters"));
@@ -711,7 +706,10 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
         if stem == "index" && !parent.is_empty() {
             node["contextLabel"] = json!(parent);
         }
-        let facts = structural_facts(contents.get(file).map(String::as_str).unwrap_or(""));
+        let text = fs::read_to_string(file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        imports_by_file.insert(file.clone(), import_specifiers(&text));
+        let facts = structural_facts(&text);
         let mut plugin_data = serde_json::Map::new();
         plugin_data.insert("scan.extractor".into(), json!("typescript-static-v1"));
         for (key, values, max) in [
@@ -730,10 +728,11 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
     let mut edges = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (file, from_relative) in &relatives {
-        let text = contents.get(file).ok_or_else(|| format!("missing scanned content for {}", file.display()))?;
+        if dropped.contains(from_relative) { continue }
+        let imports = imports_by_file.get(file).ok_or_else(|| format!("missing scanned imports for {}", file.display()))?;
         let dir = Path::new(from_relative).parent().unwrap_or(Path::new(""));
-        for spec in import_specifiers(text) {
-            let Some(candidate) = normalize(dir, &spec) else {
+        for spec in imports {
+            let Some(candidate) = normalize(dir, spec) else {
                 continue;
             };
             if let Some(resolved) = resolve_file(root, &candidate) {
@@ -816,6 +815,18 @@ import ('./spaced-paren');
         assert_eq!(normalize(base, "./a.ts"), Some(PathBuf::from("src/feature/a.ts")));
         assert_eq!(normalize(base, "../shared/b.ts"), Some(PathBuf::from("src/shared/b.ts")));
         assert_eq!(normalize(Path::new(""), "../outside.ts"), None, "escaping the tree yields no link");
+    }
+
+    #[test]
+    fn skipped_long_module_names_do_not_fail_the_remaining_scan() {
+        let root = std::env::temp_dir().join(format!("pt-scan-long-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("valid.ts"), "export const valid = true;\n").unwrap();
+        std::fs::write(root.join(format!("{}.ts", "very-long-name-".repeat(12))), "export const skipped = true;\n").unwrap();
+        let result = scan(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let bundle = result.expect("valid modules still scan when another module is skipped");
+        assert!(bundle["versions"][0]["nodes"].as_array().unwrap().iter().any(|node| node["id"] == "module:valid.ts"));
     }
 
     #[test]

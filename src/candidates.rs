@@ -336,8 +336,6 @@ fn has_structural_facts(source: &SourceSymbol) -> bool {
         || source.controls.is_some()
         || source.events.is_some()
         || source.serialization.is_some()
-        || !source.depends_on.is_empty()
-        || !source.depended_by.is_empty()
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
@@ -368,17 +366,22 @@ pub fn rank_candidates(
     let scores: Vec<Vec<f32>> = object_vectors.iter().map(|object_vector| {
         source_vectors.iter().map(|source_vector| cosine(object_vector, source_vector)).collect()
     }).collect();
+    let final_scores: Vec<Vec<f32>> = artifacts.iter().enumerate().map(|(object_index, object)| {
+        sources.iter().enumerate().map(|(source_index, source)| {
+            let (structural, _) = structural_score(object, source);
+            hybrid_score(scores[object_index][source_index], structural, has_structural_facts(source))
+        }).collect()
+    }).collect();
 
     // A destination node may carry several code links (for example across
     // revisions). Rank destination nodes, not individual links, while keeping
     // the best-scoring link as the provenance-bearing representative.
     let mut best_by_object: Vec<std::collections::BTreeMap<String, (f32, usize)>> = Vec::new();
     let mut close_links_by_object: Vec<std::collections::BTreeMap<String, bool>> = Vec::new();
-    for (object_index, object_scores) in scores.iter().enumerate() {
+    for object_scores in final_scores.iter() {
         let mut best = std::collections::BTreeMap::new();
         for (source_index, source) in sources.iter().enumerate() {
-            let (structural, _) = structural_score(&artifacts[object_index], source);
-            let score = hybrid_score(object_scores[source_index], structural, has_structural_facts(source));
+            let score = object_scores[source_index];
             best.entry(source.node_id.clone())
                 .and_modify(|existing: &mut (f32, usize)| {
                     if score > existing.0 || (score == existing.0 && source_index < existing.1) {
@@ -836,6 +839,24 @@ mod tests {
         assert_ne!(canonical_input_digest(&artifacts,&sources), canonical_input_digest(&artifacts,&plain_sources));
     }
 
+    struct NegativeEmbedder;
+    impl Embedder for NegativeEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha control") { vec![1.0, 0.0] } else { vec![-1.0, 0.0] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn dependency_edges_alone_do_not_change_plain_embedding_scores() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
+        let mut source = SourceSymbol{node_id:"module:a".into(),label:"alpha".into(),context_label:None,description:None,path:"a.ts".into(),symbol:"alpha".into(),language:None,revision:Some("scan".into()),..Default::default()};
+        source.depends_on.insert("module:owner".into());
+        let ranked=rank_candidates(&mut NegativeEmbedder,&artifacts,&[source],1).unwrap();
+        assert!((ranked[0].score + 1.0).abs() < 0.0001, "score changed despite no structural pluginData: {ranked:?}");
+    }
+
     #[test]
     fn scan_nodes_without_structural_facts_keep_plain_embedding_explanations() {
         let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha control".into(),context_label:None,description:None}];
@@ -915,6 +936,29 @@ mod tests {
         assert_eq!(ranked.len(),1);
         assert_eq!(ranked[0].source_node_id,"winner");
         assert!(!ranked[0].close_alternative);
+    }
+
+    struct SameNodeStructuralEmbedder;
+    impl Embedder for SameNodeStructuralEmbedder {
+        fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Ok(texts.iter().map(|text| {
+                if text.contains("alpha control") { vec![1.0, 0.0] } else { vec![0.8, 0.6] }
+            }).collect())
+        }
+    }
+
+    #[test]
+    fn structural_scores_do_not_hide_close_links_on_one_destination_node() {
+        let artifacts=vec![ArtifactObject{node_id:"a".into(),label:"alpha control".into(),context_label:None,description:None}];
+        let source=|path:&str| SourceSymbol{
+            node_id:"shared".into(),label:"same".into(),context_label:None,description:None,
+            path:path.into(),symbol:"same".into(),language:None,revision:Some("scan".into()),
+            visible_text:Some("alpha".into()),..Default::default()
+        };
+        let sources=vec![source("one.ts"),source("two.ts")];
+        let ranked=rank_candidates(&mut SameNodeStructuralEmbedder,&artifacts,&sources,1).unwrap();
+        assert_eq!(ranked.len(),1);
+        assert!(ranked[0].close_alternative,"hybrid scoring must compare both links on the same final scale: {ranked:?}");
     }
 
     #[test]
