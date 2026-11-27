@@ -375,6 +375,74 @@ fn redacted_code(text: &str) -> String {
     out
 }
 
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    #[derive(Clone, Copy, PartialEq)]
+    enum State { Normal, Single, Double, Template, LineComment, BlockComment }
+    let mut state = State::Normal;
+    while let Some(c) = chars.next() {
+        match state {
+            State::Normal => {
+                if c == '/' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    out.push(' ');
+                    out.push(' ');
+                    state = State::LineComment;
+                } else if c == '/' && chars.peek() == Some(&'*') {
+                    chars.next();
+                    out.push(' ');
+                    out.push(' ');
+                    state = State::BlockComment;
+                } else if c == '\'' {
+                    out.push(c);
+                    state = State::Single;
+                } else if c == '"' {
+                    out.push(c);
+                    state = State::Double;
+                } else if c == '`' {
+                    out.push(c);
+                    state = State::Template;
+                } else {
+                    out.push(c);
+                }
+            }
+            State::Single | State::Double | State::Template => {
+                let closing = match state {
+                    State::Single => '\'',
+                    State::Double => '"',
+                    _ => '`',
+                };
+                out.push(c);
+                if c == '\\' {
+                    if let Some(escaped) = chars.next() { out.push(escaped); }
+                } else if c == closing {
+                    state = State::Normal;
+                }
+            }
+            State::LineComment => {
+                if c == '\n' {
+                    out.push('\n');
+                    state = State::Normal;
+                } else {
+                    out.push(' ');
+                }
+            }
+            State::BlockComment => {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    out.push(' ');
+                    out.push(' ');
+                    state = State::Normal;
+                } else {
+                    out.push(if c == '\n' { '\n' } else { ' ' });
+                }
+            }
+        }
+    }
+    out
+}
+
 fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
     let bytes = text.as_bytes();
     let mut out = BTreeSet::new();
@@ -476,7 +544,14 @@ fn extract_controls(lower: &str, original: &str) -> BTreeSet<String> {
             let end = end.min(lower.len());
             let tag_lower = &lower[pos..end];
             let tag_original = &original[pos..end];
-            let name = attr_value(tag_lower, tag_original, "name").or_else(|| attr_value(tag_lower, tag_original, "id"));
+            let control_type = attr_value(tag_lower, tag_original, "type");
+            if control_type.as_deref().is_some_and(|value| value.eq_ignore_ascii_case("hidden")) {
+                cursor = end.max(after);
+                continue;
+            }
+            let name = attr_value(tag_lower, tag_original, "name")
+                .or_else(|| attr_value(tag_lower, tag_original, "id"))
+                .filter(|name| !secret_shaped_text(name));
             controls.insert(
                 name.map(|name| format!("{kind}:{name}"))
                     .unwrap_or_else(|| kind.to_string()),
@@ -599,10 +674,11 @@ fn extract_serialization(text: &str) -> BTreeSet<String> {
 }
 
 fn structural_facts(text: &str) -> StructuralFacts {
-    let lower = text.to_ascii_lowercase();
-    let controls = extract_controls(&lower, text);
+    let uncommented = strip_comments(text);
+    let lower = uncommented.to_ascii_lowercase();
+    let controls = extract_controls(&lower, &uncommented);
     StructuralFacts {
-        visible_tokens: visible_ui_tokens(text),
+        visible_tokens: visible_ui_tokens(&uncommented),
         events: extract_events(&lower, &controls),
         controls,
         serialization: extract_serialization(text),
@@ -922,6 +998,21 @@ runField.onchange = () => {};
     fn control_names_preserve_camel_case_for_token_matching() {
         let facts = structural_facts(r#"<label>Run <select name="runId"></select></label>"#);
         assert!(facts.controls.contains("select:runId"));
+    }
+
+    #[test]
+    fn structural_facts_ignore_commented_hidden_and_secret_shaped_controls() {
+        let facts = structural_facts(r#"
+// <input name="apiToken">
+/* <select name="sk-live-secret"></select> */
+const hidden = `<input type="hidden" name="apiToken">`;
+const visible = `<select name="run"></select>`;
+"#);
+        assert!(facts.controls.contains("select:run"), "{facts:?}");
+        let rendered = format!("{facts:?}");
+        for forbidden in ["apiToken", "apitoken", "sk-live-secret"] {
+            assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
+        }
     }
 
     #[test]
