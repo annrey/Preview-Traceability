@@ -74,7 +74,7 @@ Record per task, in a structured file under `docs/reviews/` named `YYYY-MM-DD-hu
 
 ## 7. Decision rules
 
-- **V1 timing evidence is positive** when at least two reviewers reach the primary outcome within ten minutes on both arms, with wrong confirmations at zero or near-zero. The ranker comparison then informs, but does not gate, the ten-minute criterion.
+- **V1 timing evidence is positive** when at least two reviewers reach **both** outcomes — the confirmed link and the validated finding — within a combined ten minutes measured from clock start, on both arms, with wrong confirmations at zero or near-zero. This matches the first-authoring slice in rpd-review: confirmation and marking share one ten-minute window from opening the inputs. The ranker comparison then informs, but does not gate, the ten-minute criterion.
 - **Ranker value is positive** when the with-ranker arm shows materially lower median time or fewer corrections than the without-ranker arm. If arms are indistinguishable, that is a finding against further ranker investment — simplify instead.
 - **Any wrong confirmation that survives to the finding** is a protocol-level failure of the trust boundary, regardless of time. Investigate before further timing runs.
 - Failure patterns, not just times, decide the next prototype slice: candidates never inspected → ergonomics/summary problem; correct candidate absent → recall problem; correct candidate present but rejected → explanation/provenance problem.
