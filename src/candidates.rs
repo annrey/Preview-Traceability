@@ -613,7 +613,28 @@ pub fn apply_candidate_edges(
         if let Some(id) = node["id"].as_str() {
             if let Some(existing) = existing_nodes.get(id) {
                 if *existing != node {
-                    return Err(format!("scan node {id} conflicts with an existing artifact node"));
+                    let mut existing_without_scan = existing.clone();
+                    let mut node_without_scan = node.clone();
+                    existing_without_scan.as_object_mut().map(|object| object.remove("pluginData"));
+                    node_without_scan.as_object_mut().map(|object| object.remove("pluginData"));
+                    if existing_without_scan != node_without_scan {
+                        return Err(format!("scan node {id} conflicts with an existing artifact node"));
+                    }
+                    let Some(existing_node) = nodes.iter_mut().find(|existing_node| existing_node["id"].as_str() == Some(id)) else {
+                        return Err(format!("scan node {id} changed while merging scan metadata"));
+                    };
+                    let object = existing_node.as_object_mut().ok_or_else(|| format!("scan node {id} must be an object"))?;
+                    let mut merged = serde_json::Map::new();
+                    if let Some(existing_data) = object.get("pluginData").and_then(Value::as_object) {
+                        for (key, value) in existing_data {
+                            if !key.starts_with("scan.") { merged.insert(key.clone(), value.clone()); }
+                        }
+                    }
+                    if let Some(scan_data) = node["pluginData"].as_object() {
+                        for (key, value) in scan_data { merged.insert(key.clone(), value.clone()); }
+                    }
+                    if merged.is_empty() { object.remove("pluginData"); } else { object.insert("pluginData".into(), Value::Object(merged)); }
+                    existing_nodes.insert(id.to_string(), existing_node.clone());
                 }
             } else {
                 existing_nodes.insert(id.to_string(), node.clone());
@@ -1084,6 +1105,18 @@ mod tests {
         let draft_edge=edges.iter().find(|e|e["from"]=="target:draft" && e["to"]=="module:a").unwrap();
         assert_eq!(draft_edge["confirmation"]["state"],"unresolved");
         assert!(draft_edge["confirmation"]["note"].as_str().unwrap().contains("another visible object"));
+    }
+
+    #[test]
+    fn refreshed_scan_metadata_does_not_block_legacy_draft_reranking() {
+        let mut artifact=artifact_value();
+        artifact["versions"][0]["nodes"].as_array_mut().unwrap().push(json!({"id":"module:a","kind":"service","label":"alpha","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}]}));
+        let mut scan=scan_value();
+        scan["versions"][0]["nodes"][0]["pluginData"]=json!({"scan.extractor":"typescript-static-v1","scan.controls":"select:run"});
+        apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
+        let nodes=artifact["versions"][0]["nodes"].as_array().unwrap();
+        let module=nodes.iter().find(|node| node["id"]=="module:a").unwrap();
+        assert_eq!(module["pluginData"]["scan.extractor"],"typescript-static-v1");
     }
 
     #[test]
