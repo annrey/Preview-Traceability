@@ -1,0 +1,60 @@
+{
+  "status": "measured",
+  "model": "AllMiniLML6V2Q",
+  "modelRevision": "751bff37182d3f1213fa05d7196b954e230abad9",
+  "precisionAt3": 0.3333333333333333,
+  "hitRateAt3": 1,
+  "correctSuggestions": 2,
+  "candidateSuggestions": 6,
+  "objectsMeasured": 2,
+  "perObject": {
+    "target:review-draft": {
+      "expectedSource": "module:src/reviewDraft.ts",
+      "rank": 1,
+      "top": [
+        {
+          "id": "module:src/reviewDraft.ts",
+          "score": 0.4697275757789612,
+          "state": "unresolved"
+        },
+        {
+          "id": "module:src/reviewReady.ts",
+          "score": 0.46082818508148193,
+          "state": "unresolved"
+        },
+        {
+          "id": "module:src/orderQueue.ts",
+          "score": 0.25367239117622375,
+          "state": "unresolved"
+        }
+      ]
+    },
+    "target:review-ready": {
+      "expectedSource": "module:src/reviewReady.ts",
+      "rank": 1,
+      "top": [
+        {
+          "id": "module:src/reviewReady.ts",
+          "score": 0.473580926656723,
+          "state": "candidate"
+        },
+        {
+          "id": "module:src/reviewDraft.ts",
+          "score": 0.44339650869369507,
+          "state": "unresolved"
+        },
+        {
+          "id": "module:src/orderDetails.ts",
+          "score": 0.3481701910495758,
+          "state": "unresolved"
+        }
+      ]
+    }
+  },
+  "negativeCases": {
+    "sameLabel": "no confident wrong mappings",
+    "renamedSource": "all reviewer-visible candidates unresolved or stale",
+    "wrongRevision": "stale",
+    "trustBoundary": "impact separates candidates, path stays inferred_only, and review preserves inferred/confirmation metadata"
+  }
+}

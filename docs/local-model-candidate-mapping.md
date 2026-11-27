@@ -1,6 +1,6 @@
 # Local small-model candidate mapping
 
-Status: research finding and prototype direction. This is the current milestone target toward V1 (minutes to first value). Nothing on this page is implemented; it records what we learned and what the prototype must prove.
+Status: synthetic prototype implemented, with one directional dogfooding proof. The local ranker now generates reviewable candidate drafts for the milestone fixture. An isolated AI reviewer proxy completed one real UI-regression mapping in 3m20s, but human fresh-reviewer timing and independent real-project proof remain open. This page records what we learned, what was built, and what the evidence does and does not prove.
 
 ## 1. Finding: how cognee builds graphs with local small models
 
@@ -40,16 +40,44 @@ The first prototype is a **local candidate ranker**, not a knowledge graph:
 4. Candidates are written to the draft bundle as `inferred` edges only. Multiple high-scoring candidates for one object produce an unresolved state, not a silent choice.
 5. The pipeline runs locally with no network calls and no target execution, consistent with the non-invasive boundary.
 
-## 5. Acceptance for this milestone
+
+## 5. Implemented prototype evidence
+
+The implementation uses the Rust [fastembed-rs](https://github.com/Anush008/fastembed-rs) 7.8.0 crate with `AllMiniLML6V2Q` (384-dimensional embeddings), recording the pinned cached Hugging Face revision `751bff37182d3f1213fa05d7196b954e230abad9` in candidate provenance. `preview-provenance cache-candidate-model` is the only command permitted to download model files, and its explicit cache directory remains authoritative even when `HF_HOME` is set; `map-candidates` loads the cached ONNX/tokenizer files through fastembed's user-defined local loader, has no hub download path, and refuses to run when the explicit cache is missing or incomplete. The cache command validates the model by opening it and removes/redownloads only this model repository if a corrupt cache hit is detected. A populated cache is about 23 MiB in the development measurement.
+
+```sh
+preview-provenance cache-candidate-model [--cache-dir <dir>]
+preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
+preview-provenance check-mapping-proof <bundle> <snapshot> <object> [--finding <finding.json>]
+preview-provenance record-candidate-decision <ledger.json> <bundle> <snapshot> <object> <source> --decision confirmed|rejected [--note <text>]
+node tests/candidate-mapping-acceptance.mjs
+```
+
+`map-candidates` prints a draft bundle accepted by `validate` by default. With `--out <path>` it writes that bundle atomically instead; with `--format summary` it prints only a compact candidate table without capture bytes. `check-mapping-proof` answers the candidate-proof question directly (exactly one provenance-bearing confirmed source edge plus optional digest-verified finding), and `record-candidate-decision` keeps accepted/rejected reviewer judgments in a structured local ledger without mutating the bundle. It copies scan module nodes, adds only `inferred` candidate edges, and records extractor, extractor version, model, canonical input digest, score, and matched sketch fields in `mappingCandidate` metadata. It does not execute or modify source files and never confirms a link.
+
+Measured synthetic evidence is preserved in [precision/negative-case output](reviews/2026-11-26-local-candidate-ranker-measurement.json) and [machine-floor timing](reviews/2026-11-26-local-candidate-ranker-timing.json):
+
+- precision@3 was **0.333 (2 correct suggestions / 6 returned suggestions)** on the small synthetic eight-module fixture; hit-rate@3 was **1.0 (2/2 objects)** because each measured object had its correct source in the top three;
+- the correct same-label controls were ranked first, but the close alternatives stayed `unresolved`;
+- a renamed correct source produced only `unresolved` or `stale` reviewer-visible candidates rather than a confident wrong mapping;
+- a wrong-revision anchor was `stale`;
+- impact traversal kept the candidate outside confirmed dependents;
+- warm-cache model generation measured about **0.301 seconds median**, so local generation is unlikely to dominate the ten-minute budget on this small fixture.
+
+These results do **not** establish real-project precision or fresh-reviewer minutes saved. The timing file is explicitly a machine floor, not a human timing study.
+
+A directional dogfooding proof is recorded in [candidate-ranker real-project proof and Craft Anything comparison](reviews/2026-11-26-candidate-real-project-proof.md). In that exercise, the target was this repository's own web UI at a real pre-fix revision. The isolated AI reviewer proxy reached the correct module in **3m20s** and produced exactly one confirmed symptom-to-source edge plus a digest-validated finding. The correct module ranked **fourth** (score 0.177979), below a semantic false positive, so the exercise strengthens the case for compact candidate summaries and structural ranking signals rather than proving high precision. It does not close the human fresh-reviewer or independent real-project gates.
+
+## 6. Acceptance for this milestone
 
 The milestone closes when the prototype demonstrates, on synthetic fixtures:
 
 - **Precision, not volume.** Measure precision@3 of the candidate ranking against hand-confirmed mappings. The success metric is reviewer time saved and corrections needed — not the number of edges generated.
 - **Negative cases stay negative.** Two same-label controls (the existing Review fixture), a renamed source file, and a wrong-revision anchor must surface as unresolved or stale, never as confident wrong mappings.
 - **The trust boundary holds in output.** Every model-generated edge carries `inferred` plus extractor provenance; `review`, path queries, and impact traversal treat them exactly like today's unconfirmed scan output.
-- **Timing signal for V1.** A first timing measurement of reviewer minutes from selected capture/source input to a confirmed symptom-to-source link, with and without the ranker, informs the ten-minute V1 budget.
+- **Timing signal for V1.** A first AI-proxy timing measurement exists (3m20s on one dogfooding case), but the milestone still needs unfamiliar human timing from selected capture/source input to a confirmed symptom-to-source link, with and without the ranker, before it can inform the ten-minute V1 budget as reviewer evidence.
 
-## 6. Non-goals for the prototype
+## 7. Non-goals for the prototype
 
 - No vector store, no graph database, no persistent memory across projects.
 - No fine-tuning. If a small off-the-shelf model cannot produce useful candidates, that is a milestone finding, not a prompt to train one.

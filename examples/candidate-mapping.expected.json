@@ -1,0 +1,21 @@
+{
+  "snapshot": "captured-orders-v1",
+  "scanSnapshot": "candidate-scan",
+  "top": 3,
+  "mappings": {
+    "target:review-draft": "module:src/reviewDraft.ts",
+    "target:review-ready": "module:src/reviewReady.ts"
+  },
+  "negativeCases": {
+    "sameLabel": ["target:review-draft", "target:review-ready"],
+    "renamedSource": {
+      "object": "target:review-draft",
+      "original": "module:src/reviewDraft.ts",
+      "renamed": "module:src/workflowEntry.ts"
+    },
+    "wrongRevision": {
+      "object": "target:review-draft",
+      "source": "module:src/reviewDraft.ts"
+    }
+  }
+}
