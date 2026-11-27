@@ -543,7 +543,7 @@ fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> 
 
 fn extract_serialization(text: &str) -> BTreeSet<String> {
     let redacted = redacted_code(text);
-    let lower = redacted.to_lowercase();
+    let lower = redacted.to_ascii_lowercase();
     let mut out = BTreeSet::new();
     let mut positions = Vec::new();
     for needle in [
@@ -883,6 +883,13 @@ const payload = serializeFinding("secretInternalValue");
         for forbidden in ["sk-live-secret-token", "secretInternalValue", "secretinternal", "live"] {
             assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
         }
+    }
+
+    #[test]
+    fn unicode_before_serialization_code_does_not_break_fact_extraction() {
+        let text = format!("{} function serializeFinding(input) {{ return JSON.stringify(input); }}", "İ".repeat(300));
+        let facts = structural_facts(&text);
+        assert!(facts.serialization.contains("finding"));
     }
 
     #[test]
