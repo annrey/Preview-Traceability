@@ -443,6 +443,39 @@ fn strip_comments(text: &str) -> String {
     out
 }
 
+fn add_visible_fragment(out: &mut BTreeSet<String>, bytes: &[u8]) {
+    let Ok(fragment) = std::str::from_utf8(bytes) else { return };
+    let fragment = fragment.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | ';')
+    });
+    if !fragment.is_empty()
+        && fragment.chars().count() <= 160
+        && fragment.chars().any(|c| c.is_alphabetic())
+        && !secret_shaped_text(fragment)
+        && !fragment.contains("=>")
+        && !fragment.contains('=')
+    {
+        out.extend(source_tokens(fragment).into_iter().filter(|token| keep_fact_token(token)));
+    }
+}
+
+fn skip_balanced_expression(bytes: &[u8], start: usize) -> usize {
+    let mut depth = 0usize;
+    let mut index = start;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 { return index + 1 }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    index
+}
+
 fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
     let bytes = text.as_bytes();
     let mut out = BTreeSet::new();
@@ -458,32 +491,19 @@ fn visible_ui_tokens(text: &str) -> BTreeSet<String> {
             }
             b'>' if inside_tag => {
                 inside_tag = false;
-                let start = index + 1;
-                let mut end = start;
-                while end < bytes.len() && !matches!(bytes[end], b'<' | b'{') {
-                    end += 1;
-                }
-                if end != start {
-                    if let Ok(fragment) = std::str::from_utf8(&bytes[start..end]) {
-                        let fragment = fragment.trim_matches(|c: char| {
-                            c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | ';')
-                        });
-                        if !fragment.is_empty()
-                            && fragment.chars().count() <= 160
-                            && fragment.chars().any(|c| c.is_alphabetic())
-                            && !secret_shaped_text(fragment)
-                            && !fragment.contains("=>")
-                            && !fragment.contains('=')
-                        {
-                            out.extend(
-                                source_tokens(fragment)
-                                    .into_iter()
-                                    .filter(|token| keep_fact_token(token)),
-                            );
-                        }
+                let mut segment_start = index + 1;
+                let mut cursor = segment_start;
+                while cursor < bytes.len() && bytes[cursor] != b'<' {
+                    if bytes[cursor] == b'{' {
+                        add_visible_fragment(&mut out, &bytes[segment_start..cursor]);
+                        cursor = skip_balanced_expression(bytes, cursor);
+                        segment_start = cursor;
+                    } else {
+                        cursor += 1;
                     }
                 }
-                index = end;
+                add_visible_fragment(&mut out, &bytes[segment_start..cursor]);
+                index = cursor;
                 continue;
             }
             _ => {}
@@ -1013,6 +1033,12 @@ const visible = `<select name="run"></select>`;
         for forbidden in ["apiToken", "apitoken", "sk-live-secret"] {
             assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
         }
+    }
+
+    #[test]
+    fn visible_text_after_jsx_expressions_is_extracted() {
+        let facts = structural_facts(r#"const button = <button>{icon}Save</button>;"#);
+        assert!(facts.visible_tokens.contains("save"), "{facts:?}");
     }
 
     #[test]
