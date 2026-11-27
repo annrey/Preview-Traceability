@@ -639,7 +639,7 @@ pub fn apply_candidate_edges(
                     if let Some(scan_data) = node["pluginData"].as_object() {
                         for (key, value) in scan_data { merged.insert(key.clone(), value.clone()); }
                     }
-                    if merged.is_empty() { object.remove("pluginData"); } else { object.insert("pluginData".into(), Value::Object(merged)); }
+                    if merged.is_empty() { object.remove("pluginData"); } else if merged.len() <= 50 { object.insert("pluginData".into(), Value::Object(merged)); }
                     existing_nodes.insert(id.to_string(), existing_node.clone());
                 }
             } else {
@@ -1228,6 +1228,17 @@ mod tests {
         let nodes=artifact["versions"][0]["nodes"].as_array().unwrap();
         let module=nodes.iter().find(|node| node["id"]=="module:a").unwrap();
         assert_eq!(module["pluginData"]["scan.extractor"],"typescript-static-v1");
+    }
+
+    #[test]
+    fn scan_metadata_refresh_preserves_plugin_data_entry_limits() {
+        let mut artifact=artifact_value();
+        let data=(0..50).map(|index| (format!("adapter.a{index:02}"),json!("x"))).collect::<serde_json::Map<_,_>>();
+        artifact["versions"][0]["nodes"].as_array_mut().unwrap().push(json!({"id":"module:a","kind":"service","label":"alpha","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}],"pluginData":data}));
+        let mut scan=scan_value();
+        scan["versions"][0]["nodes"][0]["pluginData"]=json!({"scan.extractor":"typescript-static-v1","scan.controls":"select:run"});
+        apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
+        crate::validate(&serde_json::to_vec(&artifact).unwrap()).unwrap();
     }
 
     #[test]
