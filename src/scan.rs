@@ -315,12 +315,13 @@ fn redacted_code(text: &str) -> String {
     while let Some(c) = chars.next() {
         match state {
             State::Normal => {
-                if c == '/' && chars.peek() == Some(&'/') {
+                let comment_context = !matches!(out.chars().last(), Some(':') | Some('[') | Some('/'));
+                if comment_context && c == '/' && chars.peek() == Some(&'/') {
                     chars.next();
                     out.push(' ');
                     out.push(' ');
                     state = State::LineComment;
-                } else if c == '/' && chars.peek() == Some(&'*') {
+                } else if comment_context && c == '/' && chars.peek() == Some(&'*') {
                     chars.next();
                     out.push(' ');
                     out.push(' ');
@@ -384,12 +385,13 @@ fn strip_comments(text: &str) -> String {
     while let Some(c) = chars.next() {
         match state {
             State::Normal => {
-                if c == '/' && chars.peek() == Some(&'/') {
+                let comment_context = !matches!(out.chars().last(), Some(':') | Some('[') | Some('/'));
+                if comment_context && c == '/' && chars.peek() == Some(&'/') {
                     chars.next();
                     out.push(' ');
                     out.push(' ');
                     state = State::LineComment;
-                } else if c == '/' && chars.peek() == Some(&'*') {
+                } else if comment_context && c == '/' && chars.peek() == Some(&'*') {
                     chars.next();
                     out.push(' ');
                     out.push(' ');
@@ -1044,6 +1046,15 @@ runField.onchange = () => {};
     fn control_names_preserve_camel_case_for_token_matching() {
         let facts = structural_facts(r#"<label>Run <select name="runId"></select></label>"#);
         assert!(facts.controls.contains("select:runId"));
+    }
+
+    #[test]
+    fn comment_stripping_does_not_erase_regexes_or_visible_urls() {
+        let facts = structural_facts(r#"
+const pattern = /[/*]/;
+const markup = `<a>https://example.test</a><select name="run"></select>`;
+"#);
+        assert!(facts.controls.contains("select:run"), "{facts:?}");
     }
 
     #[test]
