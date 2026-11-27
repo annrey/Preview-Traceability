@@ -251,7 +251,8 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
     }
 
     let controls = comma_values(source.controls.as_deref());
-    let mut best_control: Option<(f32, String, Option<String>)> = None;
+    let events = comma_values(source.events.as_deref());
+    let mut best_control: Option<(f32, f32)> = None;
     for control in &controls {
         let mut parts = control.splitn(2, ':');
         let kind = parts.next().unwrap_or("");
@@ -265,20 +266,9 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
                 ownership += 0.04;
             }
         }
-        if ownership > 0.0 && best_control.as_ref().is_none_or(|(best, _, _)| ownership > *best) {
-            best_control = Some((ownership, kind.to_string(), name.map(str::to_string)));
-        }
-    }
-    let control_score = best_control.as_ref().map(|(ownership, _, _)| *ownership).unwrap_or(0.0);
-    if control_score > 0.0 {
-        score += control_score;
-        fields.push("structure:controlOwnership".to_string());
-    }
-
-    let events = comma_values(source.events.as_deref());
-    if let Some((_, kind, name)) = best_control {
+        if ownership == 0.0 { continue }
         let mut expected_events = BTreeSet::new();
-        match kind.as_str() {
+        match kind {
             "select" => { expected_events.insert("change"); }
             "button" => { expected_events.insert("click"); }
             "input" | "textarea" => {
@@ -292,17 +282,27 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
             if events.contains(expected) {
                 event_score += 0.06;
             }
-            if let Some(control_name) = &name {
+            if let Some(control_name) = name {
                 if events.contains(&format!("{expected}:{control_name}")) {
                     event_score += 0.02;
                 }
             }
         }
         event_score = event_score.min(0.08);
-        if event_score > 0.0 {
-            score += event_score;
-            fields.push("structure:eventOwnership".to_string());
+        let total = ownership + event_score;
+        if best_control.as_ref().is_none_or(|(best_ownership, best_event)| total > best_ownership + best_event) {
+            best_control = Some((ownership, event_score));
         }
+    }
+    let control_score = best_control.as_ref().map(|(ownership, _)| *ownership).unwrap_or(0.0);
+    if control_score > 0.0 {
+        score += control_score;
+        fields.push("structure:controlOwnership".to_string());
+    }
+    let event_score = best_control.as_ref().map(|(_, event_score)| *event_score).unwrap_or(0.0);
+    if event_score > 0.0 {
+        score += event_score;
+        fields.push("structure:eventOwnership".to_string());
     }
 
     if let Some(serialization) = source.serialization.as_deref() {
@@ -328,8 +328,9 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
 
 const MAX_STRUCTURAL_SCORE: f32 = 0.40;
 
-fn hybrid_score(cosine_score: f32, structural: f32, has_structural_facts: bool) -> f32 {
-    if !has_structural_facts { return cosine_score.clamp(-1.0, 1.0) }
+fn hybrid_score(cosine_score: f32, structural: f32, has_structural_facts: bool, structural_scale: bool) -> f32 {
+    if !structural_scale { return cosine_score.clamp(-1.0, 1.0) }
+    let structural = if has_structural_facts { structural } else { 0.0 };
     ((cosine_score.max(0.0) + structural) / (1.0 + MAX_STRUCTURAL_SCORE)).clamp(-1.0, 1.0)
 }
 
@@ -368,10 +369,11 @@ pub fn rank_candidates(
     let scores: Vec<Vec<f32>> = object_vectors.iter().map(|object_vector| {
         source_vectors.iter().map(|source_vector| cosine(object_vector, source_vector)).collect()
     }).collect();
+    let structural_scale = sources.iter().any(has_structural_facts);
     let final_scores: Vec<Vec<f32>> = artifacts.iter().enumerate().map(|(object_index, object)| {
         sources.iter().enumerate().map(|(source_index, source)| {
             let (structural, _) = structural_score(object, source);
-            hybrid_score(scores[object_index][source_index], structural, has_structural_facts(source))
+            hybrid_score(scores[object_index][source_index], structural, has_structural_facts(source), structural_scale)
         }).collect()
     }).collect();
 
@@ -844,6 +846,20 @@ mod tests {
     }
 
     #[test]
+    fn mixed_scans_use_one_score_scale_so_factless_modules_do_not_bury_ui_owners() {
+        let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
+        let source=|node:&str,visible:Option<&str>| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            visible_text:visible.map(str::to_string),controls:visible.map(|_| "select:alpha".to_string()),events:visible.map(|_| "change,change:alpha".to_string()),..Default::default()
+        };
+        let sources=vec![source("owner",Some("alpha")),source("factless",None)];
+        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let owner=ranked.iter().find(|candidate| candidate.source_node_id=="owner").unwrap();
+        let factless=ranked.iter().find(|candidate| candidate.source_node_id=="factless").unwrap();
+        assert!(owner.score > factless.score, "owner {owner:?} factless {factless:?}");
+    }
+
+    #[test]
     fn structure_alone_stays_below_the_candidate_threshold_without_embedding_support() {
         let artifacts = vec![ArtifactObject{node_id:"target:alpha".into(),label:"alpha selector".into(),context_label:None,description:Some("select alpha".into())}];
         let source=SourceSymbol{
@@ -951,6 +967,23 @@ mod tests {
         let named=ranked.iter().find(|candidate| candidate.source_node_id=="named").unwrap();
         let generic=ranked.iter().find(|candidate| candidate.source_node_id=="generic").unwrap();
         assert!(named.score > generic.score, "named {named:?} generic {generic:?}");
+    }
+
+    #[test]
+    fn tied_controls_keep_the_matching_named_handler_credit() {
+        let artifacts = vec![ArtifactObject{
+            node_id:"target:run".into(),label:"Run selector".into(),context_label:None,
+            description:Some("select the current run".into()),
+        }];
+        let source=|node:&str,controls:&str| SourceSymbol{
+            node_id:node.into(),label:node.into(),context_label:None,description:None,path:format!("{node}.ts"),symbol:node.into(),language:None,revision:Some("scan".into()),
+            controls:Some(controls.into()),events:Some("change,change:runName".into()),..Default::default()
+        };
+        let sources=vec![source("tied","select:runId,select:runName"),source("sole","select:runName")];
+        let ranked=rank_candidates(&mut HalfEmbedder,&artifacts,&sources,2).unwrap();
+        let tied=ranked.iter().find(|candidate| candidate.source_node_id=="tied").unwrap();
+        let sole=ranked.iter().find(|candidate| candidate.source_node_id=="sole").unwrap();
+        assert!((tied.score - sole.score).abs() < 0.000001, "tied {tied:?} sole {sole:?}");
     }
 
     #[test]
