@@ -50,12 +50,12 @@
     }
   },
   "current": {
-    "cliRevision": "43ca4bf72c16b284501220b0ba6073a35cd14649",
+    "cliRevision": "14b4869e6b9be9d661654a85cae621030286174f",
     "scanExtractor": "typescript-static-v1",
-    "inputDigest": "4092916554f9c974804b7ccffa58b41d23cb921cdf71d4ee618c45ea7f095c07",
+    "inputDigest": "30c3727ff2d91a24c67a13e0d455d273a60d65343e9f256cffedcaeddf735e23",
     "correctModule": {
       "rank": 1,
-      "score": 0.5866551399230957,
+      "score": 0.3904680013656616,
       "state": "candidate",
       "matchedFields": [
         "contextLabel<->label",
@@ -69,8 +69,8 @@
       ]
     },
     "semanticFalsePositive": {
-      "rank": 7,
-      "score": 0.25228351354599,
+      "rank": 8,
+      "score": 0.15163108706474304,
       "state": "unresolved",
       "matchedFields": [
         "structure:dependencyDirection",
@@ -78,10 +78,14 @@
       ]
     },
     "topFalsePositive": {
-      "sourceNodeId": "module:finding-store.ts",
+      "sourceNodeId": "module:finding.ts",
       "rank": 2,
-      "score": 0.3023734390735626,
+      "score": 0.22321559488773346,
       "state": "unresolved"
+    },
+    "ranker": {
+      "name": "structural-hybrid",
+      "version": "1"
     }
   },
   "comparison": {
@@ -89,13 +93,13 @@
     "correctRankAfter": 1,
     "correctRankPositionsMovedUp": 4,
     "correctScoreBefore": 0.1866551637649536,
-    "correctScoreAfter": 0.5866551399230957,
+    "correctScoreAfter": 0.3904680013656616,
     "semanticFalsePositiveRankBefore": 4,
-    "semanticFalsePositiveRankAfter": 7,
+    "semanticFalsePositiveRankAfter": 8,
     "semanticFalsePositiveOutranksCorrectAfter": false,
     "correctModuleMovedUp": true
   },
-  "structuralRanking": "Hybrid ranking adds bounded visible-text, control-ownership, event-ownership, serialization-overlap, and dependency-direction signals to the non-negative local embedding score. Scan bundles without structural facts keep ordinary cosine ordering. All output remains inferred candidate ordering only.",
+  "structuralRanking": "Hybrid ranking normalizes the non-negative local embedding score plus bounded visible-text, control-ownership, event-ownership, serialization-overlap, and dependency-direction signals by the maximum structural contribution. Scan bundles without structural facts keep ordinary cosine ordering. All output remains inferred candidate ordering only.",
   "limitations": [
     "single reconstructed object and one target repository revision",
     "local real source tree was scanned read-only but source and capture bytes are not committed",
