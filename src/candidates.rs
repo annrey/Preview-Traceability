@@ -329,7 +329,7 @@ fn structural_score(object: &ArtifactObject, source: &SourceSymbol) -> (f32, Vec
 fn hybrid_score(cosine_score: f32, structural: f32, has_structural_facts: bool) -> f32 {
     if !has_structural_facts { return cosine_score.clamp(-1.0, 1.0) }
     if cosine_score <= 0.0 { return cosine_score.clamp(-1.0, 1.0) }
-    (cosine_score + structural * (1.0 - cosine_score)).clamp(-1.0, 1.0)
+    (cosine_score + structural * cosine_score.sqrt() * (1.0 - cosine_score)).clamp(-1.0, 1.0)
 }
 
 fn has_structural_facts(source: &SourceSymbol) -> bool {
@@ -451,7 +451,7 @@ pub const CANDIDATE_MODEL: &str = "AllMiniLML6V2Q";
 pub const CANDIDATE_MODEL_REVISION: &str = "751bff37182d3f1213fa05d7196b954e230abad9";
 pub const CANDIDATE_EXTRACTOR_VERSION: &str = "7.8.0";
 pub const CANDIDATE_RANKER: &str = "structural-hybrid";
-pub const CANDIDATE_RANKER_VERSION: &str = "2";
+pub const CANDIDATE_RANKER_VERSION: &str = "3";
 
 pub fn candidate_model_cache_root(explicit: Option<&str>) -> std::path::PathBuf {
     explicit.map(std::path::PathBuf::from).unwrap_or_else(|| {
