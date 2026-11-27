@@ -50,13 +50,13 @@
     }
   },
   "current": {
-    "cliRevision": "e1f703614663f0ef84f84299169f7bde49c266f7",
+    "cliRevision": "896cc02613afa17de5889244562adbf92adf6b23",
     "scanExtractor": "typescript-static-v1",
     "inputDigest": "7f2c609d744a50cc27e1bb5d216a74b57d760c5fcbe1c2956b634dffdbb3f509",
     "correctModule": {
       "rank": 1,
-      "score": 0.5119931101799011,
-      "state": "candidate",
+      "score": 0.3272128701210022,
+      "state": "unresolved",
       "matchedFields": [
         "contextLabel<->label",
         "contextLabel<->path",
@@ -69,8 +69,8 @@
       ]
     },
     "semanticFalsePositive": {
-      "rank": 8,
-      "score": 0.24074651300907135,
+      "rank": 6,
+      "score": 0.2135346233844757,
       "state": "unresolved",
       "matchedFields": [
         "structure:dependencyDirection",
@@ -78,14 +78,14 @@
       ]
     },
     "topFalsePositive": {
-      "sourceNodeId": "module:finding.ts",
+      "sourceNodeId": "module:views/capture-panel.ts",
       "rank": 2,
-      "score": 0.28877657651901245,
+      "score": 0.2572873532772064,
       "state": "unresolved"
     },
     "ranker": {
       "name": "structural-hybrid",
-      "version": "3"
+      "version": "4"
     }
   },
   "comparison": {
@@ -93,9 +93,9 @@
     "correctRankAfter": 1,
     "correctRankPositionsMovedUp": 4,
     "correctScoreBefore": 0.1866551637649536,
-    "correctScoreAfter": 0.5119931101799011,
+    "correctScoreAfter": 0.3272128701210022,
     "semanticFalsePositiveRankBefore": 4,
-    "semanticFalsePositiveRankAfter": 8,
+    "semanticFalsePositiveRankAfter": 6,
     "semanticFalsePositiveOutranksCorrectAfter": false,
     "correctModuleMovedUp": true
   },
