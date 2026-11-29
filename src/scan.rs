@@ -22,82 +22,109 @@ const SKIP_DIRS: [&str; 9] = [
     ".cache",
 ];
 
+struct ParsedSource {
+    tree: tree_sitter::Tree,
+}
+
+fn parse_source(text: &str, tsx: bool) -> Result<ParsedSource, String> {
+    let mut parser = tree_sitter::Parser::new();
+    let language = if tsx {
+        tree_sitter_typescript::LANGUAGE_TSX
+    } else {
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT
+    };
+    parser
+        .set_language(&language.into())
+        .map_err(|error| format!("cannot load tree-sitter TypeScript grammar: {error}"))?;
+    let tree = parser
+        .parse(text, None)
+        .ok_or_else(|| "tree-sitter produced no parse tree".to_string())?;
+    Ok(ParsedSource { tree })
+}
+
+fn node_text<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> &'a str {
+    node.utf8_text(source.as_bytes()).unwrap_or("")
+}
+
+fn static_string_content(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if node.kind() != "string" {
+        return None;
+    }
+    let raw = node_text(node, source);
+    if raw.len() < 2 {
+        return None;
+    }
+    let quote = raw.as_bytes()[0];
+    if !matches!(quote, b'\'' | b'"') || raw.as_bytes()[raw.len() - 1] != quote {
+        return None;
+    }
+    let inner = &raw[1..raw.len() - 1];
+    // Escaped module specifiers are rare and easy to misread; treating them
+    // as non-static is safer than inventing a path the runtime may not use.
+    if inner.contains('\\') {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
+fn first_static_string_argument(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    let arguments = node.child_by_field_name("arguments")?;
+    if arguments.kind() != "arguments" {
+        return None;
+    }
+    let mut cursor = arguments.walk();
+    let first = arguments.named_children(&mut cursor).next()?;
+    static_string_content(first, source)
+}
+
+fn push_relative_spec(specs: &mut Vec<String>, spec: String) {
+    if spec.starts_with("./") || spec.starts_with("../") {
+        specs.push(spec);
+    }
+}
+
+fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<String> {
+    let mut specs = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "import_statement" | "export_statement" => {
+                if let Some(source_node) = node.child_by_field_name("source") {
+                    if let Some(spec) = static_string_content(source_node, source) {
+                        push_relative_spec(&mut specs, spec);
+                    }
+                }
+            }
+            "call_expression" => {
+                if let Some(function) = node.child_by_field_name("function") {
+                    let is_import = function.kind() == "import";
+                    let is_require = function.kind() == "identifier" && node_text(function, source) == "require";
+                    if is_import || is_require {
+                        if let Some(spec) = first_static_string_argument(node, source) {
+                            push_relative_spec(&mut specs, spec);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.named_children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    specs
+}
+
 /// Extract import specifiers from one source file's text. Only static and
 /// dynamic imports plus requires of relative paths produce links — bare
 /// package specifiers name external dependencies, not project structure.
 pub fn import_specifiers(text: &str) -> Vec<String> {
-    let mut specs = Vec::new();
-    // One pass up front: first `//` byte offset per line, so the per-specifier
-    // comment check is a constant lookup instead of a growing prefix scan
-    // (a generated barrel on one line would otherwise scan quadratically).
-    let mut line_comment_at: Vec<(usize, usize)> = Vec::new();
-    let mut line_start = 0usize;
-    let mut first_comment: Option<usize> = None;
-    let mut pos = 0usize;
-    let raw = text.as_bytes();
-    while pos < raw.len() {
-        if raw[pos] == b'\n' {
-            if let Some(at) = first_comment {
-                line_comment_at.push((line_start, at));
-            }
-            line_start = pos + 1;
-            first_comment = None;
-        } else if first_comment.is_none() && raw[pos] == b'/' && raw.get(pos + 1) == Some(&b'/') {
-            first_comment = Some(pos);
-        }
-        pos += 1;
-    }
-    if let Some(at) = first_comment {
-        line_comment_at.push((line_start, at));
-    }
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    while i < len {
-        // Scan for quote characters; look backwards for the keyword shapes
-        // that introduce a specifier: `from`, `require(`, `import(`, or a
-        // bare `import` statement opener.
-        if matches!(bytes[i], b'\'' | b'"' | b'`') {
-            let quote = bytes[i];
-            if let Some(end) = text[i + 1..].find(quote as char) {
-                let spec = &text[i + 1..i + 1 + end];
-                if spec.starts_with("./") || spec.starts_with("../") {
-                    let before = text[..i].trim_end();
-                    // Whitespace-tolerant: `import ('./x')` links exactly like
-                    // `import('./x')`. Only the keyword tail matters — bound the
-                    // compaction to the last 200 chars (char-boundary safe via
-                    // `char_indices`), so generated barrels stay linear work.
-                    let start = before
-                        .char_indices()
-                        .rev()
-                        .take(200)
-                        .last()
-                        .map(|(idx, _)| idx)
-                        .unwrap_or(0);
-                    let tail = &before[start..];
-                    let compact: String = tail.chars().filter(|c| !c.is_whitespace()).collect();
-                    let introduces_link = compact.ends_with("from")
-                        || compact.ends_with("require(")
-                        || compact.ends_with("import(")
-                        || compact.ends_with("import");
-                    // A `//` earlier on the same line means the import is
-                    // commented out and produces no dependency.
-                    let line_start = before.rfind('\n').map(|p| p + 1).unwrap_or(0);
-                    let commented = line_comment_at
-                        .binary_search_by_key(&line_start, |(start, _)| *start)
-                        .map(|idx| line_comment_at[idx].1 < i)
-                        .unwrap_or(false);
-                    if introduces_link && !commented {
-                        specs.push(spec.to_string());
-                    }
-                }
-                i += end + 2;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    specs
+    let Ok(parsed) = parse_source(text, true) else {
+        return Vec::new();
+    };
+    syntax_import_specifiers(parsed.tree.root_node(), text)
 }
 
 /// Normalize a relative import specifier against the importing file's
@@ -940,6 +967,22 @@ import ('./spaced-paren');
                 "./spaced-paren"
             ]
         );
+    }
+
+    #[test]
+    fn parser_imports_ignore_comments_regex_division_and_urls() {
+        let specs = import_specifiers(r#"
+import alpha from './alpha';
+export { omega } from './omega';
+const gamma = require('./gamma');
+const delta = import('./delta');
+// import hidden from './hidden';
+/* import blocked from './blocked'; */
+const pattern = /import('./regex-hidden')/;
+const ratio = width / 2;
+const url = 'https://example.test/x';
+"#);
+        assert_eq!(specs, vec!["./alpha", "./omega", "./gamma", "./delta"]);
     }
 
     #[test]
