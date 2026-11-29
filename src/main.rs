@@ -2339,8 +2339,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     if let Some((path, mode)) = serve_target {
-        let bytes = read_bundle(&path)?;
-        return serve(root, bytes, mode, format).await;
+        let bytes = match read_bundle_cli(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                print_cli_error("serve", &error, &[], format);
+                std::process::exit(1);
+            }
+        };
+        if let Err(error) = serve(root, bytes, mode, format).await {
+            print_cli_error("serve", &error, &[], format);
+            std::process::exit(1);
+        }
+        return Ok(());
     }
 
     let command_name = command.unwrap_or("cli");
@@ -2674,7 +2684,7 @@ async fn serve(
     bytes: Vec<u8>,
     mode: &'static str,
     output_format: CliOutputFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), CliError> {
     let sha256 = sha256_hex(&bytes);
     let startup_sha256 = sha256.clone();
     let bundle = Arc::new(serde_json::from_slice(&bytes)?);
@@ -2694,9 +2704,9 @@ async fn serve(
             sha256,
             mode,
         });
-    let port = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse()?;
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
-    let url = format!("http://{}", listener.local_addr()?);
+    let port = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse().map_err(|_| invalid_input("PORT must be a decimal port number"))?;
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await.map_err(|error| cli_error("unavailable", format!("could not bind preview listener: {error}")))?;
+    let url = format!("http://{}", listener.local_addr().map_err(operation_failed)?);
     match output_format {
         CliOutputFormat::Legacy => println!("Preview available at {url}"),
         CliOutputFormat::Envelope => print_json(&serde_json::json!({
@@ -2711,7 +2721,7 @@ async fn serve(
             },
         })),
     }
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app).await.map_err(operation_failed)?;
     Ok(())
 }
 
