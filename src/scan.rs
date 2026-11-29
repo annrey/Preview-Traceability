@@ -24,6 +24,7 @@ const SKIP_DIRS: [&str; 9] = [
 
 struct ParsedSource {
     tree: tree_sitter::Tree,
+    partial: bool,
 }
 
 fn parse_source(text: &str, tsx: bool) -> Result<ParsedSource, String> {
@@ -39,7 +40,8 @@ fn parse_source(text: &str, tsx: bool) -> Result<ParsedSource, String> {
     let tree = parser
         .parse(text, None)
         .ok_or_else(|| "tree-sitter produced no parse tree".to_string())?;
-    Ok(ParsedSource { tree })
+    let partial = tree.root_node().has_error();
+    Ok(ParsedSource { tree, partial })
 }
 
 fn node_text<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> &'a str {
@@ -913,23 +915,32 @@ fn structural_facts(text: &str) -> StructuralFacts {
     structural_facts_for_language(text, true)
 }
 
-fn structural_facts_for_language(text: &str, tsx: bool) -> StructuralFacts {
-    let (visible_tokens, controls, events, serialization) = parse_source(text, tsx)
-        .map(|parsed| {
-            let root = parsed.tree.root_node();
-            let nodes = collect_nodes(root);
-            let (visible_tokens, controls) = syntax_visible_control_facts(root, text);
-            let events = syntax_event_facts(&nodes, text);
-            let serialization = syntax_serialization_facts(&nodes, text);
-            (visible_tokens, controls, events, serialization)
-        })
-        .unwrap_or_default();
+fn structural_facts_from_parsed(parsed: &ParsedSource, text: &str) -> StructuralFacts {
+    let root = parsed.tree.root_node();
+    let nodes = collect_nodes(root);
+    let (visible_tokens, controls) = syntax_visible_control_facts(root, text);
+    let events = syntax_event_facts(&nodes, text);
+    let serialization = syntax_serialization_facts(&nodes, text);
     StructuralFacts {
         visible_tokens,
         events,
         controls,
         serialization,
     }
+}
+
+fn structural_facts_for_language(text: &str, tsx: bool) -> StructuralFacts {
+    parse_source(text, tsx)
+        .map(|parsed| structural_facts_from_parsed(&parsed, text))
+        .unwrap_or_default()
+}
+
+fn uses_tsx_grammar(relative: &str) -> bool {
+    relative.ends_with(".tsx")
+        || relative.ends_with(".jsx")
+        || relative.ends_with(".js")
+        || relative.ends_with(".mjs")
+        || relative.ends_with(".cjs")
 }
 
 fn bounded_join(values: &BTreeSet<String>, max_chars: usize) -> String {
@@ -1040,10 +1051,27 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
         }
         let text = fs::read_to_string(file)
             .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-        imports_by_file.insert(file.clone(), import_specifiers(&text));
-        let facts = structural_facts(&text);
+        let parsed = parse_source(&text, uses_tsx_grammar(relative)).ok();
+        if parsed.is_none() {
+            eprintln!("scan: no parse tree produced for {relative}; structural facts and imports omitted");
+        }
+        let parse_partial = parsed.as_ref().map(|parsed| parsed.partial).unwrap_or(true);
+        imports_by_file.insert(
+            file.clone(),
+            parsed
+                .as_ref()
+                .map(|parsed| syntax_import_specifiers(parsed.tree.root_node(), &text))
+                .unwrap_or_default(),
+        );
+        let facts = parsed
+            .as_ref()
+            .map(|parsed| structural_facts_from_parsed(parsed, &text))
+            .unwrap_or_default();
         let mut plugin_data = serde_json::Map::new();
-        plugin_data.insert("scan.extractor".into(), json!("typescript-static-v1"));
+        plugin_data.insert("scan.extractor".into(), json!("typescript-parser-v2"));
+        if parse_partial {
+            plugin_data.insert("scan.parse".into(), json!("partial"));
+        }
         for (key, values, max) in [
             ("scan.visibletext", &facts.visible_tokens, 360),
             ("scan.controls", &facts.controls, 240),
@@ -1175,6 +1203,40 @@ const url = 'https://example.test/x';
         std::fs::remove_dir_all(&root).ok();
         let bundle = result.expect("valid modules still scan when another module is skipped");
         assert!(bundle["versions"][0]["nodes"].as_array().unwrap().iter().any(|node| node["id"] == "module:valid.ts"));
+    }
+
+    #[test]
+    fn scan_marks_parser_v2_and_partial_parse_status() {
+        let root = std::env::temp_dir().join(format!("pt-scan-parser-v2-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("valid.ts"), "import './component';\nexport const valid = true;\n").unwrap();
+        std::fs::write(root.join("component.tsx"), "export const view = <div>\n").unwrap();
+        let result = scan(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let bundle = result.expect("partially parseable sources still produce a draft");
+        crate::validate(serde_json::to_string(&bundle).unwrap().as_bytes())
+            .expect("parser scan bundle validates");
+        let nodes = bundle["versions"][0]["nodes"].as_array().unwrap();
+        assert!(nodes.iter().all(|node| node["pluginData"]["scan.extractor"] == "typescript-parser-v2"), "{nodes:?}");
+        let incomplete = nodes.iter().find(|node| node["id"] == "module:component.tsx").expect("component node");
+        assert_eq!(incomplete["pluginData"]["scan.parse"], "partial");
+        let valid = nodes.iter().find(|node| node["id"] == "module:valid.ts").expect("valid node");
+        assert!(valid["pluginData"].get("scan.parse").is_none(), "{valid:?}");
+        assert!(bundle["versions"][0]["edges"].as_array().unwrap().iter().all(|edge| edge["inferred"] == true));
+    }
+
+    #[test]
+    fn typescript_files_use_typescript_grammar_for_angle_assertions() {
+        let root = std::env::temp_dir().join(format!("pt-scan-ts-grammar-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("assertion.ts"), "declare const input: unknown;\nconst value = <string>input;\n").unwrap();
+        let result = scan(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let bundle = result.expect("TypeScript angle assertion scans");
+        let node = bundle["versions"][0]["nodes"].as_array().unwrap().iter()
+            .find(|node| node["id"] == "module:assertion.ts")
+            .expect("assertion node");
+        assert!(node["pluginData"].get("scan.parse").is_none(), "{node:?}");
     }
 
     #[test]
