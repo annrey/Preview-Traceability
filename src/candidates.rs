@@ -633,10 +633,13 @@ pub fn apply_candidate_edges(
                             if !key.starts_with("scan.") { merged.insert(key.clone(), value.clone()); }
                         }
                     }
-                    if let Some(scan_data) = node["pluginData"].as_object() {
-                        for (key, value) in scan_data { merged.insert(key.clone(), value.clone()); }
+                    let scan_entries = node["pluginData"].as_object()
+                        .map(|scan_data| scan_data.iter().filter(|(key, _)| key.starts_with("scan.")).collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    if merged.len() + scan_entries.len() <= 50 {
+                        for (key, value) in scan_entries { merged.insert(key.clone(), value.clone()); }
                     }
-                    if merged.is_empty() { object.remove("pluginData"); } else if merged.len() <= 50 { object.insert("pluginData".into(), Value::Object(merged)); }
+                    if merged.is_empty() { object.remove("pluginData"); } else { object.insert("pluginData".into(), Value::Object(merged)); }
                     existing_nodes.insert(id.to_string(), existing_node.clone());
                 }
             } else {
@@ -1245,6 +1248,79 @@ mod tests {
         scan["versions"][0]["nodes"][0]["pluginData"]=json!({"scan.extractor":"typescript-static-v1","scan.controls":"select:run"});
         apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
         crate::validate(&serde_json::to_vec(&artifact).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn scan_metadata_cap_overflow_preserves_adapter_entries_and_drops_scan_cache() {
+        let mut artifact=artifact_value();
+        let mut data=(0..49).map(|index| (format!("adapter.a{index:02}"),json!("x"))).collect::<serde_json::Map<_,_>>();
+        data.insert("scan.extractor".into(),json!("typescript-static-v1"));
+        artifact["versions"][0]["nodes"].as_array_mut().unwrap().push(json!({"id":"module:a","kind":"service","label":"alpha","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}],"pluginData":data}));
+        let mut scan=scan_value();
+        scan["versions"][0]["nodes"][0]["pluginData"]=json!({"scan.extractor":"typescript-parser-v2","scan.controls":"select:run"});
+        apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
+        crate::validate(&serde_json::to_vec(&artifact).unwrap()).unwrap();
+        let nodes=artifact["versions"][0]["nodes"].as_array().unwrap();
+        let module=nodes.iter().find(|node| node["id"]=="module:a").unwrap();
+        let plugin_data=module["pluginData"].as_object().expect("adapter metadata remains");
+        for index in 0..49 {
+            let key=format!("adapter.a{index:02}");
+            assert_eq!(plugin_data.get(&key), Some(&json!("x")));
+        }
+        assert!(!plugin_data.keys().any(|key| key.starts_with("scan.")), "{plugin_data:?}");
+    }
+
+    #[test]
+    fn scan_metadata_exact_fit_preserves_complete_scan_set() {
+        let mut artifact=artifact_value();
+        let data=(0..48).map(|index| (format!("adapter.a{index:02}"),json!("x"))).collect::<serde_json::Map<_,_>>();
+        artifact["versions"][0]["nodes"].as_array_mut().unwrap().push(json!({"id":"module:a","kind":"service","label":"alpha","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}],"pluginData":data}));
+        let mut scan=scan_value();
+        scan["versions"][0]["nodes"][0]["pluginData"]=json!({"scan.extractor":"typescript-parser-v2","scan.controls":"select:run"});
+        apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
+        crate::validate(&serde_json::to_vec(&artifact).unwrap()).unwrap();
+        let nodes=artifact["versions"][0]["nodes"].as_array().unwrap();
+        let module=nodes.iter().find(|node| node["id"]=="module:a").unwrap();
+        let plugin_data=module["pluginData"].as_object().expect("exact-fit metadata remains");
+        assert_eq!(plugin_data.len(),50);
+        assert_eq!(plugin_data["scan.extractor"],"typescript-parser-v2");
+        assert_eq!(plugin_data["scan.controls"],"select:run");
+        assert_eq!(plugin_data["adapter.a00"],"x");
+        assert_eq!(plugin_data["adapter.a47"],"x");
+    }
+
+    #[test]
+    fn scan_refresh_ignores_non_scan_adapter_keys_when_counting_scan_facts() {
+        let mut artifact=artifact_value();
+        let data=(0..49).map(|index| (format!("adapter.a{index:02}"),json!("x"))).collect::<serde_json::Map<_,_>>();
+        artifact["versions"][0]["nodes"].as_array_mut().unwrap().push(json!({"id":"module:a","kind":"service","label":"alpha","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}],"pluginData":data}));
+        let mut scan=scan_value();
+        scan["versions"][0]["nodes"][0]["pluginData"]=json!({"adapter.a00":"scan-value","scan.extractor":"typescript-parser-v2"});
+        apply_candidate_edges(&mut artifact,"capture",&scan,"scan",&[],&provenance()).unwrap();
+        crate::validate(&serde_json::to_vec(&artifact).unwrap()).unwrap();
+        let nodes=artifact["versions"][0]["nodes"].as_array().unwrap();
+        let module=nodes.iter().find(|node| node["id"]=="module:a").unwrap();
+        let plugin_data=module["pluginData"].as_object().expect("metadata remains");
+        assert_eq!(plugin_data.len(),50);
+        assert_eq!(plugin_data["adapter.a00"],"x");
+        assert_eq!(plugin_data["scan.extractor"],"typescript-parser-v2");
+    }
+
+    #[test]
+    fn scan_refresh_without_metadata_clears_stale_scan_cache_only() {
+        let mut artifact=artifact_value();
+        let mut data=(0..2).map(|index| (format!("adapter.a{index:02}"),json!("x"))).collect::<serde_json::Map<_,_>>();
+        data.insert("scan.extractor".into(),json!("typescript-static-v1"));
+        artifact["versions"][0]["nodes"].as_array_mut().unwrap().push(json!({"id":"module:a","kind":"service","label":"alpha","codeLinks":[{"path":"a.ts","symbol":"alpha","revision":"scan"}],"pluginData":data}));
+        apply_candidate_edges(&mut artifact,"capture",&scan_value(),"scan",&[],&provenance()).unwrap();
+        crate::validate(&serde_json::to_vec(&artifact).unwrap()).unwrap();
+        let nodes=artifact["versions"][0]["nodes"].as_array().unwrap();
+        let module=nodes.iter().find(|node| node["id"]=="module:a").unwrap();
+        let plugin_data=module["pluginData"].as_object().expect("adapter metadata remains");
+        assert_eq!(plugin_data.len(),2);
+        assert_eq!(plugin_data["adapter.a00"],"x");
+        assert_eq!(plugin_data["adapter.a01"],"x");
+        assert!(!plugin_data.keys().any(|key| key.starts_with("scan.")), "{plugin_data:?}");
     }
 
     #[test]
