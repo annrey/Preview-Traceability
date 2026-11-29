@@ -1026,7 +1026,16 @@ fn bounded_join(values: &BTreeSet<String>, max_chars: usize) -> String {
 /// Scan `root` and emit a draft bundle as JSON. The snapshot is a single
 /// version whose every edge is `inferred` — nothing here is confirmed
 /// mapping until a reviewer says so.
+#[cfg(test)]
 pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
+    let (bundle, warnings) = scan_with_warnings(root, snapshot_id)?;
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    Ok(bundle)
+}
+
+pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<String>), String> {
     if !root.is_dir() {
         return Err(format!("{} is not a directory", root.display()));
     }
@@ -1059,6 +1068,7 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
                 .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\''))
     };
     let mut skipped = Vec::new();
+    let mut warnings = Vec::new();
     let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut nodes = Vec::new();
     let mut imports_by_file: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
@@ -1115,7 +1125,7 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
             .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let parsed = parse_source(&text, uses_tsx_grammar(relative)).ok();
         if parsed.is_none() {
-            eprintln!("scan: no parse tree produced for {relative}; structural facts and imports omitted");
+            warnings.push(format!("scan: no parse tree produced for {relative}; structural facts and imports omitted"));
         }
         let parse_partial = parsed.as_ref().map(|parsed| parsed.partial).unwrap_or(true);
         imports_by_file.insert(
@@ -1179,7 +1189,7 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
     }
 
     for skip in &skipped {
-        eprintln!("scan: skipped {skip}");
+        warnings.push(format!("scan: skipped {skip}"));
     }
     if nodes.is_empty() {
         return Err(format!(
@@ -1188,7 +1198,7 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
             skipped.join("; ")
         ));
     }
-    Ok(json!({
+    Ok((json!({
         "schemaVersion": 1,
         "versions": [{
             "id": snapshot_id,
@@ -1196,7 +1206,7 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
             "nodes": nodes,
             "edges": edges,
         }],
-    }))
+    }), warnings))
 }
 
 #[cfg(test)]
@@ -1293,6 +1303,20 @@ const url = 'https://example.test/x';
         std::fs::remove_dir_all(&root).ok();
         let bundle = result.expect("valid modules still scan when another module is skipped");
         assert!(bundle["versions"][0]["nodes"].as_array().unwrap().iter().any(|node| node["id"] == "module:valid.ts"));
+    }
+
+    #[test]
+    fn scan_with_warnings_returns_skip_warnings_without_printing() {
+        let root = std::env::temp_dir().join(format!("pt-scan-warning-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("valid.ts"), "export const valid = true;
+").unwrap();
+        std::fs::write(root.join(format!("{}.ts", "very-long-name-".repeat(12))), "export const skipped = true;
+").unwrap();
+        let result = scan_with_warnings(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let (_, warnings) = result.expect("valid modules still scan");
+        assert!(warnings.iter().any(|warning| warning.starts_with("scan: skipped ") && warning.contains("node id would exceed")), "{warnings:?}");
     }
 
     #[test]

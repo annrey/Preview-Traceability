@@ -2298,8 +2298,10 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
         "scan" if args.len() == 2 || args.len() == 3 => {
             let root = PathBuf::from(&args[1]);
             let snapshot = args.get(2).and_then(|value| value.to_str()).unwrap_or("scan");
-            let bundle = scan::scan(&root, snapshot).map_err(classified_operation_error)?;
-            Ok(cli_success("scan", bundle, None))
+            let (bundle, warnings) = scan::scan_with_warnings(&root, snapshot).map_err(classified_operation_error)?;
+            let mut output = cli_success("scan", bundle, None);
+            output.warnings = warnings;
+            Ok(output)
         }
         _ => Err(usage_error()),
     }
