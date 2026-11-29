@@ -83,14 +83,48 @@ fn static_string_content(node: tree_sitter::Node<'_>, source: &str) -> Option<St
     Some(inner.to_string())
 }
 
+fn static_template_content(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if node.kind() != "template_string" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    if node
+        .named_children(&mut cursor)
+        .any(|child| child.kind() == "template_substitution")
+    {
+        return None;
+    }
+    let raw = node_text(node, source);
+    if raw.len() < 2 || !raw.starts_with('`') || !raw.ends_with('`') {
+        return None;
+    }
+    let inner = &raw[1..raw.len() - 1];
+    if inner.contains('\\') {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
+fn static_string_like_content(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    static_string_content(node, source).or_else(|| static_template_content(node, source))
+}
+
 fn first_static_string_argument(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     let arguments = node.child_by_field_name("arguments")?;
+    if arguments.kind() == "template_string" {
+        return static_template_content(arguments, source);
+    }
     if arguments.kind() != "arguments" {
         return None;
     }
     let mut cursor = arguments.walk();
-    let first = arguments.named_children(&mut cursor).next()?;
-    static_string_content(first, source)
+    for child in arguments.named_children(&mut cursor) {
+        if child.kind() == "comment" {
+            continue;
+        }
+        return static_string_like_content(child, source);
+    }
+    None
 }
 
 fn push_relative_spec(specs: &mut Vec<String>, spec: String) {
@@ -105,7 +139,13 @@ fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<St
     while let Some(node) = stack.pop() {
         match node.kind() {
             "import_statement" | "export_statement" => {
-                if let Some(source_node) = node.child_by_field_name("source") {
+                let mut cursor = node.walk();
+                let source_node = node.child_by_field_name("source").or_else(|| {
+                    node.named_children(&mut cursor)
+                        .find(|child| child.kind() == "import_require_clause")
+                        .and_then(|clause| clause.child_by_field_name("source"))
+                });
+                if let Some(source_node) = source_node {
                     if let Some(spec) = static_string_content(source_node, source) {
                         push_relative_spec(&mut specs, spec);
                     }
@@ -578,6 +618,15 @@ fn jsx_static_attributes(
         .collect()
 }
 
+fn valid_control_fact_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 40
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+        && !secret_shaped_text(value)
+}
+
 fn jsx_control_descriptor(element: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     let name_node = element.child_by_field_name("name")?;
     let kind = node_text(name_node, source);
@@ -594,14 +643,7 @@ fn jsx_control_descriptor(element: tree_sitter::Node<'_>, source: &str) -> Optio
     let control_name = attributes
         .get("name")
         .or_else(|| attributes.get("id"))
-        .filter(|value| {
-            !value.is_empty()
-                && value.chars().count() <= 40
-                && value
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
-                && !secret_shaped_text(value)
-        });
+        .filter(|value| valid_control_fact_name(value));
     Some(
         control_name
             .map(|name| format!("{kind}:{name}"))
@@ -662,7 +704,7 @@ fn variable_control_names(
     nodes: &[tree_sitter::Node<'_>],
     source: &str,
 ) -> BTreeMap<String, String> {
-    let mut names = BTreeMap::new();
+    let mut names_by_variable: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for node in nodes.iter().filter(|node| node.kind() == "variable_declarator") {
         let Some(name_node) = node.child_by_field_name("name") else {
             continue;
@@ -684,12 +726,23 @@ fn variable_control_names(
             continue;
         }
         if let Some(control_name) = first_static_string_argument(value, source) {
-            if !control_name.is_empty() && !secret_shaped_text(&control_name) {
-                names.insert(node_text(name_node, source).to_string(), control_name);
+            if valid_control_fact_name(&control_name) {
+                names_by_variable
+                    .entry(node_text(name_node, source).to_string())
+                    .or_default()
+                    .insert(control_name);
             }
         }
     }
-    names
+    names_by_variable
+        .into_iter()
+        .filter_map(|(variable, names)| {
+            (names.len() == 1).then(|| {
+                let name = names.into_iter().next().unwrap_or_default();
+                (variable, name)
+            })
+        })
+        .collect()
 }
 
 fn has_markup_attribute(tag: &str, attr: &str) -> bool {
@@ -1182,6 +1235,28 @@ import ('./spaced-paren');
     }
 
     #[test]
+    fn parser_imports_include_typescript_import_alias() {
+        let specs = import_specifiers("import helper = require('./helper');\n");
+        assert_eq!(specs, vec!["./helper"]);
+    }
+
+    #[test]
+    fn parser_imports_skip_magic_comments_before_dynamic_paths() {
+        let specs = import_specifiers(r#"const lazy = import(/* webpackChunkName: "lazy" */ './lazy');"#);
+        assert_eq!(specs, vec!["./lazy"]);
+    }
+
+    #[test]
+    fn parser_imports_include_substitution_free_template_paths() {
+        let specs = import_specifiers(r##"
+const lazy = import(`./lazy`);
+const req = require(`../req`);
+const dynamic = import(`./${name}`);
+"##);
+        assert_eq!(specs, vec!["./lazy", "../req"]);
+    }
+
+    #[test]
     fn parser_imports_ignore_comments_regex_division_and_urls() {
         let specs = import_specifiers(r#"
 import alpha from './alpha';
@@ -1190,7 +1265,7 @@ const gamma = require('./gamma');
 const delta = import('./delta');
 // import hidden from './hidden';
 /* import blocked from './blocked'; */
-const pattern = /import('./regex-hidden')/;
+const pattern = /import\('\.\/regex-hidden'\)/;
 const ratio = width / 2;
 const url = 'https://example.test/x';
 "#);
@@ -1319,6 +1394,28 @@ const payload = serializeFinding("secretInternalValue");
         let facts = structural_facts(r#"const view = <><input type={"hidden"} name="run"/><input type={"text"} name={"ready"}/></>;"#);
         assert!(!facts.controls.contains("input:run"), "{facts:?}");
         assert!(facts.controls.contains("input:ready"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_named_control_events_reject_control_characters() {
+        let facts = structural_facts("const field = form.elements.namedItem('run\tbad');\nfield.onchange = () => {};\n");
+        assert!(!facts.events.iter().any(|event| event.contains('\t')), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_duplicate_local_control_names_do_not_misattribute_handlers() {
+        let facts = structural_facts(r#"
+function setupFirst() {
+  const field = form.elements.namedItem('first');
+  field.onchange = () => {};
+}
+function setupSecond() {
+  const field = form.elements.namedItem('second');
+  field.addEventListener('change', save);
+}
+"#);
+        assert!(!facts.events.contains("change:first"), "{facts:?}");
+        assert!(!facts.events.contains("change:second"), "{facts:?}");
     }
 
     #[test]
