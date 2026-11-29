@@ -126,6 +126,158 @@ Inspect shows the selected object and its direct edges as JSON.
 Index lists or searches a selected snapshot without opening source files.
 Review validates a local finding against a bundle and reports explicit links.";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CliOutputFormat {
+    Envelope,
+    Legacy,
+}
+
+#[derive(Debug)]
+struct CliError {
+    code: &'static str,
+    message: String,
+    details: Option<Value>,
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CliError {}
+
+struct CliSuccess {
+    command: &'static str,
+    result: Value,
+    legacy_text: Option<String>,
+    warnings: Vec<String>,
+}
+
+fn cli_error(code: &'static str, message: impl Into<String>) -> CliError {
+    CliError { code, message: message.into(), details: None }
+}
+
+fn usage_error() -> CliError {
+    cli_error("invalid_usage", USAGE)
+}
+
+fn invalid_input(error: impl fmt::Display) -> CliError {
+    cli_error("invalid_input", error.to_string())
+}
+
+fn input_unreadable(error: impl fmt::Display) -> CliError {
+    cli_error("input_unreadable", error.to_string())
+}
+
+fn invalid_bundle(error: impl fmt::Display) -> CliError {
+    cli_error("invalid_bundle", error.to_string())
+}
+
+fn write_failed(error: impl fmt::Display) -> CliError {
+    cli_error("write_failed", error.to_string())
+}
+
+fn operation_failed(error: impl fmt::Display) -> CliError {
+    cli_error("operation_failed", error.to_string())
+}
+
+fn cli_success(command: &'static str, result: Value, legacy_text: Option<String>) -> CliSuccess {
+    CliSuccess { command, result, legacy_text, warnings: Vec::new() }
+}
+
+fn envelope_success(output: &CliSuccess) -> Value {
+    let mut envelope = serde_json::json!({
+        "schemaVersion": 1,
+        "status": "success",
+        "command": output.command,
+        "result": output.result,
+    });
+    if !output.warnings.is_empty() {
+        envelope["warnings"] = serde_json::json!(output.warnings);
+    }
+    envelope
+}
+
+fn envelope_error(command: &str, error: &CliError, warnings: &[String]) -> Value {
+    let mut error_object = serde_json::json!({
+        "code": error.code,
+        "message": error.message,
+    });
+    if let Some(details) = &error.details {
+        error_object["details"] = details.clone();
+    }
+    let mut envelope = serde_json::json!({
+        "schemaVersion": 1,
+        "status": "error",
+        "command": command,
+        "error": error_object,
+    });
+    if !warnings.is_empty() {
+        envelope["warnings"] = serde_json::json!(warnings);
+    }
+    envelope
+}
+
+fn print_json(value: &Value) {
+    println!("{}", serde_json::to_string_pretty(value).expect("serializing cli output cannot fail"));
+}
+
+fn print_cli_success(output: &CliSuccess, format: CliOutputFormat) {
+    match format {
+        CliOutputFormat::Envelope => print_json(&envelope_success(output)),
+        CliOutputFormat::Legacy => {
+            if let Some(text) = &output.legacy_text {
+                println!("{text}");
+            } else {
+                print_json(&output.result);
+            }
+            for warning in &output.warnings {
+                eprintln!("{warning}");
+            }
+        }
+    }
+}
+
+fn print_cli_error(command: &str, error: &CliError, warnings: &[String], format: CliOutputFormat) {
+    match format {
+        CliOutputFormat::Envelope => print_json(&envelope_error(command, error, warnings)),
+        CliOutputFormat::Legacy => {
+            for warning in warnings {
+                eprintln!("{warning}");
+            }
+            if error.code == "check_failed" {
+                if let Some(report) = error.details.as_ref().and_then(|details| details.get("report")) {
+                    print_json(report);
+                    return;
+                }
+            }
+            eprintln!("Error: {error}");
+        }
+    }
+}
+
+fn parse_output_format(args: &[std::ffi::OsString]) -> Result<(CliOutputFormat, Vec<std::ffi::OsString>), CliError> {
+    let Some(first) = args.first().and_then(|arg| arg.to_str()) else {
+        return Ok((CliOutputFormat::Envelope, args.to_vec()));
+    };
+    if first == "--output-format" {
+        let Some(value) = args.get(1).and_then(|arg| arg.to_str()) else {
+            return Err(usage_error());
+        };
+        let format = match value {
+            "envelope" => CliOutputFormat::Envelope,
+            "legacy" => CliOutputFormat::Legacy,
+            _ => return Err(usage_error()),
+        };
+        return Ok((format, args.iter().skip(2).cloned().collect()));
+    }
+    if args.iter().any(|arg| arg.to_str() == Some("--output-format")) {
+        return Err(usage_error());
+    }
+    Ok((CliOutputFormat::Envelope, args.to_vec()))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Bundle {
@@ -2466,9 +2618,61 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::{
-        inspect, read_bundle, review, review_with_reproduction, select_bundle, sha256_hex, validate, BundleSelectionError,
+        cli_success, envelope_error, envelope_success, inspect, parse_output_format, read_bundle, review,
+        review_with_reproduction, select_bundle, sha256_hex, validate, BundleSelectionError, CliOutputFormat,
         ReviewError, MAX_BUNDLE_BYTES,
     };
+
+    #[test]
+    fn cli_envelope_success_shape_includes_result_and_warnings() {
+        let mut output = cli_success(
+            "scan",
+            serde_json::json!({"schemaVersion":1,"versions":[]}),
+            None,
+        );
+        output.warnings.push("scan: skipped bad.ts".into());
+        let envelope = envelope_success(&output);
+        assert_eq!(envelope["schemaVersion"], 1);
+        assert_eq!(envelope["status"], "success");
+        assert_eq!(envelope["command"], "scan");
+        assert_eq!(envelope["result"]["schemaVersion"], 1);
+        assert_eq!(envelope["warnings"][0], "scan: skipped bad.ts");
+        assert!(envelope.get("error").is_none());
+    }
+
+    #[test]
+    fn cli_envelope_error_shape_omits_result_and_carries_details() {
+        let error = super::CliError {
+            code: "bundle_digest_mismatch",
+            message: "finding was exported against a different bundle".into(),
+            details: Some(serde_json::json!({"expected":"a","actual":"b"})),
+        };
+        let envelope = envelope_error("review", &error, &[]);
+        assert_eq!(envelope["schemaVersion"], 1);
+        assert_eq!(envelope["status"], "error");
+        assert_eq!(envelope["command"], "review");
+        assert_eq!(envelope["error"]["code"], "bundle_digest_mismatch");
+        assert_eq!(envelope["error"]["details"]["expected"], "a");
+        assert!(envelope.get("result").is_none());
+        assert!(envelope.get("warnings").is_none());
+    }
+
+    #[test]
+    fn cli_output_format_parse_accepts_only_leading_known_format() {
+        let args = ["--output-format", "legacy", "validate", "bundle.json"]
+            .into_iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        let (format, rest) = parse_output_format(&args).unwrap();
+        assert_eq!(format, CliOutputFormat::Legacy);
+        assert_eq!(rest, vec![std::ffi::OsString::from("validate"), std::ffi::OsString::from("bundle.json")]);
+
+        for args in [
+            vec!["--output-format", "json", "validate"],
+            vec!["validate", "--output-format", "legacy"],
+        ] {
+            let args = args.into_iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+            assert_eq!(parse_output_format(&args).unwrap_err().code, "invalid_usage");
+        }
+    }
 
     #[test]
     fn validates_display_text_and_finding_anchor_ids() {
