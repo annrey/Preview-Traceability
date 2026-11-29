@@ -111,9 +111,6 @@ fn static_string_like_content(node: tree_sitter::Node<'_>, source: &str) -> Opti
 
 fn first_static_string_argument(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     let arguments = node.child_by_field_name("arguments")?;
-    if arguments.kind() == "template_string" {
-        return static_template_content(arguments, source);
-    }
     if arguments.kind() != "arguments" {
         return None;
     }
@@ -1244,6 +1241,12 @@ import ('./spaced-paren');
     fn parser_imports_skip_magic_comments_before_dynamic_paths() {
         let specs = import_specifiers(r#"const lazy = import(/* webpackChunkName: "lazy" */ './lazy');"#);
         assert_eq!(specs, vec!["./lazy"]);
+    }
+
+    #[test]
+    fn parser_imports_ignore_require_used_as_template_tag() {
+        let specs = import_specifiers("const value = require`./tagged`;\n");
+        assert_eq!(specs, Vec::<String>::new());
     }
 
     #[test]
