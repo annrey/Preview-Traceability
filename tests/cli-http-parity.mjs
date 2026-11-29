@@ -24,9 +24,11 @@ async function serve(bundle, extraEnv = {}) {
     server.once('error', reject); server.once('exit', code => reject(new Error('Server exited: ' + code)));
     server.stdout.on('data', chunk => {
       text += chunk;
-      const match = text.match(/Preview available at (http:\/\/\S+)/) || text.match(/"url":\s*"(http:[^"]+)"/);
+      const legacyMatch = text.match(/Preview available at (http:\/\/\S+)/);
+      const envelopeMatch = text.match(/"url":\s*"(http:[^"]+)"/);
       const envelopeStarted = text.includes('"command": "serve"') && text.includes('"status": "listening"') && text.includes('"bundleSha256"');
-      if (match && (match[1] || envelopeStarted)) { clearTimeout(timer); resolve(match[1] || match[2]); }
+      if (legacyMatch) { clearTimeout(timer); resolve(legacyMatch[1]); }
+      else if (envelopeMatch && envelopeStarted) { clearTimeout(timer); resolve(envelopeMatch[1]); }
     });
   });
   return { url, kill: () => server.kill() };
