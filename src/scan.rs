@@ -549,6 +549,15 @@ fn jsx_attributes(
                 "string" => {
                     value = static_string_content(child, source);
                 }
+                "jsx_expression" => {
+                    let mut expression_cursor = child.walk();
+                    let expression_children: Vec<_> = child.named_children(&mut expression_cursor).collect();
+                    if let [expression] = expression_children.as_slice() {
+                        if expression.kind() == "string" {
+                            value = static_string_content(*expression, source);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1303,6 +1312,13 @@ const payload = serializeFinding("secretInternalValue");
         let facts = structural_facts(r#"const view = <><Select name="run"/><select name="real"/></>;"#);
         assert!(!facts.controls.contains("select:run"), "{facts:?}");
         assert!(facts.controls.contains("select:real"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_jsx_static_expression_attributes_keep_hidden_input_exclusion() {
+        let facts = structural_facts(r#"const view = <><input type={"hidden"} name="run"/><input type={"text"} name={"ready"}/></>;"#);
+        assert!(!facts.controls.contains("input:run"), "{facts:?}");
+        assert!(facts.controls.contains("input:ready"), "{facts:?}");
     }
 
     #[test]
