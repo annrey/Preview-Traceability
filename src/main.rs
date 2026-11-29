@@ -257,13 +257,24 @@ fn classified_operation_error(error: impl fmt::Display) -> CliError {
             "snapshot_not_found" => "snapshot_not_found",
             _ => "object_not_found",
         },
-        _ if message.contains("snapshot not found") || message.contains("unknown version id") => "snapshot_not_found",
+        _ if message.contains("snapshot not found") || message.contains("unknown version id") || message.starts_with("no snapshot ") => "snapshot_not_found",
         _ if message.contains("object not found") || message.contains("unknown object id") => "object_not_found",
         _ if message.contains("must be valid UTF-8") => "invalid_input",
         _ if message.contains("unavailable") || message.contains("cache") => "unavailable",
         _ => "operation_failed",
     };
     cli_error(code, message)
+}
+
+fn import_cli_error(error: impl fmt::Display) -> CliError {
+    let message = error.to_string();
+    if message.starts_with("usage: import") || message.starts_with("--map expects") {
+        usage_error()
+    } else if message.starts_with("could not read ") {
+        input_unreadable(message)
+    } else {
+        invalid_input(message)
+    }
 }
 
 fn check_failed_error(report: Value) -> CliError {
@@ -2077,14 +2088,14 @@ fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<Valu
     let lock_file=fs::OpenOptions::new().write(true).create(true).truncate(false).open(&lock_path).map_err(write_failed)?;
     lock_file.try_lock().map_err(|error| {
         match error {
-            fs::TryLockError::WouldBlock => io::Error::other("ledger is locked by another writer"),
-            fs::TryLockError::Error(error) => error,
+            fs::TryLockError::WouldBlock => cli_error("conflict","ledger is locked by another writer"),
+            fs::TryLockError::Error(error) => CliError::from(error),
         }
     })?;
     let _lock_file=lock_file;
     let bytes=read_bundle_cli(bundle_path)?;
     let bundle:Value=serde_json::from_slice(&bytes)?;
-    let version=bundle["versions"].as_array().into_iter().flatten().find(|v|v["id"].as_str()==Some(snapshot)).ok_or_else(||io::Error::other("snapshot not found"))?;
+    let version=bundle["versions"].as_array().into_iter().flatten().find(|v|v["id"].as_str()==Some(snapshot)).ok_or_else(||cli_error("snapshot_not_found","snapshot not found"))?;
     let edge=version["edges"].as_array().into_iter().flatten().find(|e|e["from"].as_str()==Some(object_id)&&e["to"].as_str()==Some(source_id)&&e["type"].as_str()==Some("calls")&&e.get("mappingCandidate").is_some()).ok_or_else(||io::Error::other("candidate edge not found"))?;
     let is_confirmed=edge["confirmation"]["state"].as_str()==Some("confirmed");
     if decision=="confirmed"&&!is_confirmed { return Err("candidate edge is not confirmed; run confirm before recording acceptance".into()) }
@@ -2092,7 +2103,7 @@ fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<Valu
     let mut ledger=if ledger_path.exists() { serde_json::from_slice::<Value>(&fs::read(ledger_path)?)? } else { serde_json::json!({"schemaVersion":1,"entries":[]}) };
     if ledger["schemaVersion"]!=serde_json::json!(1) { return Err("ledger schemaVersion must be 1".into()) }
     let entries=ledger["entries"].as_array_mut().ok_or("ledger entries must be an array")?;
-    if entries.iter().any(|e|e["snapshotId"].as_str()==Some(snapshot)&&e["objectId"].as_str()==Some(object_id)&&e["sourceNodeId"].as_str()==Some(source_id)&&e["decision"].as_str()==Some(decision)&&e["bundleSha256"].as_str()==Some(sha256_hex(&bytes).as_str())) { return Err("duplicate candidate decision".into()) }
+    if entries.iter().any(|e|e["snapshotId"].as_str()==Some(snapshot)&&e["objectId"].as_str()==Some(object_id)&&e["sourceNodeId"].as_str()==Some(source_id)&&e["decision"].as_str()==Some(decision)&&e["bundleSha256"].as_str()==Some(sha256_hex(&bytes).as_str())) { return Err(cli_error("conflict","duplicate candidate decision")) }
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
     entries.push(serde_json::json!({"snapshotId":snapshot,"objectId":object_id,"sourceNodeId":source_id,"relation":"calls","decision":decision,"note":note,"bundleSha256":sha256_hex(&bytes),"recordedAtUnix":now}));
     let count=entries.len();
@@ -2201,7 +2212,7 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
         "record-candidate-decision" => Ok(cli_success("record-candidate-decision", record_candidate_decision_command(args)?, None)),
         "confirm" => Ok(cli_success("confirm", confirm_command(args)?, None)),
         "import" => {
-            let report = adapters::run(&args[1..]).map_err(classified_operation_error)?;
+            let report = adapters::run(&args[1..]).map_err(import_cli_error)?;
             Ok(cli_success("import", serde_json::to_value(report)?, None))
         }
         "cache-candidate-model" if args.len() == 1 || args.len() == 3 => {
@@ -2282,7 +2293,7 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             validate(&output).map_err(|error| operation_failed(format!("candidate mapping produced an invalid draft: {error}")))?;
             let result = if let Some(out_path)=out {
                 for input in [artifact_path,scan_path] {
-                    if same_file(input,Path::new(out_path)) { return Err(invalid_input("--out must not overwrite an input bundle")) }
+                    if same_file(input,Path::new(out_path)) { return Err(cli_error("conflict","--out must not overwrite an input bundle")) }
                 }
                 write_file_atomic(Path::new(out_path),&output).map_err(write_failed)?;
                 if format=="summary" {

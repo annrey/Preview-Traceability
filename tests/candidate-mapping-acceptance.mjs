@@ -151,7 +151,9 @@ const missingSnapshot = spawnSync(binary, [
   'map-candidates', artifact, expected.snapshot, scanPath, 'missing-scan-snapshot', '--cache-dir', cache,
 ], { encoding: 'utf8' });
 assert.notEqual(missingSnapshot.status, 0);
-assert.match(failedEnvelope(missingSnapshot).error.message, /missing-scan-snapshot/);
+const missingSnapshotError = failedEnvelope(missingSnapshot).error;
+assert.equal(missingSnapshotError.code, 'snapshot_not_found');
+assert.match(missingSnapshotError.message, /missing-scan-snapshot/);
 
 // A missing cache must refuse generation and point at the explicit cache command.
 const emptyCache = join(dir, 'empty-cache');
@@ -215,7 +217,9 @@ for (const input of [artifact, scanPath]) {
     '--cache-dir', cache, '--out', input, '--format', 'summary',
   ], { encoding: 'utf8' });
   assert.notEqual(overwrite.status, 0);
-  assert.match(failedEnvelope(overwrite).error.message, /must not overwrite an input bundle/);
+  const overwriteError = failedEnvelope(overwrite).error;
+assert.equal(overwriteError.code, 'conflict');
+assert.match(overwriteError.message, /must not overwrite an input bundle/);
 }
 
 // Re-ranking replaces unconfirmed stale candidates, while a confirmed candidate remains
@@ -307,7 +311,9 @@ assert.equal(rejected.entryCount, 2);
 assert.deepEqual(readFileSync(proofPath), beforeLedgerBundle, 'ledger recording mutated the bundle');
 const duplicateDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', correctSource, '--decision', 'confirmed'], { encoding: 'utf8' });
 assert.notEqual(duplicateDecision.status, 0);
-assert.match(failedEnvelope(duplicateDecision).error.message, /duplicate candidate decision/);
+const duplicateError = failedEnvelope(duplicateDecision).error;
+assert.equal(duplicateError.code, 'conflict');
+assert.match(duplicateError.message, /duplicate candidate decision/);
 const lockPath = ledgerPath.replace(/\.json$/, '.lock');
 const lockReadyPath = join(dir, 'ledger-lock-ready');
 const locker = spawn('python3', ['-c', 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); open(sys.argv[2],"w").write("ready"); time.sleep(30)', lockPath, lockReadyPath], { stdio: 'ignore' });
@@ -318,7 +324,9 @@ const lockerExit = once(locker, 'exit');
 try {
   const lockedDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--decision', 'rejected', '--note', 'wrong semantic match'], { encoding: 'utf8' });
   assert.notEqual(lockedDecision.status, 0);
-  assert.match(failedEnvelope(lockedDecision).error.message, /ledger is locked/);
+  const lockedError = failedEnvelope(lockedDecision).error;
+assert.equal(lockedError.code, 'conflict');
+assert.match(lockedError.message, /ledger is locked/);
 } finally {
   locker.kill('SIGTERM');
   await lockerExit;

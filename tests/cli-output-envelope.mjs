@@ -99,6 +99,11 @@ function finding(objectId, bundleDigest = digest) {
 }
 
 {
+  assert.equal(failure(['import', 'codex', join(tmpdir(), 'missing-import.jsonl')], 'input_unreadable').command, 'import');
+  assert.equal(failure(['import'], 'invalid_usage').command, 'import');
+}
+
+{
   const legacy = run(['--output-format', 'legacy', 'validate', bundlePath]);
   assert.equal(legacy.status, 0);
   assert.equal(legacy.stdout, 'Valid bundle\n');
