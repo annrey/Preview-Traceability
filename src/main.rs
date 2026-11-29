@@ -2334,6 +2334,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some("serve"), [_]) | (None, []) => Some((root.join("examples/demo.bundle.json"), "assembly-demo")),
         (Some("serve"), [_, path]) => Some((PathBuf::from(path), "read-only")),
         (Some(command), _) if command.starts_with('-') => None,
+        (Some(command), _)
+            if matches!(command, "validate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm") => None,
         (Some(_), [_]) => args.first().map(|path| (PathBuf::from(path), "read-only")),
         _ => None,
     };

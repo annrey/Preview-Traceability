@@ -74,6 +74,16 @@ function finding(objectId, bundleDigest = digest) {
 }
 
 {
+  for (const args of [['validate'], ['cache-candidate-model', '--bad-usage']]) {
+    const proc = run(args);
+    assert.notEqual(proc.status, 0);
+    const out = JSON.parse(proc.stdout);
+    assert.equal(out.status, 'error');
+    assert.equal(out.error.code, 'invalid_usage');
+  }
+}
+
+{
   const dir = mkdtempSync(join(tmpdir(), 'pt-cli-envelope-'));
   const invalidPath = join(dir, 'invalid.json');
   writeFileSync(invalidPath, '{"schemaVersion":1,"versions":[]}');
