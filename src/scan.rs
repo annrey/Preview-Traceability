@@ -46,6 +46,20 @@ fn node_text<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> &'a str {
     node.utf8_text(source.as_bytes()).unwrap_or("")
 }
 
+fn collect_nodes<'tree>(root: tree_sitter::Node<'tree>) -> Vec<tree_sitter::Node<'tree>> {
+    let mut nodes = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        nodes.push(node);
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.named_children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    nodes
+}
+
 fn static_string_content(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     if node.kind() != "string" {
         return None;
@@ -333,145 +347,6 @@ fn secret_shaped_text(text: &str) -> bool {
         || lower.contains("xox")
 }
 
-fn redacted_code(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    #[derive(Clone, Copy, PartialEq)]
-    enum State { Normal, Single, Double, Template, LineComment, BlockComment }
-    let mut state = State::Normal;
-    while let Some(c) = chars.next() {
-        match state {
-            State::Normal => {
-                let comment_context = !matches!(out.chars().last(), Some(':') | Some('[') | Some('/'));
-                if comment_context && c == '/' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::LineComment;
-                } else if comment_context && c == '/' && chars.peek() == Some(&'*') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::BlockComment;
-                } else if c == '\'' {
-                    out.push(' ');
-                    state = State::Single;
-                } else if c == '"' {
-                    out.push(' ');
-                    state = State::Double;
-                } else if c == '`' {
-                    out.push(' ');
-                    state = State::Template;
-                } else {
-                    out.push(c);
-                }
-            }
-            State::Single | State::Double | State::Template => {
-                let closing = match state {
-                    State::Single => '\'',
-                    State::Double => '"',
-                    _ => '`',
-                };
-                if c == '\\' {
-                    out.push(' ');
-                    if chars.next().is_some() { out.push(' '); }
-                } else {
-                    if c == closing { state = State::Normal; }
-                    out.push(if c == '\n' { '\n' } else { ' ' });
-                }
-            }
-            State::LineComment => {
-                if c == '\n' {
-                    out.push('\n');
-                    state = State::Normal;
-                } else {
-                    out.push(' ');
-                }
-            }
-            State::BlockComment => {
-                if c == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::Normal;
-                } else {
-                    out.push(if c == '\n' { '\n' } else { ' ' });
-                }
-            }
-        }
-    }
-    out
-}
-
-fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    #[derive(Clone, Copy, PartialEq)]
-    enum State { Normal, Single, Double, Template, LineComment, BlockComment }
-    let mut state = State::Normal;
-    while let Some(c) = chars.next() {
-        match state {
-            State::Normal => {
-                let comment_context = !matches!(out.chars().last(), Some(':') | Some('[') | Some('/'));
-                if comment_context && c == '/' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::LineComment;
-                } else if comment_context && c == '/' && chars.peek() == Some(&'*') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::BlockComment;
-                } else if c == '\'' {
-                    out.push(c);
-                    state = State::Single;
-                } else if c == '"' {
-                    out.push(c);
-                    state = State::Double;
-                } else if c == '`' {
-                    out.push(c);
-                    state = State::Template;
-                } else {
-                    out.push(c);
-                }
-            }
-            State::Single | State::Double | State::Template => {
-                let closing = match state {
-                    State::Single => '\'',
-                    State::Double => '"',
-                    _ => '`',
-                };
-                out.push(c);
-                if c == '\\' {
-                    if let Some(escaped) = chars.next() { out.push(escaped); }
-                } else if c == closing {
-                    state = State::Normal;
-                }
-            }
-            State::LineComment => {
-                if c == '\n' {
-                    out.push('\n');
-                    state = State::Normal;
-                } else {
-                    out.push(' ');
-                }
-            }
-            State::BlockComment => {
-                if c == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::Normal;
-                } else {
-                    out.push(if c == '\n' { '\n' } else { ' ' });
-                }
-            }
-        }
-    }
-    out
-}
-
 fn add_visible_fragment(out: &mut BTreeSet<String>, bytes: &[u8]) {
     let Ok(fragment) = std::str::from_utf8(bytes) else { return };
     let fragment = fragment.trim_matches(|c: char| {
@@ -635,119 +510,6 @@ fn extract_controls(lower: &str, original: &str) -> BTreeSet<String> {
     controls
 }
 
-fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut events = BTreeSet::new();
-    for kind in ["change", "click", "submit", "input"] {
-        if lower.contains(&format!(".on{kind}"))
-            || lower.contains(&format!("on{kind}"))
-            || lower.contains(&format!("addeventlistener('{kind}'"))
-            || lower.contains(&format!("addeventlistener(\"{kind}\""))
-        {
-            events.insert(kind.to_string());
-        }
-    }
-    for control in controls {
-        let Some((kind, name)) = control.split_once(':') else {
-            continue;
-        };
-        for quote in ['"', '\''] {
-            let needle = format!("nameditem({quote}{}{quote})", name.to_ascii_lowercase());
-            let mut cursor = 0;
-            while let Some(pos) = lower[cursor..].find(&needle).map(|pos| pos + cursor) {
-                let prefix = &lower[..pos];
-                for declarer in ["const ", "let ", "var "] {
-                    if let Some(declared) = prefix.rfind(declarer) {
-                        let variable: String = prefix[declared + declarer.len()..]
-                            .chars()
-                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                            .collect();
-                        if !variable.is_empty() {
-                            for event in ["change", "click", "input"] {
-                                if lower.contains(&format!("{variable}.on{event}")) {
-                                    events.insert(format!("{event}:{name}"));
-                                }
-                            }
-                        }
-                        break;
-                    }
-                }
-                cursor = pos + needle.len();
-            }
-        }
-        let tag_start = format!("<{kind}");
-        let mut cursor = 0;
-        while let Some(pos) = lower[cursor..].find(&tag_start).map(|pos| pos + cursor) {
-            let after = pos + tag_start.len();
-            if lower[after..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
-                cursor = after;
-                continue;
-            }
-            let end = lower[pos..]
-                .find('>')
-                .map(|end| pos + end)
-                .unwrap_or_else(|| byte_window_end(lower, pos, 300));
-            let tag = &lower[pos..end.min(lower.len())];
-            if attr_value(tag, tag, "name").as_deref() == Some(name.to_ascii_lowercase().as_str())
-            {
-                for event in ["change", "click", "input"] {
-                    if tag.contains(&format!("on{event}")) {
-                        events.insert(format!("{event}:{name}"));
-                    }
-                }
-            }
-            cursor = end.max(after);
-        }
-    }
-    events
-}
-
-fn extract_serialization(text: &str) -> BTreeSet<String> {
-    let redacted = redacted_code(text);
-    let lower = redacted.to_ascii_lowercase();
-    let mut out = BTreeSet::new();
-    let mut positions = Vec::new();
-    for needle in [
-        "serialize",
-        "deserialize",
-        "stringify",
-        "json.parse"
-    ] {
-        let mut cursor = 0;
-        while let Some(pos) = lower[cursor..].find(needle).map(|pos| pos + cursor) {
-            positions.push(pos);
-            cursor = pos + needle.len();
-        }
-    }
-    for pos in positions {
-        let start = pos.saturating_sub(80);
-        let end = (pos + 120).min(redacted.len());
-        if !redacted.is_char_boundary(start) || !redacted.is_char_boundary(end) {
-            continue;
-        }
-        for token in source_tokens(&redacted[start..end]) {
-            if keep_fact_token(&token)
-                && !matches!(
-                    token.as_str(),
-                    "serialize"
-                        | "deserialize"
-                        | "stringify"
-                        | "parse"
-                        | "const"
-                        | "return"
-                        | "await"
-                        | "async"
-                )
-            {
-                out.insert(token);
-            }
-        }
-    }
-    if lower.contains("json.stringify") || lower.contains("json.parse") {
-        out.insert("json".into());
-    }
-    out
-}
-
 fn template_markup_source(node: tree_sitter::Node<'_>, source: &str) -> String {
     let mut out = String::new();
     let mut cursor = node.walk();
@@ -763,11 +525,11 @@ fn template_markup_source(node: tree_sitter::Node<'_>, source: &str) -> String {
     out
 }
 
-fn jsx_static_attributes(
+fn jsx_attributes(
     element: tree_sitter::Node<'_>,
     source: &str,
-) -> BTreeMap<String, String> {
-    let mut attributes = BTreeMap::new();
+) -> Vec<(String, Option<String>)> {
+    let mut attributes = Vec::new();
     let mut cursor = element.walk();
     for attribute in element
         .named_children(&mut cursor)
@@ -779,7 +541,7 @@ fn jsx_static_attributes(
         for child in attribute.named_children(&mut attribute_cursor) {
             match child.kind() {
                 "property_identifier" if name.is_none() => {
-                    name = Some(node_text(child, source).to_ascii_lowercase());
+                    name = Some(node_text(child, source).to_string());
                 }
                 "string" => {
                     value = static_string_content(child, source);
@@ -787,11 +549,21 @@ fn jsx_static_attributes(
                 _ => {}
             }
         }
-        if let (Some(name), Some(value)) = (name, value) {
-            attributes.insert(name, value);
+        if let Some(name) = name {
+            attributes.push((name, value));
         }
     }
     attributes
+}
+
+fn jsx_static_attributes(
+    element: tree_sitter::Node<'_>,
+    source: &str,
+) -> BTreeMap<String, String> {
+    jsx_attributes(element, source)
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| (name.to_ascii_lowercase(), value)))
+        .collect()
 }
 
 fn jsx_control_descriptor(element: tree_sitter::Node<'_>, source: &str) -> Option<String> {
@@ -823,6 +595,286 @@ fn jsx_control_descriptor(element: tree_sitter::Node<'_>, source: &str) -> Optio
             .map(|name| format!("{kind}:{name}"))
             .unwrap_or(kind),
     )
+}
+
+fn supported_event_name(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "change" => Some("change"),
+        "click" => Some("click"),
+        "submit" => Some("submit"),
+        "input" => Some("input"),
+        _ => None,
+    }
+}
+
+fn handler_event_name(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    lower
+        .strip_prefix("on")
+        .and_then(|event| supported_event_name(event))
+}
+
+fn unwrap_expression<'tree>(mut node: tree_sitter::Node<'tree>) -> tree_sitter::Node<'tree> {
+    loop {
+        if !matches!(
+            node.kind(),
+            "as_expression" | "satisfies_expression" | "parenthesized_expression" | "non_null_expression"
+        ) {
+            return node;
+        }
+        let mut cursor = node.walk();
+        let Some(child) = node.named_children(&mut cursor).next() else {
+            return node;
+        };
+        node = child;
+    }
+}
+
+fn member_property_name(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if node.kind() != "member_expression" {
+        return None;
+    }
+    node.child_by_field_name("property")
+        .map(|property| node_text(property, source).to_ascii_lowercase())
+}
+
+fn member_object_identifier(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if node.kind() != "member_expression" {
+        return None;
+    }
+    let object = node.child_by_field_name("object")?;
+    (object.kind() == "identifier").then(|| node_text(object, source).to_string())
+}
+
+fn variable_control_names(
+    nodes: &[tree_sitter::Node<'_>],
+    source: &str,
+) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    for node in nodes.iter().filter(|node| node.kind() == "variable_declarator") {
+        let Some(name_node) = node.child_by_field_name("name") else {
+            continue;
+        };
+        if name_node.kind() != "identifier" {
+            continue;
+        }
+        let Some(value_node) = node.child_by_field_name("value") else {
+            continue;
+        };
+        let value = unwrap_expression(value_node);
+        if value.kind() != "call_expression" {
+            continue;
+        }
+        let Some(function) = value.child_by_field_name("function") else {
+            continue;
+        };
+        if member_property_name(function, source).as_deref() != Some("nameditem") {
+            continue;
+        }
+        if let Some(control_name) = first_static_string_argument(value, source) {
+            if !control_name.is_empty() && !secret_shaped_text(&control_name) {
+                names.insert(node_text(name_node, source).to_string(), control_name);
+            }
+        }
+    }
+    names
+}
+
+fn has_markup_attribute(tag: &str, attr: &str) -> bool {
+    let mut offset = 0usize;
+    while let Some(pos) = tag[offset..].find(attr).map(|pos| pos + offset) {
+        let name_start = pos;
+        let mut cursor = pos + attr.len();
+        offset = cursor;
+        let boundary = name_start == 0
+            || tag[..name_start]
+                .chars()
+                .last()
+                .is_some_and(char::is_whitespace);
+        if !boundary {
+            continue;
+        }
+        while let Some(c) = tag[cursor..].chars().next().filter(|c| c.is_whitespace()) {
+            cursor += c.len_utf8();
+        }
+        if tag[cursor..].starts_with('=') {
+            return true;
+        }
+    }
+    false
+}
+
+fn template_inline_events(markup: &str, controls: &BTreeSet<String>) -> BTreeSet<String> {
+    let lower = markup.to_ascii_lowercase();
+    let mut events = BTreeSet::new();
+    for control in controls {
+        let mut parts = control.splitn(2, ':');
+        let kind = parts.next().unwrap_or("");
+        let control_name = parts.next();
+        if kind.is_empty() {
+            continue;
+        }
+        let open = format!("<{kind}");
+        let mut cursor = 0usize;
+        while let Some(pos) = lower[cursor..].find(&open).map(|pos| pos + cursor) {
+            let after = pos + open.len();
+            if lower[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                cursor = after;
+                continue;
+            }
+            let end = lower[pos..]
+                .find('>')
+                .map(|end| pos + end)
+                .unwrap_or_else(|| byte_window_end(&lower, pos, 300));
+            let tag = &lower[pos..end.min(lower.len())];
+            let control_matches = control_name.is_none_or(|name| {
+                attr_value(tag, tag, "name").as_deref() == Some(name.to_ascii_lowercase().as_str())
+                    || attr_value(tag, tag, "id").as_deref() == Some(name.to_ascii_lowercase().as_str())
+            });
+            if control_matches {
+                for event in ["change", "click", "submit", "input"] {
+                    if has_markup_attribute(tag, &format!("on{event}")) {
+                        events.insert(event.to_string());
+                        if let Some(name) = control_name {
+                            events.insert(format!("{event}:{name}"));
+                        }
+                    }
+                }
+            }
+            cursor = end.max(after);
+        }
+    }
+    events
+}
+
+fn syntax_event_facts(
+    nodes: &[tree_sitter::Node<'_>],
+    source: &str,
+) -> BTreeSet<String> {
+    let variable_names = variable_control_names(nodes, source);
+    let mut events = BTreeSet::new();
+    for node in nodes {
+        match node.kind() {
+            "jsx_opening_element" | "jsx_self_closing_element" => {
+                let control = jsx_control_descriptor(*node, source);
+                let control_name = control
+                    .as_deref()
+                    .and_then(|control| control.split_once(':').map(|(_, name)| name));
+                for (attribute_name, _) in jsx_attributes(*node, source) {
+                    if let Some(event) = handler_event_name(&attribute_name) {
+                        events.insert(event.to_string());
+                        if let Some(name) = control_name {
+                            events.insert(format!("{event}:{name}"));
+                        }
+                    }
+                }
+            }
+            "template_string" => {
+                let markup = template_markup_source(*node, source);
+                let lower = markup.to_ascii_lowercase();
+                let controls = extract_controls(&lower, &markup);
+                events.extend(template_inline_events(&markup, &controls));
+            }
+            "assignment_expression" => {
+                let Some(left) = node.child_by_field_name("left") else {
+                    continue;
+                };
+                let Some(property) = member_property_name(left, source) else {
+                    continue;
+                };
+                if let Some(event) = handler_event_name(&property) {
+                    events.insert(event.to_string());
+                    if let Some(object) = member_object_identifier(left, source) {
+                        if let Some(control_name) = variable_names.get(&object) {
+                            events.insert(format!("{event}:{control_name}"));
+                        }
+                    }
+                }
+            }
+            "call_expression" => {
+                let Some(function) = node.child_by_field_name("function") else {
+                    continue;
+                };
+                if member_property_name(function, source).as_deref() == Some("addeventlistener") {
+                    if let Some(event_name) = first_static_string_argument(*node, source)
+                        .as_deref()
+                        .and_then(supported_event_name)
+                    {
+                        events.insert(event_name.to_string());
+                        if let Some(object) = member_object_identifier(function, source) {
+                            if let Some(control_name) = variable_names.get(&object) {
+                                events.insert(format!("{event_name}:{control_name}"));
+                            }
+                        }
+                    }
+                }
+            }
+            "pair" => {
+                if let Some(key) = node.child_by_field_name("key") {
+                    if key.kind() == "property_identifier" {
+                        if let Some(event) = handler_event_name(node_text(key, source)) {
+                            events.insert(event.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    events
+}
+
+fn is_json_member_property(node: tree_sitter::Node<'_>, source: &str) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    if parent.kind() != "member_expression"
+        || parent.child_by_field_name("property") != Some(node)
+    {
+        return false;
+    }
+    parent
+        .child_by_field_name("object")
+        .is_some_and(|object| node_text(object, source).eq_ignore_ascii_case("json"))
+}
+
+fn add_serialization_identifier_facts(text: &str, out: &mut BTreeSet<String>) {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("serialize") || lower.contains("deserialize") {
+        for token in source_tokens(text) {
+            if keep_fact_token(&token)
+                && !matches!(
+                    token.as_str(),
+                    "serialize" | "deserialize" | "stringify" | "parse" | "const" | "return" | "await" | "async"
+                )
+            {
+                out.insert(token);
+            }
+        }
+    }
+}
+
+fn syntax_serialization_facts(
+    nodes: &[tree_sitter::Node<'_>],
+    source: &str,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for node in nodes {
+        if !matches!(node.kind(), "identifier" | "property_identifier") {
+            continue;
+        }
+        let text = node_text(*node, source);
+        add_serialization_identifier_facts(text, &mut out);
+        let lower = text.to_ascii_lowercase();
+        if matches!(lower.as_str(), "stringify" | "parse") && is_json_member_property(*node, source) {
+            out.insert("json".to_string());
+        }
+    }
+    out
 }
 
 fn syntax_visible_control_facts(
@@ -862,16 +914,21 @@ fn structural_facts(text: &str) -> StructuralFacts {
 }
 
 fn structural_facts_for_language(text: &str, tsx: bool) -> StructuralFacts {
-    let (visible_tokens, controls) = parse_source(text, tsx)
-        .map(|parsed| syntax_visible_control_facts(parsed.tree.root_node(), text))
+    let (visible_tokens, controls, events, serialization) = parse_source(text, tsx)
+        .map(|parsed| {
+            let root = parsed.tree.root_node();
+            let nodes = collect_nodes(root);
+            let (visible_tokens, controls) = syntax_visible_control_facts(root, text);
+            let events = syntax_event_facts(&nodes, text);
+            let serialization = syntax_serialization_facts(&nodes, text);
+            (visible_tokens, controls, events, serialization)
+        })
         .unwrap_or_default();
-    let uncommented = strip_comments(text);
-    let lower = uncommented.to_ascii_lowercase();
     StructuralFacts {
         visible_tokens,
-        events: extract_events(&lower, &controls),
+        events,
         controls,
-        serialization: extract_serialization(text),
+        serialization,
     }
 }
 
@@ -1174,6 +1231,40 @@ const payload = serializeFinding("secretInternalValue");
         for forbidden in ["sk-live-secret-token", "secretInternalValue", "secretinternal", "live"] {
             assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
         }
+    }
+
+    #[test]
+    fn parser_events_require_syntax_not_string_text() {
+        let facts = structural_facts(r#"const note = 'onchange addEventListener("click")';"#);
+        assert!(!facts.events.contains("change"), "{facts:?}");
+        assert!(!facts.events.contains("click"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_jsx_and_dom_events_keep_named_control_association() {
+        let facts = structural_facts(r#"
+const view = <select name="jsxRun" onChange={save}/>;
+const runField = form.elements.namedItem('run') as HTMLSelectElement;
+runField.onchange = () => {};
+document.querySelector('button')?.addEventListener('click', save);
+"#);
+        assert!(facts.events.contains("change:jsxRun"), "{facts:?}");
+        assert!(facts.events.contains("change:run"), "{facts:?}");
+        assert!(facts.events.contains("click"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_serialization_ignores_comments_strings_and_regex_content() {
+        let facts = structural_facts(r#"
+const pattern = /[a/*]/;
+// function serializeCommented(input) { return input; }
+const note = 'deserializeStringified';
+function serializeFinding(input) { return JSON.stringify(input); }
+"#);
+        assert!(facts.serialization.contains("finding"), "{facts:?}");
+        assert!(facts.serialization.contains("json"), "{facts:?}");
+        assert!(!facts.serialization.contains("commented"), "{facts:?}");
+        assert!(!facts.serialization.contains("stringified"), "{facts:?}");
     }
 
     #[test]
