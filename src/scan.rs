@@ -571,8 +571,8 @@ fn jsx_static_attributes(
 
 fn jsx_control_descriptor(element: tree_sitter::Node<'_>, source: &str) -> Option<String> {
     let name_node = element.child_by_field_name("name")?;
-    let kind = node_text(name_node, source).to_ascii_lowercase();
-    if !matches!(kind.as_str(), "select" | "input" | "button" | "textarea") {
+    let kind = node_text(name_node, source);
+    if !matches!(kind, "select" | "input" | "button" | "textarea") {
         return None;
     }
     let attributes = jsx_static_attributes(element, source);
@@ -596,7 +596,7 @@ fn jsx_control_descriptor(element: tree_sitter::Node<'_>, source: &str) -> Optio
     Some(
         control_name
             .map(|name| format!("{kind}:{name}"))
-            .unwrap_or(kind),
+            .unwrap_or_else(|| kind.to_string()),
     )
 }
 
@@ -1296,6 +1296,13 @@ const payload = serializeFinding("secretInternalValue");
         for forbidden in ["sk-live-secret-token", "secretInternalValue", "secretinternal", "live"] {
             assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
         }
+    }
+
+    #[test]
+    fn parser_jsx_control_extraction_does_not_treat_capitalized_components_as_dom_controls() {
+        let facts = structural_facts(r#"const view = <><Select name="run"/><select name="real"/></>;"#);
+        assert!(!facts.controls.contains("select:run"), "{facts:?}");
+        assert!(facts.controls.contains("select:real"), "{facts:?}");
     }
 
     #[test]
