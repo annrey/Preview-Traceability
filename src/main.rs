@@ -147,6 +147,57 @@ impl fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
+impl From<io::Error> for CliError {
+    fn from(error: io::Error) -> Self {
+        let code = match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => "input_unreadable",
+            io::ErrorKind::InvalidData => "invalid_input",
+            io::ErrorKind::FileTooLarge => "input_too_large",
+            _ => "operation_failed",
+        };
+        cli_error(code, error.to_string())
+    }
+}
+
+impl From<&str> for CliError {
+    fn from(error: &str) -> Self {
+        invalid_input(error)
+    }
+}
+
+impl From<String> for CliError {
+    fn from(error: String) -> Self {
+        invalid_input(error)
+    }
+}
+
+impl From<serde_json::Error> for CliError {
+    fn from(error: serde_json::Error) -> Self {
+        invalid_input(error)
+    }
+}
+
+impl From<std::time::SystemTimeError> for CliError {
+    fn from(error: std::time::SystemTimeError) -> Self {
+        operation_failed(error)
+    }
+}
+
+fn read_bundle_cli(path: &Path) -> Result<Vec<u8>, CliError> {
+    read_bundle(path).map_err(|error| {
+        let message = error.to_string();
+        if error.kind() == io::ErrorKind::InvalidData && message.contains("invalid bundle") {
+            invalid_bundle(error)
+        } else if error.kind() == io::ErrorKind::InvalidData && message.contains("over the") {
+            cli_error("input_too_large", message)
+        } else if error.kind() == io::ErrorKind::InvalidData {
+            invalid_input(error)
+        } else {
+            input_unreadable(error)
+        }
+    })
+}
+
 struct CliSuccess {
     command: &'static str,
     result: Value,
@@ -180,6 +231,47 @@ fn write_failed(error: impl fmt::Display) -> CliError {
 
 fn operation_failed(error: impl fmt::Display) -> CliError {
     cli_error("operation_failed", error.to_string())
+}
+
+fn review_cli_error(error: ReviewError) -> CliError {
+    let code = match &error {
+        ReviewError::InvalidFinding(_) => "invalid_finding",
+        ReviewError::AnchorNotFound(_) => "anchor_not_found",
+        ReviewError::BundleMismatch { .. } => "bundle_digest_mismatch",
+    };
+    let details = match &error {
+        ReviewError::BundleMismatch { expected, actual } => Some(serde_json::json!({"expected": expected, "actual": actual})),
+        _ => None,
+    };
+    CliError { code, message: error.to_string(), details }
+}
+
+fn classified_operation_error(error: impl fmt::Display) -> CliError {
+    let message = error.to_string();
+    let prefix = message.split(':').next().unwrap_or("");
+    let code = match prefix {
+        "invalid_query" | "missing_snapshot" | "missing_object" | "snapshot_not_found" | "object_not_found" => match prefix {
+            "invalid_query" => "invalid_query",
+            "missing_snapshot" => "missing_snapshot",
+            "missing_object" => "missing_object",
+            "snapshot_not_found" => "snapshot_not_found",
+            _ => "object_not_found",
+        },
+        _ if message.contains("snapshot not found") || message.contains("unknown version id") => "snapshot_not_found",
+        _ if message.contains("object not found") || message.contains("unknown object id") => "object_not_found",
+        _ if message.contains("must be valid UTF-8") => "invalid_input",
+        _ if message.contains("unavailable") || message.contains("cache") => "unavailable",
+        _ => "operation_failed",
+    };
+    cli_error(code, message)
+}
+
+fn check_failed_error(report: Value) -> CliError {
+    CliError {
+        code: "check_failed",
+        message: "mapping proof failed".into(),
+        details: Some(serde_json::json!({"report": report})),
+    }
 }
 
 fn cli_success(command: &'static str, result: Value, legacy_text: Option<String>) -> CliSuccess {
@@ -1734,7 +1826,7 @@ fn review_with_comparison<'a>(
 /// `confirm` edits the bundle file in place as a JSON value tree, so
 /// hand-authored formatting of untouched content and unknown fields survive.
 /// The command never writes anything but the bundle it was given.
-fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+fn confirm_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
     let strs: Vec<&str> = args.iter().filter_map(|a| a.to_str()).collect();
     let (path, snapshot, from, to, relation, all) = match strs.as_slice() {
         ["confirm", path, snapshot, "--all"] => (path, snapshot, None, None, None, true),
@@ -1744,10 +1836,10 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
         ["confirm", path, snapshot, from, to, "--type", relation] => {
             (path, snapshot, Some(from), Some(to), Some(relation), false)
         }
-        _ => return Err(USAGE.into()),
+        _ => return Err(usage_error()),
     };
     let bundle_path = Path::new(path);
-    let bytes = read_bundle(bundle_path)?;
+    let bytes = read_bundle_cli(bundle_path)?;
     let mut bundle: Value = serde_json::from_slice(&bytes)?;
     let changed = confirm::confirm_edges(
         &mut bundle,
@@ -1783,7 +1875,7 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
             .write(true)
             .create_new(true)
             .open(&tmp);
-        let mut file = created?;
+        let mut file = created.map_err(write_failed)?;
         let result = (|| -> io::Result<()> {
             // Restrict before any content lands: the temp copy holds private
             // bundle bytes and must never be wider than the original.
@@ -1807,18 +1899,14 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error
             // already existed at the temp path.
             let _ = fs::remove_file(&tmp);
         }
-        result?;
+        result.map_err(write_failed)?;
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "status": if changed > 0 { "confirmed" } else { "noChange" },
-            "snapshot": snapshot,
-            "edgesConfirmed": changed,
-            "scope": "Confirmation records a reviewer's decision; it is not verification of the linked behavior.",
-        }))?
-    );
-    Ok(())
+    Ok(serde_json::json!({
+        "status": if changed > 0 { "confirmed" } else { "noChange" },
+        "snapshot": snapshot,
+        "edgesConfirmed": changed,
+        "scope": "Confirmation records a reviewer's decision; it is not verification of the linked behavior.",
+    }))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -1916,16 +2004,16 @@ fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &
     })
 }
 
-fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    if args.len() != 4 && args.len() != 6 { return Err(USAGE.into()) }
+fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
+    if args.len() != 4 && args.len() != 6 { return Err(usage_error()) }
     let finding_path = if args.len() == 6 {
-        if args[4] != "--finding" { return Err(USAGE.into()) }
+        if args[4] != "--finding" { return Err(usage_error()) }
         Some(Path::new(&args[5]))
     } else { None };
     let bundle_path=Path::new(&args[1]);
     let snapshot=args[2].to_str().ok_or("snapshot id must be valid UTF-8")?;
     let object_id=args[3].to_str().ok_or("object id must be valid UTF-8")?;
-    let bytes=read_bundle(bundle_path)?;
+    let bytes=read_bundle_cli(bundle_path)?;
     let value: Value=serde_json::from_slice(&bytes)?;
     let mut failures=Vec::<String>::new();
     let version=value["versions"].as_array().into_iter().flatten().find(|v| v["id"].as_str()==Some(snapshot));
@@ -1963,30 +2051,30 @@ fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<(), Box<dy
     }
     let passed=failures.is_empty();
     let links:Vec<_>=confirmed.iter().map(|e|serde_json::json!({"from":e["from"],"to":e["to"],"type":e["type"],"path":e["mappingCandidate"]["path"],"score":e["mappingCandidate"]["score"]})).collect();
-    println!("{}",serde_json::to_string_pretty(&serde_json::json!({
+    let report = serde_json::json!({
         "schemaVersion":1,"status":if passed{"passed"}else{"failed"},"snapshotId":snapshot,"objectId":object_id,
         "confirmedCandidateSourceLinkCount":confirmed.len(),"confirmedCandidateSourceLinks":links,"confirmedNonCandidateSourceLinkCount":noncandidate_confirmed,"unresolvedCandidateCount":unresolved,
         "failures":failures,"findingReview":review_status,
         "scope":"Checks candidate proof shape and digest-bound finding readback; runtime behavior and source execution are not verified."
-    }))?);
-    if passed { Ok(()) } else { std::process::exit(1) }
+    });
+    if passed { Ok(report) } else { Err(check_failed_error(report)) }
 }
 
-fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
     let strs:Vec<&str>=args.iter().filter_map(|a|a.to_str()).collect();
-    if strs.len()<8 { return Err(USAGE.into()) }
+    if strs.len()<8 { return Err(usage_error()) }
     let (ledger_path,bundle_path,snapshot,object_id,source_id)=(Path::new(strs[1]),Path::new(strs[2]),strs[3],strs[4],strs[5]);
     let mut decision=None; let mut note=None; let mut i=6;
     while i+1<strs.len() {
-        match strs[i] { "--decision"=>decision=Some(strs[i+1]), "--note"=>note=Some(strs[i+1]), _=>return Err(USAGE.into()) }
+        match strs[i] { "--decision"=>decision=Some(strs[i+1]), "--note"=>note=Some(strs[i+1]), _=>return Err(usage_error()) }
         i+=2;
     }
-    if i != strs.len() { return Err(USAGE.into()) }
+    if i != strs.len() { return Err(usage_error()) }
     let decision=decision.ok_or("missing --decision")?;
     if !matches!(decision,"confirmed"|"rejected") { return Err("--decision must be confirmed or rejected".into()) }
     if decision=="rejected" && note.is_none_or(|n|n.trim().is_empty()) { return Err("rejected decisions require a non-empty --note".into()) }
     let lock_path=ledger_path.with_extension("lock");
-    let lock_file=fs::OpenOptions::new().write(true).create(true).truncate(false).open(&lock_path)?;
+    let lock_file=fs::OpenOptions::new().write(true).create(true).truncate(false).open(&lock_path).map_err(write_failed)?;
     lock_file.try_lock().map_err(|error| {
         match error {
             fs::TryLockError::WouldBlock => io::Error::other("ledger is locked by another writer"),
@@ -1994,7 +2082,7 @@ fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<(), 
         }
     })?;
     let _lock_file=lock_file;
-    let bytes=read_bundle(bundle_path)?;
+    let bytes=read_bundle_cli(bundle_path)?;
     let bundle:Value=serde_json::from_slice(&bytes)?;
     let version=bundle["versions"].as_array().into_iter().flatten().find(|v|v["id"].as_str()==Some(snapshot)).ok_or_else(||io::Error::other("snapshot not found"))?;
     let edge=version["edges"].as_array().into_iter().flatten().find(|e|e["from"].as_str()==Some(object_id)&&e["to"].as_str()==Some(source_id)&&e["type"].as_str()==Some("calls")&&e.get("mappingCandidate").is_some()).ok_or_else(||io::Error::other("candidate edge not found"))?;
@@ -2008,32 +2096,28 @@ fn record_candidate_decision_command(args: &[std::ffi::OsString]) -> Result<(), 
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
     entries.push(serde_json::json!({"snapshotId":snapshot,"objectId":object_id,"sourceNodeId":source_id,"relation":"calls","decision":decision,"note":note,"bundleSha256":sha256_hex(&bytes),"recordedAtUnix":now}));
     let count=entries.len();
-    write_file_atomic(ledger_path,serde_json::to_string_pretty(&ledger)?.as_bytes())?;
-    println!("{}",serde_json::to_string_pretty(&serde_json::json!({"status":"recorded","decision":decision,"entryCount":count,"scope":"Ledger records reviewer judgment; it does not mutate or verify the candidate edge."}))?);
-    Ok(())
+    write_file_atomic(ledger_path,serde_json::to_string_pretty(&ledger)?.as_bytes()).map_err(write_failed)?;
+    Ok(serde_json::json!({"status":"recorded","decision":decision,"entryCount":count,"scope":"Ledger records reviewer judgment; it does not mutate or verify the candidate edge."}))
 }
 
-fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
+fn review_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
     if args.len() != 3 && args.len() != 5 {
-        return Err(USAGE.into());
+        return Err(usage_error());
     }
     let reproduction_path = if args.len() == 5 {
         if args[3] != "--reproduction" {
-            return Err(USAGE.into());
+            return Err(usage_error());
         }
         Some(Path::new(&args[4]))
     } else {
         None
     };
     let bundle_path = Path::new(&args[1]);
-    let bundle_bytes = read_bundle(bundle_path)?;
+    let bundle_bytes = read_bundle_cli(bundle_path)?;
     let bundle: Bundle = serde_json::from_slice(&bundle_bytes)?;
-    let read_finding = |path: &Path| -> Result<(Vec<u8>, Option<String>), Box<dyn std::error::Error>> {
+    let read_finding = |path: &Path| -> Result<(Vec<u8>, Option<String>), CliError> {
         let bytes = fs::read(path).map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!("could not read {}: {e}", path.display()),
-            )
+            input_unreadable(format!("could not read {}: {e}", path.display()))
         })?;
         let store_id = path
             .file_stem()
@@ -2062,10 +2146,9 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
         reproduction_ref,
     )
     .map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: {e}", finding_path.display()),
-        )
+        let mut error = review_cli_error(e);
+        error.message = format!("{}: {}", finding_path.display(), error.message);
+        error
     })?;
     if reproduction_unreadable {
         report.later_reproduction = serde_json::json!({
@@ -2073,102 +2156,74 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
             "reason":"the later reproduction could not be read"
         });
     }
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(())
+    Ok(serde_json::to_value(&report)?)
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let command = args.first().and_then(|arg| arg.to_str());
-    let (path, mode) = match (command, args.as_slice()) {
-        (Some("-h" | "--help"), [_]) => {
-            println!("{USAGE}");
-            return Ok(());
+fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError> {
+    let command = args.first().and_then(|arg| arg.to_str()).ok_or_else(usage_error)?;
+    match command {
+        "validate" if args.len() == 2 => {
+            read_bundle_cli(Path::new(&args[1]))?;
+            Ok(cli_success("validate", serde_json::json!({"status":"valid"}), Some("Valid bundle".into())))
         }
-        (Some("validate"), [_, path]) => {
-            read_bundle(Path::new(path))?;
-            println!("Valid bundle");
-            return Ok(());
-        }
-        (Some("inspect"), [_, path, version, object]) => {
-            let version = version.to_str().ok_or("version id must be valid UTF-8")?;
-            let object = object.to_str().ok_or("object id must be valid UTF-8")?;
-            let bytes = read_bundle(Path::new(path))?;
+        "inspect" if args.len() == 4 => {
+            let version = args[2].to_str().ok_or("version id must be valid UTF-8")?;
+            let object = args[3].to_str().ok_or("object id must be valid UTF-8")?;
+            let bytes = read_bundle_cli(Path::new(&args[1]))?;
             let bundle: Value = serde_json::from_slice(&bytes)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&inspect(&bundle, version, object)?)?
-            );
-            return Ok(());
+            let result = inspect(&bundle, version, object).map_err(classified_operation_error)?;
+            Ok(cli_success("inspect", serde_json::to_value(result)?, None))
         }
-        (Some("index"), [_, path, snapshot] | [_, path, snapshot, _]) => {
-            let snapshot = snapshot.to_str().ok_or("snapshot id must be valid UTF-8")?;
-            let query = args
-                .get(3)
-                .map(|query| query.to_str().ok_or("query must be valid UTF-8"))
-                .transpose()?;
-            let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(path))?)?;
-            let result = project_index::search(&bundle, Some(snapshot), query)
-                .map_err(|error| error.to_string())?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
-            return Ok(());
+        "index" if args.len() == 3 || args.len() == 4 => {
+            let snapshot = args[2].to_str().ok_or("snapshot id must be valid UTF-8")?;
+            let query = args.get(3).map(|query| query.to_str().ok_or("query must be valid UTF-8")).transpose()?;
+            let bundle: Bundle = serde_json::from_slice(&read_bundle_cli(Path::new(&args[1]))?)?;
+            let result = project_index::search(&bundle, Some(snapshot), query).map_err(classified_operation_error)?;
+            Ok(cli_success("index", serde_json::to_value(result)?, None))
         }
-        (Some("impact"), [_, path, snapshot, object]) => {
-            let snapshot = snapshot.to_str().ok_or("snapshot id must be valid UTF-8")?;
-            let object = object.to_str().ok_or("object id must be valid UTF-8")?;
-            let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(path))?)?;
-            let result = impact::trace(&bundle, Some(snapshot), Some(object))
-                .map_err(|error| error.to_string())?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
-            return Ok(());
+        "impact" if args.len() == 4 => {
+            let snapshot = args[2].to_str().ok_or("snapshot id must be valid UTF-8")?;
+            let object = args[3].to_str().ok_or("object id must be valid UTF-8")?;
+            let bundle: Bundle = serde_json::from_slice(&read_bundle_cli(Path::new(&args[1]))?)?;
+            let result = impact::trace(&bundle, Some(snapshot), Some(object)).map_err(classified_operation_error)?;
+            Ok(cli_success("impact", serde_json::to_value(result)?, None))
         }
-        (Some("path"), [_, path, snapshot, from, to]) => {
-            let snapshot = snapshot.to_str().ok_or("snapshot id must be valid UTF-8")?;
-            let from = from.to_str().ok_or("from id must be valid UTF-8")?;
-            let to = to.to_str().ok_or("to id must be valid UTF-8")?;
-            let bundle: Bundle = serde_json::from_slice(&read_bundle(Path::new(path))?)?;
-            let result =
-                path_query::query(&bundle, snapshot, from, to).map_err(|e| e.to_string())?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
-            return Ok(());
+        "path" if args.len() == 5 => {
+            let snapshot = args[2].to_str().ok_or("snapshot id must be valid UTF-8")?;
+            let from = args[3].to_str().ok_or("from id must be valid UTF-8")?;
+            let to = args[4].to_str().ok_or("to id must be valid UTF-8")?;
+            let bundle: Bundle = serde_json::from_slice(&read_bundle_cli(Path::new(&args[1]))?)?;
+            let result = path_query::query(&bundle, snapshot, from, to).map_err(classified_operation_error)?;
+            Ok(cli_success("path", serde_json::to_value(result)?, None))
         }
-        (Some("review"), _) => {
-            review_command(&args)?;
-            return Ok(());
+        "review" => Ok(cli_success("review", review_command(args)?, None)),
+        "check-mapping-proof" => Ok(cli_success("check-mapping-proof", check_mapping_proof_command(args)?, None)),
+        "record-candidate-decision" => Ok(cli_success("record-candidate-decision", record_candidate_decision_command(args)?, None)),
+        "confirm" => Ok(cli_success("confirm", confirm_command(args)?, None)),
+        "import" => {
+            let report = adapters::run(&args[1..]).map_err(classified_operation_error)?;
+            Ok(cli_success("import", serde_json::to_value(report)?, None))
         }
-        (Some("check-mapping-proof"), _) => {
-            check_mapping_proof_command(&args)?;
-            return Ok(());
-        }
-        (Some("record-candidate-decision"), _) => {
-            record_candidate_decision_command(&args)?;
-            return Ok(());
-        }
-        (Some("cache-candidate-model"), [_,] | [_, _, _]) => {
+        "cache-candidate-model" if args.len() == 1 || args.len() == 3 => {
             let cache_dir = if args.len() == 1 {
                 candidates::candidate_model_cache_root(None)
             } else if args.len() == 3 && args[1] == "--cache-dir" {
                 candidates::candidate_model_cache_root(args[2].to_str())
             } else {
-                return Err(USAGE.into());
+                return Err(usage_error());
             };
             let model_revision = candidates::download_candidate_model(&cache_dir).map_err(|error| {
-                io::Error::other(format!("could not cache candidate embedding model: {error}"))
+                cli_error("unavailable", format!("could not cache candidate embedding model: {error}"))
             })?;
-            println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            Ok(cli_success("cache-candidate-model", serde_json::json!({
                 "status":"cached",
                 "model": candidates::CANDIDATE_MODEL,
                 "modelRevision": model_revision,
                 "cacheDir": cache_dir,
-            }))?);
-            return Ok(());
+            }), None))
         }
-        (Some("map-candidates"), _) => {
-            if args.len() < 5 || (args.len() - 5) % 2 != 0 {
-                return Err(USAGE.into());
-            }
+        "map-candidates" => {
+            if args.len() < 5 || (args.len() - 5) % 2 != 0 { return Err(usage_error()) }
             let mut cache_dir = None;
             let mut top = 3usize;
             let mut out = None;
@@ -2179,34 +2234,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let value = args.get(index + 1).and_then(|value| value.to_str()).ok_or("option value must be valid UTF-8")?;
                 match flag {
                     "--cache-dir" => cache_dir = Some(value),
-                    "--top" => top = value.parse::<usize>().map_err(|_| "--top must be a decimal integer")?,
+                    "--top" => top = value.parse::<usize>().map_err(|_| invalid_input("--top must be a decimal integer"))?,
                     "--out" => out = Some(value),
                     "--format" => format = value,
-                    _ => return Err(USAGE.into()),
+                    _ => return Err(usage_error()),
                 }
                 index += 2;
             }
-            if top == 0 || top > 10 { return Err("--top must be between 1 and 10".into()) }
-            if !matches!(format,"bundle"|"summary") { return Err("--format must be bundle or summary".into()) }
-            if format=="summary" && out.is_none() { return Err("--format summary requires --out".into()) }
+            if top == 0 || top > 10 { return Err(invalid_input("--top must be between 1 and 10")) }
+            if !matches!(format,"bundle"|"summary") { return Err(invalid_input("--format must be bundle or summary")) }
+            if format=="summary" && out.is_none() { return Err(invalid_input("--format summary requires --out")) }
             let artifact_path = Path::new(&args[1]);
             let scan_path = Path::new(&args[3]);
             let artifact_snapshot = args[2].to_str().ok_or("artifact snapshot must be valid UTF-8")?;
             let scan_snapshot = args[4].to_str().ok_or("scan snapshot must be valid UTF-8")?;
-            let artifact_bytes = read_bundle(artifact_path)?;
-            validate(&artifact_bytes).map_err(|error| io::Error::other(format!("invalid artifact bundle: {error}")))?;
-            let scan_bytes = read_bundle(scan_path)?;
-            validate(&scan_bytes).map_err(|error| io::Error::other(format!("invalid scan bundle: {error}")))?;
+            let artifact_bytes = read_bundle_cli(artifact_path)?;
+            validate(&artifact_bytes).map_err(|error| invalid_bundle(format!("invalid artifact bundle: {error}")))?;
+            let scan_bytes = read_bundle_cli(scan_path)?;
+            validate(&scan_bytes).map_err(|error| invalid_bundle(format!("invalid scan bundle: {error}")))?;
             let mut artifact: Value = serde_json::from_slice(&artifact_bytes)?;
             let scan_bundle: Value = serde_json::from_slice(&scan_bytes)?;
-            let artifacts = candidates::artifact_objects(&artifact, artifact_snapshot).map_err(io::Error::other)?;
-            let sources = candidates::source_symbols(&scan_bundle, scan_snapshot).map_err(io::Error::other)?;
+            let artifacts = candidates::artifact_objects(&artifact, artifact_snapshot).map_err(classified_operation_error)?;
+            let sources = candidates::source_symbols(&scan_bundle, scan_snapshot).map_err(classified_operation_error)?;
             let cache = candidates::candidate_model_cache_root(cache_dir);
             let mut embedder = candidates::fastembedder(&cache).map_err(|error| {
-                io::Error::other(format!("cached candidate model is unavailable; run `preview-provenance cache-candidate-model` first: {error}"))
+                cli_error("unavailable", format!("cached candidate model is unavailable; run `preview-provenance cache-candidate-model` first: {error}"))
             })?;
             let digest = candidates::canonical_input_digest(&artifacts, &sources);
-            let ranked = candidates::rank_candidates(&mut embedder, &artifacts, &sources, top).map_err(io::Error::other)?;
+            let ranked = candidates::rank_candidates(&mut embedder, &artifacts, &sources, top).map_err(classified_operation_error)?;
             let provenance = serde_json::json!({
                 "extractor":"fastembed-rs",
                 "extractorVersion":candidates::CANDIDATE_EXTRACTOR_VERSION,
@@ -2222,52 +2277,79 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|e| e.get("mappingCandidate").is_some())
                 .map(candidate_edge_key)
                 .collect();
-            candidates::apply_candidate_edges(&mut artifact, artifact_snapshot, &scan_bundle, scan_snapshot, &ranked, &provenance).map_err(io::Error::other)?;
+            candidates::apply_candidate_edges(&mut artifact, artifact_snapshot, &scan_bundle, scan_snapshot, &ranked, &provenance).map_err(classified_operation_error)?;
             let output = serde_json::to_vec_pretty(&artifact)?;
-            validate(&output).map_err(|error| io::Error::other(format!("candidate mapping produced an invalid draft: {error}")))?;
-            if let Some(out_path)=out {
+            validate(&output).map_err(|error| operation_failed(format!("candidate mapping produced an invalid draft: {error}")))?;
+            let result = if let Some(out_path)=out {
                 for input in [artifact_path,scan_path] {
-                    if same_file(input,Path::new(out_path)) { return Err("--out must not overwrite an input bundle".into()) }
+                    if same_file(input,Path::new(out_path)) { return Err(invalid_input("--out must not overwrite an input bundle")) }
                 }
-                write_file_atomic(Path::new(out_path),&output)?;
+                write_file_atomic(Path::new(out_path),&output).map_err(write_failed)?;
                 if format=="summary" {
-                    println!("{}",serde_json::to_string_pretty(&candidate_summary(&artifact,artifact_snapshot,scan_snapshot,out_path,&provenance,&preexisting_candidates))?);
+                    candidate_summary(&artifact,artifact_snapshot,scan_snapshot,out_path,&provenance,&preexisting_candidates)
                 } else {
-                    println!("{}",serde_json::to_string_pretty(&serde_json::json!({"status":"drafted","outputPath":out_path}))?);
+                    serde_json::json!({"status":"drafted","outputPath":out_path})
                 }
             } else {
-                println!("{}", String::from_utf8(output)?);
-            }
-            return Ok(());
+                artifact
+            };
+            Ok(cli_success("map-candidates", result, None))
         }
-        (Some("scan"), [_, root] | [_, root, _]) => {
-            let root = PathBuf::from(root);
-            let snapshot = args
-                .get(2)
-                .and_then(|value| value.to_str())
-                .unwrap_or("scan");
-            let bundle = scan::scan(&root, snapshot).map_err(io::Error::other)?;
-            println!("{}", serde_json::to_string_pretty(&bundle)?);
-            return Ok(());
+        "scan" if args.len() == 2 || args.len() == 3 => {
+            let root = PathBuf::from(&args[1]);
+            let snapshot = args.get(2).and_then(|value| value.to_str()).unwrap_or("scan");
+            let bundle = scan::scan(&root, snapshot).map_err(classified_operation_error)?;
+            Ok(cli_success("scan", bundle, None))
         }
-        (Some("confirm"), _) => {
-            confirm_command(&args)?;
-            return Ok(());
+        _ => Err(usage_error()),
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let raw_args: Vec<_> = env::args_os().skip(1).collect();
+    let (format, args) = match parse_output_format(&raw_args) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            print_cli_error("cli", &error, &[], CliOutputFormat::Envelope);
+            std::process::exit(2);
         }
-        (Some("import"), _) => {
-            adapters::run(&args[1..])?;
-            return Ok(());
-        }
-        (Some("serve"), [_]) | (_, []) => (root.join("examples/demo.bundle.json"), "assembly-demo"),
-        (Some("serve"), [_, path]) => (PathBuf::from(path), "read-only"),
-        (Some("validate" | "inspect" | "index" | "impact" | "path" | "scan"), _) => {
-            return Err(USAGE.into())
-        }
-        (Some(command), _) if command.starts_with('-') => return Err(USAGE.into()),
-        (_, [path]) => (PathBuf::from(path), "read-only"),
-        _ => return Err(USAGE.into()),
     };
-    serve(root, read_bundle(&path)?, mode).await
+    let command = args.first().and_then(|arg| arg.to_str());
+
+    if matches!(command, Some("-h" | "--help")) && args.len() == 1 {
+        let output = cli_success(
+            "help",
+            serde_json::json!({"usage": USAGE}),
+            Some(USAGE.to_string()),
+        );
+        print_cli_success(&output, format);
+        return Ok(());
+    }
+
+    let serve_target = match (command, args.as_slice()) {
+        (Some("serve"), [_]) | (None, []) => Some((root.join("examples/demo.bundle.json"), "assembly-demo")),
+        (Some("serve"), [_, path]) => Some((PathBuf::from(path), "read-only")),
+        (Some(command), _) if command.starts_with('-') => None,
+        (Some(_), [_]) => args.first().map(|path| (PathBuf::from(path), "read-only")),
+        _ => None,
+    };
+
+    if let Some((path, mode)) = serve_target {
+        let bytes = read_bundle(&path)?;
+        return serve(root, bytes, mode).await;
+    }
+
+    let command_name = command.unwrap_or("cli");
+    match run_batch_command(&args) {
+        Ok(output) => print_cli_success(&output, format),
+        Err(error) => {
+            print_cli_error(command_name, &error, &[], format);
+            std::process::exit(if error.code == "invalid_usage" { 2 } else { 1 });
+        }
+    }
+    Ok(())
 }
 
 // The finding store is the workbench's own local memory: saving archives
@@ -2655,6 +2737,24 @@ mod tests {
         assert_eq!(envelope["error"]["details"]["expected"], "a");
         assert!(envelope.get("result").is_none());
         assert!(envelope.get("warnings").is_none());
+    }
+
+    #[test]
+    fn cli_error_mapping_preserves_review_failure_codes() {
+        let invalid = super::review_cli_error(ReviewError::InvalidFinding("bad".into()));
+        assert_eq!(invalid.code, "invalid_finding");
+        let missing = super::review_cli_error(ReviewError::AnchorNotFound("missing".into()));
+        assert_eq!(missing.code, "anchor_not_found");
+        let mismatch = super::review_cli_error(ReviewError::BundleMismatch { expected: "a".into(), actual: "b".into() });
+        assert_eq!(mismatch.code, "bundle_digest_mismatch");
+    }
+
+    #[test]
+    fn cli_error_mapping_preserves_failed_proof_report() {
+        let report = serde_json::json!({"schemaVersion":1,"status":"failed","failures":["zeroConfirmedCandidateSourceEdges"]});
+        let error = super::check_failed_error(report);
+        assert_eq!(error.code, "check_failed");
+        assert_eq!(error.details.as_ref().unwrap()["report"]["status"], "failed");
     }
 
     #[test]
