@@ -2340,7 +2340,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some((path, mode)) = serve_target {
         let bytes = read_bundle(&path)?;
-        return serve(root, bytes, mode).await;
+        return serve(root, bytes, mode, format).await;
     }
 
     let command_name = command.unwrap_or("cli");
@@ -2673,8 +2673,10 @@ async fn serve(
     root: &Path,
     bytes: Vec<u8>,
     mode: &'static str,
+    output_format: CliOutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let sha256 = sha256_hex(&bytes);
+    let startup_sha256 = sha256.clone();
     let bundle = Arc::new(serde_json::from_slice(&bytes)?);
     let app = Router::new()
         .route("/api/bundle", get(get_bundle))
@@ -2694,7 +2696,21 @@ async fn serve(
         });
     let port = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse()?;
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
-    println!("Preview available at http://{}", listener.local_addr()?);
+    let url = format!("http://{}", listener.local_addr()?);
+    match output_format {
+        CliOutputFormat::Legacy => println!("Preview available at {url}"),
+        CliOutputFormat::Envelope => print_json(&serde_json::json!({
+            "schemaVersion": 1,
+            "status": "success",
+            "command": "serve",
+            "result": {
+                "status": "listening",
+                "url": url,
+                "mode": mode,
+                "bundleSha256": startup_sha256,
+            },
+        })),
+    }
     axum::serve(listener, app).await?;
     Ok(())
 }

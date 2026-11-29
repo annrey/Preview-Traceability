@@ -2,7 +2,7 @@
 // One synthetic bundle exercises the CLI, the HTTP API, and the
 // TypeScript query layer against the same fixture so the duplicated
 // Rust/TS relation rules cannot drift unnoticed.
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,7 @@ import { pathGraph, sameEdge } from '../web/src/path-query.ts';
 import { candidates, sourceLabel, trace } from '../web/src/graph.ts';
 
 const binary = 'target/debug/preview-provenance';
+const cliJson = args => JSON.parse(execFileSync(binary, args, { encoding: 'utf8' })).result;
 const ordersBundle = 'examples/captured-orders.bundle.json';
 const parityBundle = 'examples/parity.bundle.json';
 
@@ -21,7 +22,12 @@ async function serve(bundle, extraEnv = {}) {
     let text = '';
     const timer = setTimeout(() => reject(new Error('Server did not start')), 10000);
     server.once('error', reject); server.once('exit', code => reject(new Error('Server exited: ' + code)));
-    server.stdout.on('data', chunk => { text += chunk; const match = text.match(/Preview available at (http:\/\/\S+)/); if (match) { clearTimeout(timer); resolve(match[1]); } });
+    server.stdout.on('data', chunk => {
+      text += chunk;
+      const match = text.match(/Preview available at (http:\/\/\S+)/) || text.match(/"url":\s*"(http:[^"]+)"/);
+      const envelopeStarted = text.includes('"command": "serve"') && text.includes('"status": "listening"') && text.includes('"bundleSha256"');
+      if (match && (match[1] || envelopeStarted)) { clearTimeout(timer); resolve(match[1] || match[2]); }
+    });
   });
   return { url, kill: () => server.kill() };
 }
@@ -31,7 +37,7 @@ async function serve(bundle, extraEnv = {}) {
   const { url, kill } = await serve(ordersBundle);
   try {
     for (const [from, to] of [['target:review-draft', 'service:review-draft'], ['target:review-ready', 'service:review-ready'], ['target:review-draft', 'service:review-ready']]) {
-      const cli = JSON.parse(execFileSync(binary, ['path', ordersBundle, 'captured-orders-v1', from, to], { encoding: 'utf8' }));
+      const cli = cliJson(['path', ordersBundle, 'captured-orders-v1', from, to]);
       const response = await fetch(url + '/api/path?' + new URLSearchParams({ snapshot: 'captured-orders-v1', from, to }));
       assert.equal(response.status, 200);
       const actual = await response.json();
@@ -58,7 +64,7 @@ async function serve(bundle, extraEnv = {}) {
   try {
     const version = JSON.parse(readFileSync(parityBundle, 'utf8')).versions[0];
     const object = 'service:pricing';
-    const cli = JSON.parse(execFileSync(binary, ['impact', parityBundle, 'parity-v1', object], { encoding: 'utf8' }));
+    const cli = cliJson(['impact', parityBundle, 'parity-v1', object]);
     const response = await fetch(url + '/api/impact?' + new URLSearchParams({ snapshot: 'parity-v1', object }));
     assert.equal(response.status, 200);
     const http = await response.json();
@@ -76,7 +82,9 @@ async function serve(bundle, extraEnv = {}) {
     for (const [params, code] of [[{ snapshot: 'wrong', object }, 'snapshot_not_found'], [{ snapshot: 'parity-v1', object: 'missing' }, 'object_not_found']]) {
       const bad = await fetch(url + '/api/impact?' + new URLSearchParams(params));
       assert.equal(bad.status, 404); assert.equal((await bad.json()).error.code, code);
-      assert.throws(() => execFileSync(binary, ['impact', parityBundle, params.snapshot, params.object], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+      const failed = spawnSync(binary, ['impact', parityBundle, params.snapshot, params.object], { encoding: 'utf8' });
+      assert.notEqual(failed.status, 0);
+      assert.equal(JSON.parse(failed.stdout).error.code, code);
     }
     // Path on the parity fixture covers statuses the orders bundle
     // cannot: a confirmed call, an inferred-only link, and no edge.
@@ -86,7 +94,7 @@ async function serve(bundle, extraEnv = {}) {
       ['target:checkout', 'target:orders', 'inferred_only'],
       ['component:gateway', 'service:pricing', 'no_path'],
     ]) {
-      const cli = JSON.parse(execFileSync(binary, ['path', parityBundle, 'parity-v1', from, to], { encoding: 'utf8' }));
+      const cli = cliJson(['path', parityBundle, 'parity-v1', from, to]);
       const response = await fetch(url + '/api/path?' + new URLSearchParams({ snapshot: 'parity-v1', from, to }));
       assert.equal(response.status, 200);
       const http = await response.json();
@@ -106,7 +114,7 @@ async function serve(bundle, extraEnv = {}) {
     const byId = new Map(version.nodes.map(n => [n.id, n]));
     for (const q of ['', 'pricing', 'gateway']) {
       const cliArgs = ['index', parityBundle, 'parity-v1', ...(q ? [q] : [])];
-      const cli = JSON.parse(execFileSync(binary, cliArgs, { encoding: 'utf8' }));
+      const cli = cliJson(cliArgs);
       const response = await fetch(url + '/api/project-index?' + new URLSearchParams({ snapshot: 'parity-v1', q }));
       assert.equal(response.status, 200);
       const http = await response.json();
@@ -154,13 +162,13 @@ async function serve(bundle, extraEnv = {}) {
   const bPath = join(dir, 'b.json');
   writeFileSync(aPath, finding('run-a'));
   writeFileSync(bPath, finding('run-b'));
-  const report = JSON.parse(execFileSync(binary, ['review', parityBundle, aPath, '--reproduction', bPath], { encoding: 'utf8' }));
+  const report = cliJson(['review', parityBundle, aPath, '--reproduction', bPath]);
   assert.equal(report.runtimeEvidence.status, 'selfReportedConsistent');
   assert.deepEqual(report.laterReproduction.status, 'supplied');
   assert.equal(report.laterReproduction.runId, 'run-b');
-  const alone = JSON.parse(execFileSync(binary, ['review', parityBundle, aPath], { encoding: 'utf8' }));
+  const alone = cliJson(['review', parityBundle, aPath]);
   assert.equal(alone.laterReproduction.status, 'notSupplied');
-  const missingReproduction = JSON.parse(execFileSync(binary, ['review', parityBundle, aPath, '--reproduction', join(dir, 'missing.json')], { encoding: 'utf8' }));
+  const missingReproduction = cliJson(['review', parityBundle, aPath, '--reproduction', join(dir, 'missing.json')]);
   assert.equal(missingReproduction.runtimeEvidence.status, 'selfReportedConsistent');
   assert.equal(missingReproduction.laterReproduction.status, 'notComparable');
   assert.match(missingReproduction.laterReproduction.reason, /could not be read/);

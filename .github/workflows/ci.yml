@@ -17,6 +17,8 @@ jobs:
         run: cargo test --locked
       - name: Build
         run: cargo build --locked
+      - name: CLI output envelope
+        run: node tests/cli-output-envelope.mjs
       - name: CLI/HTTP parity
         run: node tests/cli-http-parity.mjs
       - name: Candidate mapping acceptance
