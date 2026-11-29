@@ -2223,7 +2223,7 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             }), None))
         }
         "map-candidates" => {
-            if args.len() < 5 || (args.len() - 5) % 2 != 0 { return Err(usage_error()) }
+            if args.len() < 5 || !(args.len() - 5).is_multiple_of(2) { return Err(usage_error()) }
             let mut cache_dir = None;
             let mut top = 3usize;
             let mut out = None;
