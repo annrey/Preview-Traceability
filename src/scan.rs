@@ -22,82 +22,163 @@ const SKIP_DIRS: [&str; 9] = [
     ".cache",
 ];
 
+struct ParsedSource {
+    tree: tree_sitter::Tree,
+    partial: bool,
+}
+
+fn parse_source(text: &str, tsx: bool) -> Result<ParsedSource, String> {
+    let mut parser = tree_sitter::Parser::new();
+    let language = if tsx {
+        tree_sitter_typescript::LANGUAGE_TSX
+    } else {
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT
+    };
+    parser
+        .set_language(&language.into())
+        .map_err(|error| format!("cannot load tree-sitter TypeScript grammar: {error}"))?;
+    let tree = parser
+        .parse(text, None)
+        .ok_or_else(|| "tree-sitter produced no parse tree".to_string())?;
+    let partial = tree.root_node().has_error();
+    Ok(ParsedSource { tree, partial })
+}
+
+fn node_text<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> &'a str {
+    node.utf8_text(source.as_bytes()).unwrap_or("")
+}
+
+fn collect_nodes<'tree>(root: tree_sitter::Node<'tree>) -> Vec<tree_sitter::Node<'tree>> {
+    let mut nodes = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        nodes.push(node);
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.named_children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    nodes
+}
+
+fn static_string_content(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if node.kind() != "string" {
+        return None;
+    }
+    let raw = node_text(node, source);
+    if raw.len() < 2 {
+        return None;
+    }
+    let quote = raw.as_bytes()[0];
+    if !matches!(quote, b'\'' | b'"') || raw.as_bytes()[raw.len() - 1] != quote {
+        return None;
+    }
+    let inner = &raw[1..raw.len() - 1];
+    // Escaped module specifiers are rare and easy to misread; treating them
+    // as non-static is safer than inventing a path the runtime may not use.
+    if inner.contains('\\') {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
+fn static_template_content(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if node.kind() != "template_string" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    if node
+        .named_children(&mut cursor)
+        .any(|child| child.kind() == "template_substitution")
+    {
+        return None;
+    }
+    let raw = node_text(node, source);
+    if raw.len() < 2 || !raw.starts_with('`') || !raw.ends_with('`') {
+        return None;
+    }
+    let inner = &raw[1..raw.len() - 1];
+    if inner.contains('\\') {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
+fn static_string_like_content(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    static_string_content(node, source).or_else(|| static_template_content(node, source))
+}
+
+fn first_static_string_argument(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    let arguments = node.child_by_field_name("arguments")?;
+    if arguments.kind() != "arguments" {
+        return None;
+    }
+    let mut cursor = arguments.walk();
+    for child in arguments.named_children(&mut cursor) {
+        if child.kind() == "comment" {
+            continue;
+        }
+        return static_string_like_content(child, source);
+    }
+    None
+}
+
+fn push_relative_spec(specs: &mut Vec<String>, spec: String) {
+    if spec.starts_with("./") || spec.starts_with("../") {
+        specs.push(spec);
+    }
+}
+
+fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<String> {
+    let mut specs = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "import_statement" | "export_statement" => {
+                let mut cursor = node.walk();
+                let source_node = node.child_by_field_name("source").or_else(|| {
+                    node.named_children(&mut cursor)
+                        .find(|child| child.kind() == "import_require_clause")
+                        .and_then(|clause| clause.child_by_field_name("source"))
+                });
+                if let Some(source_node) = source_node {
+                    if let Some(spec) = static_string_content(source_node, source) {
+                        push_relative_spec(&mut specs, spec);
+                    }
+                }
+            }
+            "call_expression" => {
+                if let Some(function) = node.child_by_field_name("function") {
+                    let is_import = function.kind() == "import";
+                    let is_require = function.kind() == "identifier" && node_text(function, source) == "require";
+                    if is_import || is_require {
+                        if let Some(spec) = first_static_string_argument(node, source) {
+                            push_relative_spec(&mut specs, spec);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.named_children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    specs
+}
+
 /// Extract import specifiers from one source file's text. Only static and
 /// dynamic imports plus requires of relative paths produce links — bare
 /// package specifiers name external dependencies, not project structure.
+#[cfg(test)]
 pub fn import_specifiers(text: &str) -> Vec<String> {
-    let mut specs = Vec::new();
-    // One pass up front: first `//` byte offset per line, so the per-specifier
-    // comment check is a constant lookup instead of a growing prefix scan
-    // (a generated barrel on one line would otherwise scan quadratically).
-    let mut line_comment_at: Vec<(usize, usize)> = Vec::new();
-    let mut line_start = 0usize;
-    let mut first_comment: Option<usize> = None;
-    let mut pos = 0usize;
-    let raw = text.as_bytes();
-    while pos < raw.len() {
-        if raw[pos] == b'\n' {
-            if let Some(at) = first_comment {
-                line_comment_at.push((line_start, at));
-            }
-            line_start = pos + 1;
-            first_comment = None;
-        } else if first_comment.is_none() && raw[pos] == b'/' && raw.get(pos + 1) == Some(&b'/') {
-            first_comment = Some(pos);
-        }
-        pos += 1;
-    }
-    if let Some(at) = first_comment {
-        line_comment_at.push((line_start, at));
-    }
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    while i < len {
-        // Scan for quote characters; look backwards for the keyword shapes
-        // that introduce a specifier: `from`, `require(`, `import(`, or a
-        // bare `import` statement opener.
-        if matches!(bytes[i], b'\'' | b'"' | b'`') {
-            let quote = bytes[i];
-            if let Some(end) = text[i + 1..].find(quote as char) {
-                let spec = &text[i + 1..i + 1 + end];
-                if spec.starts_with("./") || spec.starts_with("../") {
-                    let before = text[..i].trim_end();
-                    // Whitespace-tolerant: `import ('./x')` links exactly like
-                    // `import('./x')`. Only the keyword tail matters — bound the
-                    // compaction to the last 200 chars (char-boundary safe via
-                    // `char_indices`), so generated barrels stay linear work.
-                    let start = before
-                        .char_indices()
-                        .rev()
-                        .take(200)
-                        .last()
-                        .map(|(idx, _)| idx)
-                        .unwrap_or(0);
-                    let tail = &before[start..];
-                    let compact: String = tail.chars().filter(|c| !c.is_whitespace()).collect();
-                    let introduces_link = compact.ends_with("from")
-                        || compact.ends_with("require(")
-                        || compact.ends_with("import(")
-                        || compact.ends_with("import");
-                    // A `//` earlier on the same line means the import is
-                    // commented out and produces no dependency.
-                    let line_start = before.rfind('\n').map(|p| p + 1).unwrap_or(0);
-                    let commented = line_comment_at
-                        .binary_search_by_key(&line_start, |(start, _)| *start)
-                        .map(|idx| line_comment_at[idx].1 < i)
-                        .unwrap_or(false);
-                    if introduces_link && !commented {
-                        specs.push(spec.to_string());
-                    }
-                }
-                i += end + 2;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    specs
+    let Ok(parsed) = parse_source(text, true) else {
+        return Vec::new();
+    };
+    syntax_import_specifiers(parsed.tree.root_node(), text)
 }
 
 /// Normalize a relative import specifier against the importing file's
@@ -306,145 +387,6 @@ fn secret_shaped_text(text: &str) -> bool {
         || lower.contains("xox")
 }
 
-fn redacted_code(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    #[derive(Clone, Copy, PartialEq)]
-    enum State { Normal, Single, Double, Template, LineComment, BlockComment }
-    let mut state = State::Normal;
-    while let Some(c) = chars.next() {
-        match state {
-            State::Normal => {
-                let comment_context = !matches!(out.chars().last(), Some(':') | Some('[') | Some('/'));
-                if comment_context && c == '/' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::LineComment;
-                } else if comment_context && c == '/' && chars.peek() == Some(&'*') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::BlockComment;
-                } else if c == '\'' {
-                    out.push(' ');
-                    state = State::Single;
-                } else if c == '"' {
-                    out.push(' ');
-                    state = State::Double;
-                } else if c == '`' {
-                    out.push(' ');
-                    state = State::Template;
-                } else {
-                    out.push(c);
-                }
-            }
-            State::Single | State::Double | State::Template => {
-                let closing = match state {
-                    State::Single => '\'',
-                    State::Double => '"',
-                    _ => '`',
-                };
-                if c == '\\' {
-                    out.push(' ');
-                    if chars.next().is_some() { out.push(' '); }
-                } else {
-                    if c == closing { state = State::Normal; }
-                    out.push(if c == '\n' { '\n' } else { ' ' });
-                }
-            }
-            State::LineComment => {
-                if c == '\n' {
-                    out.push('\n');
-                    state = State::Normal;
-                } else {
-                    out.push(' ');
-                }
-            }
-            State::BlockComment => {
-                if c == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::Normal;
-                } else {
-                    out.push(if c == '\n' { '\n' } else { ' ' });
-                }
-            }
-        }
-    }
-    out
-}
-
-fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    #[derive(Clone, Copy, PartialEq)]
-    enum State { Normal, Single, Double, Template, LineComment, BlockComment }
-    let mut state = State::Normal;
-    while let Some(c) = chars.next() {
-        match state {
-            State::Normal => {
-                let comment_context = !matches!(out.chars().last(), Some(':') | Some('[') | Some('/'));
-                if comment_context && c == '/' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::LineComment;
-                } else if comment_context && c == '/' && chars.peek() == Some(&'*') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::BlockComment;
-                } else if c == '\'' {
-                    out.push(c);
-                    state = State::Single;
-                } else if c == '"' {
-                    out.push(c);
-                    state = State::Double;
-                } else if c == '`' {
-                    out.push(c);
-                    state = State::Template;
-                } else {
-                    out.push(c);
-                }
-            }
-            State::Single | State::Double | State::Template => {
-                let closing = match state {
-                    State::Single => '\'',
-                    State::Double => '"',
-                    _ => '`',
-                };
-                out.push(c);
-                if c == '\\' {
-                    if let Some(escaped) = chars.next() { out.push(escaped); }
-                } else if c == closing {
-                    state = State::Normal;
-                }
-            }
-            State::LineComment => {
-                if c == '\n' {
-                    out.push('\n');
-                    state = State::Normal;
-                } else {
-                    out.push(' ');
-                }
-            }
-            State::BlockComment => {
-                if c == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    out.push(' ');
-                    out.push(' ');
-                    state = State::Normal;
-                } else {
-                    out.push(if c == '\n' { '\n' } else { ' ' });
-                }
-            }
-        }
-    }
-    out
-}
-
 fn add_visible_fragment(out: &mut BTreeSet<String>, bytes: &[u8]) {
     let Ok(fragment) = std::str::from_utf8(bytes) else { return };
     let fragment = fragment.trim_matches(|c: char| {
@@ -608,63 +550,260 @@ fn extract_controls(lower: &str, original: &str) -> BTreeSet<String> {
     controls
 }
 
-fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut events = BTreeSet::new();
-    for kind in ["change", "click", "submit", "input"] {
-        if lower.contains(&format!(".on{kind}"))
-            || lower.contains(&format!("on{kind}"))
-            || lower.contains(&format!("addeventlistener('{kind}'"))
-            || lower.contains(&format!("addeventlistener(\"{kind}\""))
-        {
-            events.insert(kind.to_string());
+fn template_markup_source(node: tree_sitter::Node<'_>, source: &str) -> String {
+    let mut out = String::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "string_fragment" | "escape_sequence" | "html_character_reference" => {
+                out.push_str(node_text(child, source));
+            }
+            "template_substitution" => out.push(' '),
+            _ => {}
         }
     }
-    for control in controls {
-        let Some((kind, name)) = control.split_once(':') else {
-            continue;
-        };
-        for quote in ['"', '\''] {
-            let needle = format!("nameditem({quote}{}{quote})", name.to_ascii_lowercase());
-            let mut cursor = 0;
-            while let Some(pos) = lower[cursor..].find(&needle).map(|pos| pos + cursor) {
-                let prefix = &lower[..pos];
-                for declarer in ["const ", "let ", "var "] {
-                    if let Some(declared) = prefix.rfind(declarer) {
-                        let variable: String = prefix[declared + declarer.len()..]
-                            .chars()
-                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                            .collect();
-                        if !variable.is_empty() {
-                            for event in ["change", "click", "input"] {
-                                if lower.contains(&format!("{variable}.on{event}")) {
-                                    events.insert(format!("{event}:{name}"));
-                                }
-                            }
+    out
+}
+
+fn jsx_attributes(
+    element: tree_sitter::Node<'_>,
+    source: &str,
+) -> Vec<(String, Option<String>)> {
+    let mut attributes = Vec::new();
+    let mut cursor = element.walk();
+    for attribute in element
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() == "jsx_attribute")
+    {
+        let mut name = None;
+        let mut value = None;
+        let mut attribute_cursor = attribute.walk();
+        for child in attribute.named_children(&mut attribute_cursor) {
+            match child.kind() {
+                "property_identifier" if name.is_none() => {
+                    name = Some(node_text(child, source).to_string());
+                }
+                "string" => {
+                    value = static_string_content(child, source);
+                }
+                "jsx_expression" => {
+                    let mut expression_cursor = child.walk();
+                    let expression_children: Vec<_> = child.named_children(&mut expression_cursor).collect();
+                    if let [expression] = expression_children.as_slice() {
+                        if expression.kind() == "string" {
+                            value = static_string_content(*expression, source);
                         }
-                        break;
                     }
                 }
-                cursor = pos + needle.len();
+                _ => {}
             }
         }
-        let tag_start = format!("<{kind}");
-        let mut cursor = 0;
-        while let Some(pos) = lower[cursor..].find(&tag_start).map(|pos| pos + cursor) {
-            let after = pos + tag_start.len();
-            if lower[after..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        if let Some(name) = name {
+            attributes.push((name, value));
+        }
+    }
+    attributes
+}
+
+fn jsx_static_attributes(
+    element: tree_sitter::Node<'_>,
+    source: &str,
+) -> BTreeMap<String, String> {
+    jsx_attributes(element, source)
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| (name.to_ascii_lowercase(), value)))
+        .collect()
+}
+
+fn valid_control_fact_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 40
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+        && !secret_shaped_text(value)
+}
+
+fn jsx_control_descriptor(element: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    let name_node = element.child_by_field_name("name")?;
+    let kind = node_text(name_node, source);
+    if !matches!(kind, "select" | "input" | "button" | "textarea") {
+        return None;
+    }
+    let attributes = jsx_static_attributes(element, source);
+    if attributes
+        .get("type")
+        .is_some_and(|value| value.eq_ignore_ascii_case("hidden"))
+    {
+        return None;
+    }
+    let control_name = attributes
+        .get("name")
+        .or_else(|| attributes.get("id"))
+        .filter(|value| valid_control_fact_name(value));
+    Some(
+        control_name
+            .map(|name| format!("{kind}:{name}"))
+            .unwrap_or_else(|| kind.to_string()),
+    )
+}
+
+fn supported_event_name(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "change" => Some("change"),
+        "click" => Some("click"),
+        "submit" => Some("submit"),
+        "input" => Some("input"),
+        _ => None,
+    }
+}
+
+fn handler_event_name(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    lower
+        .strip_prefix("on")
+        .and_then(|event| supported_event_name(event))
+}
+
+fn unwrap_expression<'tree>(mut node: tree_sitter::Node<'tree>) -> tree_sitter::Node<'tree> {
+    loop {
+        if !matches!(
+            node.kind(),
+            "as_expression" | "satisfies_expression" | "parenthesized_expression" | "non_null_expression"
+        ) {
+            return node;
+        }
+        let mut cursor = node.walk();
+        let Some(child) = node.named_children(&mut cursor).next() else {
+            return node;
+        };
+        node = child;
+    }
+}
+
+fn member_property_name(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if node.kind() != "member_expression" {
+        return None;
+    }
+    node.child_by_field_name("property")
+        .map(|property| node_text(property, source).to_ascii_lowercase())
+}
+
+fn member_object_identifier(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    if node.kind() != "member_expression" {
+        return None;
+    }
+    let object = node.child_by_field_name("object")?;
+    (object.kind() == "identifier").then(|| node_text(object, source).to_string())
+}
+
+fn variable_control_names(
+    nodes: &[tree_sitter::Node<'_>],
+    source: &str,
+) -> BTreeMap<String, String> {
+    let mut names_by_variable: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for node in nodes.iter().filter(|node| node.kind() == "variable_declarator") {
+        let Some(name_node) = node.child_by_field_name("name") else {
+            continue;
+        };
+        if name_node.kind() != "identifier" {
+            continue;
+        }
+        let Some(value_node) = node.child_by_field_name("value") else {
+            continue;
+        };
+        let value = unwrap_expression(value_node);
+        if value.kind() != "call_expression" {
+            continue;
+        }
+        let Some(function) = value.child_by_field_name("function") else {
+            continue;
+        };
+        if member_property_name(function, source).as_deref() != Some("nameditem") {
+            continue;
+        }
+        if let Some(control_name) = first_static_string_argument(value, source) {
+            if valid_control_fact_name(&control_name) {
+                names_by_variable
+                    .entry(node_text(name_node, source).to_string())
+                    .or_default()
+                    .insert(control_name);
+            }
+        }
+    }
+    names_by_variable
+        .into_iter()
+        .filter_map(|(variable, names)| {
+            (names.len() == 1).then(|| {
+                let name = names.into_iter().next().unwrap_or_default();
+                (variable, name)
+            })
+        })
+        .collect()
+}
+
+fn has_markup_attribute(tag: &str, attr: &str) -> bool {
+    let mut offset = 0usize;
+    while let Some(pos) = tag[offset..].find(attr).map(|pos| pos + offset) {
+        let name_start = pos;
+        let mut cursor = pos + attr.len();
+        offset = cursor;
+        let boundary = name_start == 0
+            || tag[..name_start]
+                .chars()
+                .last()
+                .is_some_and(char::is_whitespace);
+        if !boundary {
+            continue;
+        }
+        while let Some(c) = tag[cursor..].chars().next().filter(|c| c.is_whitespace()) {
+            cursor += c.len_utf8();
+        }
+        if tag[cursor..].starts_with('=') {
+            return true;
+        }
+    }
+    false
+}
+
+fn template_inline_events(markup: &str, controls: &BTreeSet<String>) -> BTreeSet<String> {
+    let lower = markup.to_ascii_lowercase();
+    let mut events = BTreeSet::new();
+    for control in controls {
+        let mut parts = control.splitn(2, ':');
+        let kind = parts.next().unwrap_or("");
+        let control_name = parts.next();
+        if kind.is_empty() {
+            continue;
+        }
+        let open = format!("<{kind}");
+        let mut cursor = 0usize;
+        while let Some(pos) = lower[cursor..].find(&open).map(|pos| pos + cursor) {
+            let after = pos + open.len();
+            if lower[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
                 cursor = after;
                 continue;
             }
             let end = lower[pos..]
                 .find('>')
                 .map(|end| pos + end)
-                .unwrap_or_else(|| byte_window_end(lower, pos, 300));
+                .unwrap_or_else(|| byte_window_end(&lower, pos, 300));
             let tag = &lower[pos..end.min(lower.len())];
-            if attr_value(tag, tag, "name").as_deref() == Some(name.to_ascii_lowercase().as_str())
-            {
-                for event in ["change", "click", "input"] {
-                    if tag.contains(&format!("on{event}")) {
-                        events.insert(format!("{event}:{name}"));
+            let control_matches = control_name.is_none_or(|name| {
+                attr_value(tag, tag, "name").as_deref() == Some(name.to_ascii_lowercase().as_str())
+                    || attr_value(tag, tag, "id").as_deref() == Some(name.to_ascii_lowercase().as_str())
+            });
+            if control_matches {
+                for event in ["change", "click", "submit", "input"] {
+                    if has_markup_attribute(tag, &format!("on{event}")) {
+                        events.insert(event.to_string());
+                        if let Some(name) = control_name {
+                            events.insert(format!("{event}:{name}"));
+                        }
                     }
                 }
             }
@@ -674,63 +813,196 @@ fn extract_events(lower: &str, controls: &BTreeSet<String>) -> BTreeSet<String> 
     events
 }
 
-fn extract_serialization(text: &str) -> BTreeSet<String> {
-    let redacted = redacted_code(text);
-    let lower = redacted.to_ascii_lowercase();
-    let mut out = BTreeSet::new();
-    let mut positions = Vec::new();
-    for needle in [
-        "serialize",
-        "deserialize",
-        "stringify",
-        "json.parse"
-    ] {
-        let mut cursor = 0;
-        while let Some(pos) = lower[cursor..].find(needle).map(|pos| pos + cursor) {
-            positions.push(pos);
-            cursor = pos + needle.len();
+fn syntax_event_facts(
+    nodes: &[tree_sitter::Node<'_>],
+    source: &str,
+) -> BTreeSet<String> {
+    let variable_names = variable_control_names(nodes, source);
+    let mut events = BTreeSet::new();
+    for node in nodes {
+        match node.kind() {
+            "jsx_opening_element" | "jsx_self_closing_element" => {
+                let control = jsx_control_descriptor(*node, source);
+                let control_name = control
+                    .as_deref()
+                    .and_then(|control| control.split_once(':').map(|(_, name)| name));
+                for (attribute_name, _) in jsx_attributes(*node, source) {
+                    if let Some(event) = handler_event_name(&attribute_name) {
+                        events.insert(event.to_string());
+                        if let Some(name) = control_name {
+                            events.insert(format!("{event}:{name}"));
+                        }
+                    }
+                }
+            }
+            "template_string" => {
+                let markup = template_markup_source(*node, source);
+                let lower = markup.to_ascii_lowercase();
+                let controls = extract_controls(&lower, &markup);
+                events.extend(template_inline_events(&markup, &controls));
+            }
+            "assignment_expression" => {
+                let Some(left) = node.child_by_field_name("left") else {
+                    continue;
+                };
+                let Some(property) = member_property_name(left, source) else {
+                    continue;
+                };
+                if let Some(event) = handler_event_name(&property) {
+                    events.insert(event.to_string());
+                    if let Some(object) = member_object_identifier(left, source) {
+                        if let Some(control_name) = variable_names.get(&object) {
+                            events.insert(format!("{event}:{control_name}"));
+                        }
+                    }
+                }
+            }
+            "call_expression" => {
+                let Some(function) = node.child_by_field_name("function") else {
+                    continue;
+                };
+                if member_property_name(function, source).as_deref() == Some("addeventlistener") {
+                    if let Some(event_name) = first_static_string_argument(*node, source)
+                        .as_deref()
+                        .and_then(supported_event_name)
+                    {
+                        events.insert(event_name.to_string());
+                        if let Some(object) = member_object_identifier(function, source) {
+                            if let Some(control_name) = variable_names.get(&object) {
+                                events.insert(format!("{event_name}:{control_name}"));
+                            }
+                        }
+                    }
+                }
+            }
+            "pair" => {
+                if let Some(key) = node.child_by_field_name("key") {
+                    if key.kind() == "property_identifier" {
+                        if let Some(event) = handler_event_name(node_text(key, source)) {
+                            events.insert(event.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    for pos in positions {
-        let start = pos.saturating_sub(80);
-        let end = (pos + 120).min(redacted.len());
-        if !redacted.is_char_boundary(start) || !redacted.is_char_boundary(end) {
-            continue;
-        }
-        for token in source_tokens(&redacted[start..end]) {
+    events
+}
+
+fn is_json_member_property(node: tree_sitter::Node<'_>, source: &str) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    if parent.kind() != "member_expression"
+        || parent.child_by_field_name("property") != Some(node)
+    {
+        return false;
+    }
+    parent
+        .child_by_field_name("object")
+        .is_some_and(|object| node_text(object, source).eq_ignore_ascii_case("json"))
+}
+
+fn add_serialization_identifier_facts(text: &str, out: &mut BTreeSet<String>) {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("serialize") || lower.contains("deserialize") {
+        for token in source_tokens(text) {
             if keep_fact_token(&token)
                 && !matches!(
                     token.as_str(),
-                    "serialize"
-                        | "deserialize"
-                        | "stringify"
-                        | "parse"
-                        | "const"
-                        | "return"
-                        | "await"
-                        | "async"
+                    "serialize" | "deserialize" | "stringify" | "parse" | "const" | "return" | "await" | "async"
                 )
             {
                 out.insert(token);
             }
         }
     }
-    if lower.contains("json.stringify") || lower.contains("json.parse") {
-        out.insert("json".into());
+}
+
+fn syntax_serialization_facts(
+    nodes: &[tree_sitter::Node<'_>],
+    source: &str,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for node in nodes {
+        if !matches!(node.kind(), "identifier" | "property_identifier") {
+            continue;
+        }
+        let text = node_text(*node, source);
+        add_serialization_identifier_facts(text, &mut out);
+        let lower = text.to_ascii_lowercase();
+        if matches!(lower.as_str(), "stringify" | "parse") && is_json_member_property(*node, source) {
+            out.insert("json".to_string());
+        }
     }
     out
 }
 
-fn structural_facts(text: &str) -> StructuralFacts {
-    let uncommented = strip_comments(text);
-    let lower = uncommented.to_ascii_lowercase();
-    let controls = extract_controls(&lower, &uncommented);
-    StructuralFacts {
-        visible_tokens: visible_ui_tokens(&uncommented),
-        events: extract_events(&lower, &controls),
-        controls,
-        serialization: extract_serialization(text),
+fn syntax_visible_control_facts(
+    root: tree_sitter::Node<'_>,
+    source: &str,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut visible = BTreeSet::new();
+    let mut controls = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "jsx_text" => add_visible_fragment(&mut visible, node_text(node, source).as_bytes()),
+            "template_string" => {
+                let markup = template_markup_source(node, source);
+                visible.extend(visible_ui_tokens(&markup));
+                let lower = markup.to_ascii_lowercase();
+                controls.extend(extract_controls(&lower, &markup));
+            }
+            "jsx_opening_element" | "jsx_self_closing_element" => {
+                if let Some(control) = jsx_control_descriptor(node, source) {
+                    controls.insert(control);
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.named_children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
     }
+    (visible, controls)
+}
+
+#[cfg(test)]
+fn structural_facts(text: &str) -> StructuralFacts {
+    structural_facts_for_language(text, true)
+}
+
+fn structural_facts_from_parsed(parsed: &ParsedSource, text: &str) -> StructuralFacts {
+    let root = parsed.tree.root_node();
+    let nodes = collect_nodes(root);
+    let (visible_tokens, controls) = syntax_visible_control_facts(root, text);
+    let events = syntax_event_facts(&nodes, text);
+    let serialization = syntax_serialization_facts(&nodes, text);
+    StructuralFacts {
+        visible_tokens,
+        events,
+        controls,
+        serialization,
+    }
+}
+
+#[cfg(test)]
+fn structural_facts_for_language(text: &str, tsx: bool) -> StructuralFacts {
+    parse_source(text, tsx)
+        .map(|parsed| structural_facts_from_parsed(&parsed, text))
+        .unwrap_or_default()
+}
+
+fn uses_tsx_grammar(relative: &str) -> bool {
+    relative.ends_with(".tsx")
+        || relative.ends_with(".jsx")
+        || relative.ends_with(".js")
+        || relative.ends_with(".mjs")
+        || relative.ends_with(".cjs")
 }
 
 fn bounded_join(values: &BTreeSet<String>, max_chars: usize) -> String {
@@ -841,10 +1113,27 @@ pub fn scan(root: &Path, snapshot_id: &str) -> Result<Value, String> {
         }
         let text = fs::read_to_string(file)
             .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-        imports_by_file.insert(file.clone(), import_specifiers(&text));
-        let facts = structural_facts(&text);
+        let parsed = parse_source(&text, uses_tsx_grammar(relative)).ok();
+        if parsed.is_none() {
+            eprintln!("scan: no parse tree produced for {relative}; structural facts and imports omitted");
+        }
+        let parse_partial = parsed.as_ref().map(|parsed| parsed.partial).unwrap_or(true);
+        imports_by_file.insert(
+            file.clone(),
+            parsed
+                .as_ref()
+                .map(|parsed| syntax_import_specifiers(parsed.tree.root_node(), &text))
+                .unwrap_or_default(),
+        );
+        let facts = parsed
+            .as_ref()
+            .map(|parsed| structural_facts_from_parsed(parsed, &text))
+            .unwrap_or_default();
         let mut plugin_data = serde_json::Map::new();
-        plugin_data.insert("scan.extractor".into(), json!("typescript-static-v1"));
+        plugin_data.insert("scan.extractor".into(), json!("typescript-parser-v2"));
+        if parse_partial {
+            plugin_data.insert("scan.parse".into(), json!("partial"));
+        }
         for (key, values, max) in [
             ("scan.visibletext", &facts.visible_tokens, 360),
             ("scan.controls", &facts.controls, 240),
@@ -943,6 +1232,50 @@ import ('./spaced-paren');
     }
 
     #[test]
+    fn parser_imports_include_typescript_import_alias() {
+        let specs = import_specifiers("import helper = require('./helper');\n");
+        assert_eq!(specs, vec!["./helper"]);
+    }
+
+    #[test]
+    fn parser_imports_skip_magic_comments_before_dynamic_paths() {
+        let specs = import_specifiers(r#"const lazy = import(/* webpackChunkName: "lazy" */ './lazy');"#);
+        assert_eq!(specs, vec!["./lazy"]);
+    }
+
+    #[test]
+    fn parser_imports_ignore_require_used_as_template_tag() {
+        let specs = import_specifiers("const value = require`./tagged`;\n");
+        assert_eq!(specs, Vec::<String>::new());
+    }
+
+    #[test]
+    fn parser_imports_include_substitution_free_template_paths() {
+        let specs = import_specifiers(r##"
+const lazy = import(`./lazy`);
+const req = require(`../req`);
+const dynamic = import(`./${name}`);
+"##);
+        assert_eq!(specs, vec!["./lazy", "../req"]);
+    }
+
+    #[test]
+    fn parser_imports_ignore_comments_regex_division_and_urls() {
+        let specs = import_specifiers(r#"
+import alpha from './alpha';
+export { omega } from './omega';
+const gamma = require('./gamma');
+const delta = import('./delta');
+// import hidden from './hidden';
+/* import blocked from './blocked'; */
+const pattern = /import\('\.\/regex-hidden'\)/;
+const ratio = width / 2;
+const url = 'https://example.test/x';
+"#);
+        assert_eq!(specs, vec!["./alpha", "./omega", "./gamma", "./delta"]);
+    }
+
+    #[test]
     fn resolves_parent_segments_lexically() {
         let base = Path::new("src/feature");
         assert_eq!(normalize(base, "./a.ts"), Some(PathBuf::from("src/feature/a.ts")));
@@ -960,6 +1293,40 @@ import ('./spaced-paren');
         std::fs::remove_dir_all(&root).ok();
         let bundle = result.expect("valid modules still scan when another module is skipped");
         assert!(bundle["versions"][0]["nodes"].as_array().unwrap().iter().any(|node| node["id"] == "module:valid.ts"));
+    }
+
+    #[test]
+    fn scan_marks_parser_v2_and_partial_parse_status() {
+        let root = std::env::temp_dir().join(format!("pt-scan-parser-v2-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("valid.ts"), "import './component';\nexport const valid = true;\n").unwrap();
+        std::fs::write(root.join("component.tsx"), "export const view = <div>\n").unwrap();
+        let result = scan(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let bundle = result.expect("partially parseable sources still produce a draft");
+        crate::validate(serde_json::to_string(&bundle).unwrap().as_bytes())
+            .expect("parser scan bundle validates");
+        let nodes = bundle["versions"][0]["nodes"].as_array().unwrap();
+        assert!(nodes.iter().all(|node| node["pluginData"]["scan.extractor"] == "typescript-parser-v2"), "{nodes:?}");
+        let incomplete = nodes.iter().find(|node| node["id"] == "module:component.tsx").expect("component node");
+        assert_eq!(incomplete["pluginData"]["scan.parse"], "partial");
+        let valid = nodes.iter().find(|node| node["id"] == "module:valid.ts").expect("valid node");
+        assert!(valid["pluginData"].get("scan.parse").is_none(), "{valid:?}");
+        assert!(bundle["versions"][0]["edges"].as_array().unwrap().iter().all(|edge| edge["inferred"] == true));
+    }
+
+    #[test]
+    fn typescript_files_use_typescript_grammar_for_angle_assertions() {
+        let root = std::env::temp_dir().join(format!("pt-scan-ts-grammar-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("assertion.ts"), "declare const input: unknown;\nconst value = <string>input;\n").unwrap();
+        let result = scan(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let bundle = result.expect("TypeScript angle assertion scans");
+        let node = bundle["versions"][0]["nodes"].as_array().unwrap().iter()
+            .find(|node| node["id"] == "module:assertion.ts")
+            .expect("assertion node");
+        assert!(node["pluginData"].get("scan.parse").is_none(), "{node:?}");
     }
 
     #[test]
@@ -1019,6 +1386,94 @@ const payload = serializeFinding("secretInternalValue");
     }
 
     #[test]
+    fn parser_jsx_control_extraction_does_not_treat_capitalized_components_as_dom_controls() {
+        let facts = structural_facts(r#"const view = <><Select name="run"/><select name="real"/></>;"#);
+        assert!(!facts.controls.contains("select:run"), "{facts:?}");
+        assert!(facts.controls.contains("select:real"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_jsx_static_expression_attributes_keep_hidden_input_exclusion() {
+        let facts = structural_facts(r#"const view = <><input type={"hidden"} name="run"/><input type={"text"} name={"ready"}/></>;"#);
+        assert!(!facts.controls.contains("input:run"), "{facts:?}");
+        assert!(facts.controls.contains("input:ready"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_named_control_events_reject_control_characters() {
+        let facts = structural_facts("const field = form.elements.namedItem('run\tbad');\nfield.onchange = () => {};\n");
+        assert!(!facts.events.iter().any(|event| event.contains('\t')), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_duplicate_local_control_names_do_not_misattribute_handlers() {
+        let facts = structural_facts(r#"
+function setupFirst() {
+  const field = form.elements.namedItem('first');
+  field.onchange = () => {};
+}
+function setupSecond() {
+  const field = form.elements.namedItem('second');
+  field.addEventListener('change', save);
+}
+"#);
+        assert!(!facts.events.contains("change:first"), "{facts:?}");
+        assert!(!facts.events.contains("change:second"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_events_require_syntax_not_string_text() {
+        let facts = structural_facts(r#"const note = 'onchange addEventListener("click")';"#);
+        assert!(!facts.events.contains("change"), "{facts:?}");
+        assert!(!facts.events.contains("click"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_jsx_and_dom_events_keep_named_control_association() {
+        let facts = structural_facts(r#"
+const view = <select name="jsxRun" onChange={save}/>;
+const runField = form.elements.namedItem('run') as HTMLSelectElement;
+runField.onchange = () => {};
+document.querySelector('button')?.addEventListener('click', save);
+"#);
+        assert!(facts.events.contains("change:jsxRun"), "{facts:?}");
+        assert!(facts.events.contains("change:run"), "{facts:?}");
+        assert!(facts.events.contains("click"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_serialization_ignores_comments_strings_and_regex_content() {
+        let facts = structural_facts(r#"
+const pattern = /[a/*]/;
+// function serializeCommented(input) { return input; }
+const note = 'deserializeStringified';
+function serializeFinding(input) { return JSON.stringify(input); }
+"#);
+        assert!(facts.serialization.contains("finding"), "{facts:?}");
+        assert!(facts.serialization.contains("json"), "{facts:?}");
+        assert!(!facts.serialization.contains("commented"), "{facts:?}");
+        assert!(!facts.serialization.contains("stringified"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_visible_text_excludes_plain_function_string_arguments() {
+        let facts = structural_facts(r#"const fixed = replace('<span>Should not count</span>', value);"#);
+        assert!(!facts.visible_tokens.contains("should"), "{facts:?}");
+        assert!(!facts.visible_tokens.contains("count"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_regex_escape_does_not_hide_later_live_controls() {
+        let facts = structural_facts(r#"
+const pattern = /[a/*]/; const view = `<select name="run"></select>`;
+const jsx = <div>{ready && <span>Original runtime reference</span>}<select name="jsxRun" onChange={save}/></div>;
+"#);
+        assert!(facts.controls.contains("select:run"), "{facts:?}");
+        assert!(facts.controls.contains("select:jsxRun"), "{facts:?}");
+        assert!(facts.visible_tokens.contains("original"), "{facts:?}");
+    }
+
+    #[test]
     fn unicode_before_serialization_code_does_not_break_fact_extraction() {
         let text = format!("{} function serializeFinding(input) {{ return JSON.stringify(input); }}", "İ".repeat(300));
         let facts = structural_facts(&text);
@@ -1036,10 +1491,10 @@ runField.onchange = () => {};
     }
 
     #[test]
-    fn unicode_in_unclosed_control_markup_does_not_panic() {
+    fn unicode_in_unclosed_control_markup_does_not_panic_or_become_live() {
         let text = format!("<select name=\"run\" {}", "İ".repeat(200));
         let facts = structural_facts(&text);
-        assert!(facts.controls.contains("select:run"));
+        assert!(!facts.controls.contains("select:run"), "{facts:?}");
     }
 
     #[test]
