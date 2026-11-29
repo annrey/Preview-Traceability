@@ -136,6 +136,7 @@ fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<St
 /// Extract import specifiers from one source file's text. Only static and
 /// dynamic imports plus requires of relative paths produce links — bare
 /// package specifiers name external dependencies, not project structure.
+#[cfg(test)]
 pub fn import_specifiers(text: &str) -> Vec<String> {
     let Ok(parsed) = parse_source(text, true) else {
         return Vec::new();
@@ -911,6 +912,7 @@ fn syntax_visible_control_facts(
     (visible, controls)
 }
 
+#[cfg(test)]
 fn structural_facts(text: &str) -> StructuralFacts {
     structural_facts_for_language(text, true)
 }
@@ -929,6 +931,7 @@ fn structural_facts_from_parsed(parsed: &ParsedSource, text: &str) -> Structural
     }
 }
 
+#[cfg(test)]
 fn structural_facts_for_language(text: &str, tsx: bool) -> StructuralFacts {
     parse_source(text, tsx)
         .map(|parsed| structural_facts_from_parsed(&parsed, text))
