@@ -748,12 +748,127 @@ fn extract_serialization(text: &str) -> BTreeSet<String> {
     out
 }
 
+fn template_markup_source(node: tree_sitter::Node<'_>, source: &str) -> String {
+    let mut out = String::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "string_fragment" | "escape_sequence" | "html_character_reference" => {
+                out.push_str(node_text(child, source));
+            }
+            "template_substitution" => out.push(' '),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn jsx_static_attributes(
+    element: tree_sitter::Node<'_>,
+    source: &str,
+) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::new();
+    let mut cursor = element.walk();
+    for attribute in element
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() == "jsx_attribute")
+    {
+        let mut name = None;
+        let mut value = None;
+        let mut attribute_cursor = attribute.walk();
+        for child in attribute.named_children(&mut attribute_cursor) {
+            match child.kind() {
+                "property_identifier" if name.is_none() => {
+                    name = Some(node_text(child, source).to_ascii_lowercase());
+                }
+                "string" => {
+                    value = static_string_content(child, source);
+                }
+                _ => {}
+            }
+        }
+        if let (Some(name), Some(value)) = (name, value) {
+            attributes.insert(name, value);
+        }
+    }
+    attributes
+}
+
+fn jsx_control_descriptor(element: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    let name_node = element.child_by_field_name("name")?;
+    let kind = node_text(name_node, source).to_ascii_lowercase();
+    if !matches!(kind.as_str(), "select" | "input" | "button" | "textarea") {
+        return None;
+    }
+    let attributes = jsx_static_attributes(element, source);
+    if attributes
+        .get("type")
+        .is_some_and(|value| value.eq_ignore_ascii_case("hidden"))
+    {
+        return None;
+    }
+    let control_name = attributes
+        .get("name")
+        .or_else(|| attributes.get("id"))
+        .filter(|value| {
+            !value.is_empty()
+                && value.chars().count() <= 40
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+                && !secret_shaped_text(value)
+        });
+    Some(
+        control_name
+            .map(|name| format!("{kind}:{name}"))
+            .unwrap_or(kind),
+    )
+}
+
+fn syntax_visible_control_facts(
+    root: tree_sitter::Node<'_>,
+    source: &str,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut visible = BTreeSet::new();
+    let mut controls = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "jsx_text" => add_visible_fragment(&mut visible, node_text(node, source).as_bytes()),
+            "template_string" => {
+                let markup = template_markup_source(node, source);
+                visible.extend(visible_ui_tokens(&markup));
+                let lower = markup.to_ascii_lowercase();
+                controls.extend(extract_controls(&lower, &markup));
+            }
+            "jsx_opening_element" | "jsx_self_closing_element" => {
+                if let Some(control) = jsx_control_descriptor(node, source) {
+                    controls.insert(control);
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        let children: Vec<_> = node.named_children(&mut cursor).collect();
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    (visible, controls)
+}
+
 fn structural_facts(text: &str) -> StructuralFacts {
+    structural_facts_for_language(text, true)
+}
+
+fn structural_facts_for_language(text: &str, tsx: bool) -> StructuralFacts {
+    let (visible_tokens, controls) = parse_source(text, tsx)
+        .map(|parsed| syntax_visible_control_facts(parsed.tree.root_node(), text))
+        .unwrap_or_default();
     let uncommented = strip_comments(text);
     let lower = uncommented.to_ascii_lowercase();
-    let controls = extract_controls(&lower, &uncommented);
     StructuralFacts {
-        visible_tokens: visible_ui_tokens(&uncommented),
+        visible_tokens,
         events: extract_events(&lower, &controls),
         controls,
         serialization: extract_serialization(text),
@@ -1062,6 +1177,24 @@ const payload = serializeFinding("secretInternalValue");
     }
 
     #[test]
+    fn parser_visible_text_excludes_plain_function_string_arguments() {
+        let facts = structural_facts(r#"const fixed = replace('<span>Should not count</span>', value);"#);
+        assert!(!facts.visible_tokens.contains("should"), "{facts:?}");
+        assert!(!facts.visible_tokens.contains("count"), "{facts:?}");
+    }
+
+    #[test]
+    fn parser_regex_escape_does_not_hide_later_live_controls() {
+        let facts = structural_facts(r#"
+const pattern = /[a/*]/; const view = `<select name="run"></select>`;
+const jsx = <div>{ready && <span>Original runtime reference</span>}<select name="jsxRun" onChange={save}/></div>;
+"#);
+        assert!(facts.controls.contains("select:run"), "{facts:?}");
+        assert!(facts.controls.contains("select:jsxRun"), "{facts:?}");
+        assert!(facts.visible_tokens.contains("original"), "{facts:?}");
+    }
+
+    #[test]
     fn unicode_before_serialization_code_does_not_break_fact_extraction() {
         let text = format!("{} function serializeFinding(input) {{ return JSON.stringify(input); }}", "İ".repeat(300));
         let facts = structural_facts(&text);
@@ -1079,10 +1212,10 @@ runField.onchange = () => {};
     }
 
     #[test]
-    fn unicode_in_unclosed_control_markup_does_not_panic() {
+    fn unicode_in_unclosed_control_markup_does_not_panic_or_become_live() {
         let text = format!("<select name=\"run\" {}", "İ".repeat(200));
         let facts = structural_facts(&text);
-        assert!(facts.controls.contains("select:run"));
+        assert!(!facts.controls.contains("select:run"), "{facts:?}");
     }
 
     #[test]
