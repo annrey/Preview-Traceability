@@ -1,5 +1,5 @@
 import { type AssemblyRun, type Cell, isAssemblySnapshot } from './assembly';
-import { type Node, nodeCaption, nodeColor } from './graph';
+import { type Node, anchorHint, nodeCaption, nodeColor } from './graph';
 import { esc } from './inspector';
 import { pathGraph } from './path-query';
 import { type Scene3DController } from './scene3d';
@@ -32,6 +32,7 @@ export const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
   <div class="studio-shell">
     <main id="viewer" class="canvas-stage" aria-label="Workspace canvas"></main>
+    <div id="anchor-tip" class="anchor-tip" role="tooltip" hidden></div>
 
     <div class="hud-layer" aria-label="Workspace controls">
       <div class="hud-pill hud-top-left">
@@ -162,7 +163,7 @@ export function setRuntimePopoverOpen(open: boolean) {
 toggleInspectorBtn.onclick = () => setInspectorOpen(!state.inspectorOpen);
 export const cellsText = (cells: readonly Cell[]) => cells.map(([x, y]) => `[${x}, ${y}]`).join(', ');
 
-export const nodeButton = (node: Node) => `<button type="button" data-node="${esc(node.id)}" title="${esc(node.kind)}"><i class="dot" style="background:${nodeColor(node)}"></i><span class="node-btn-label">${esc(nodeCaption(node))}</span><span class="node-btn-kind">${esc(node.kind)}</span></button>`;
+export const nodeButton = (node: Node) => `<button type="button" data-node="${esc(node.id)}" aria-label="${esc(node.kind)}: ${esc(nodeCaption(node))}. ${esc(anchorHint(node))}"><i class="dot" style="background:${nodeColor(node)}"></i><span class="node-btn-label">${esc(nodeCaption(node))}</span><span class="node-btn-kind">${esc(node.kind)}</span></button>`;
 
 export function nodeFor(index: number) {
   const ids = ['target:hero', 'target:cta', 'target:flow-review'];
