@@ -2812,7 +2812,6 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let raw_args: Vec<_> = env::args_os().skip(1).collect();
     let (format, args) = match parse_output_format(&raw_args) {
         Ok(parsed) => parsed,
@@ -2834,7 +2833,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let serve_target = match (command, args.as_slice()) {
-        (Some("serve"), [_]) | (None, []) => Some((root.join("examples/demo.bundle.json"), "assembly-demo")),
+        (Some("serve"), [_]) | (None, []) => Some((assets::demo_bundle_path(), "assembly-demo")),
         (Some("serve"), [_, path]) => Some((PathBuf::from(path), "read-only")),
         (Some(command), _) if command.starts_with('-') => None,
         (Some("validate" | "migrate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
@@ -2850,7 +2849,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         };
-        if let Err(error) = serve(root, bytes, mode, format).await {
+        if let Err(error) = serve(bytes, mode, format).await {
             print_cli_error("serve", &error, &[], format);
             std::process::exit(1);
         }
@@ -3184,11 +3183,12 @@ async fn get_finding_bundle(
 }
 
 async fn serve(
-    root: &Path,
     bytes: Vec<u8>,
     mode: &'static str,
     output_format: CliOutputFormat,
 ) -> Result<(), CliError> {
+    let web_dist = assets::web_dist_dir()
+        .map_err(|message| cli_error("assets_unavailable", message))?;
     let sha256 = sha256_hex(&bytes);
     let startup_sha256 = sha256.clone();
     let bundle = Arc::new(serde_json::from_slice(&bytes)?);
@@ -3200,7 +3200,7 @@ async fn serve(
         .route("/api/findings", get(list_findings).post(save_finding))
         .route("/api/findings/{id}", get(get_finding))
         .route("/api/findings/{id}/bundle", get(get_finding_bundle))
-        .fallback_service(ServeDir::new(root.join("web/dist")))
+        .fallback_service(ServeDir::new(web_dist))
         .layer(axum::middleware::from_fn(loopback_host_guard))
         .with_state(ServerState {
             bytes: Bytes::from(bytes),

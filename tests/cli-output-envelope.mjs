@@ -2,7 +2,7 @@
 // Contract test for the versioned CLI output envelope. Fixtures are synthetic.
 import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -410,3 +410,21 @@ function finding(objectId, bundleDigest = digest) {
 }
 
 console.log('cli output envelope: success, failure, legacy escape, import mapping targets, and scan warnings match the contract.');
+
+{
+  const dir = mkdtempSync(join(tmpdir(), 'pt-cli-missing-assets-'));
+  const copiedBinary = join(dir, 'preview-provenance');
+  const copiedBundle = join(dir, 'bundle.json');
+  copyFileSync(binary, copiedBinary);
+  copyFileSync(bundlePath, copiedBundle);
+  const proc = spawnSync(copiedBinary, ['serve', copiedBundle], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' });
+  if (proc.status === null) {
+    throw new Error(`serve without portable assets did not exit before the contract timeout: ${proc.error?.message || proc.signal || 'terminated'}`);
+  }
+  assert.equal(proc.status, 1);
+  const out = JSON.parse(proc.stdout);
+  assert.equal(out.schemaVersion, 1);
+  assert.equal(out.status, 'error');
+  assert.equal(out.error.code, 'assets_unavailable');
+  assert.equal(out.result, undefined);
+}
