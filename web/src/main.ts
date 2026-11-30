@@ -2,12 +2,61 @@ import './style.css';
 import { compatibleBundleSchemaVersion } from './bundle-schema';
 import { bundleSha256Hex } from './finding';
 import { esc } from './inspector';
+import { anchorHint } from './graph';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
 import { renderAssembly } from './views/assembly';
 import { renderBottomDock } from './views/dock';
 import { pathQuery } from './views/paths';
 import { canRunAssembly, detail, setInspectorOpen, setInspectorTab, setNodesDrawerOpen, setRuntimePopoverOpen, toggleNodesBtn, viewer } from './shell';
 import { renderView } from './views/view';
+
+const anchorTip = document.querySelector<HTMLElement>('#anchor-tip')!;
+let anchorTipNode: HTMLElement | null = null;
+
+function placeAnchorTip(event: MouseEvent) {
+  const margin = 12;
+  const width = anchorTip.offsetWidth;
+  const height = anchorTip.offsetHeight;
+  const left = Math.min(event.clientX + 14, window.innerWidth - width - margin);
+  const top = Math.min(event.clientY + 16, window.innerHeight - height - margin);
+  anchorTip.style.left = `${Math.max(margin, left)}px`;
+  anchorTip.style.top = `${Math.max(margin, top)}px`;
+}
+
+function hideAnchorTip() {
+  anchorTip.hidden = true;
+  anchorTipNode = null;
+}
+
+document.addEventListener('mouseover', event => {
+  const target = (event.target as Element | null)?.closest?.('[data-node]') as HTMLElement | null;
+  if (!target || !state.bundle) {
+    if (!target) hideAnchorTip();
+    return;
+  }
+  if (target === anchorTipNode) return;
+  const node = state.version.nodes.find(item => item.id === target.dataset.node);
+  if (!node) {
+    hideAnchorTip();
+    return;
+  }
+  anchorTipNode = target;
+  anchorTip.textContent = anchorHint(node);
+  anchorTip.hidden = false;
+  placeAnchorTip(event as MouseEvent);
+});
+
+document.addEventListener('mousemove', event => {
+  if (!anchorTip.hidden) placeAnchorTip(event);
+});
+
+document.addEventListener('mouseout', event => {
+  const from = (event.target as Element | null)?.closest?.('[data-node]');
+  const to = (event.relatedTarget as Node | null) instanceof Element
+    ? (event.relatedTarget as Element).closest('[data-node]')
+    : null;
+  if (from && from !== to) hideAnchorTip();
+});
 
 document.querySelector<HTMLButtonElement>('#close-inspector')!.onclick = () => setInspectorOpen(false);
 toggleNodesBtn.onclick = () => setNodesDrawerOpen(!state.nodesDrawerOpen);

@@ -1,4 +1,4 @@
-import { edgeColor, edgeGroup, edgeStateLabel, group, isUnconfirmedEdge, nodeCaption, nodeColor } from '../graph';
+import { anchorHint, edgeColor, edgeGroup, edgeStateLabel, group, isUnconfirmedEdge, nodeCaption, nodeColor } from '../graph';
 import { esc } from '../inspector';
 import { sameEdge } from '../path-query';
 import { state } from '../state';
@@ -69,7 +69,7 @@ export function renderLogicMap() {
   const cards = nodes.map(n => {
     const { x, y } = positions.get(n.id)!;
     const caption = nodeCaption(n);
-    return `<g class="map-node ${pathNodes.has(n.id) ? 'path-highlight' : ''}" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}" transform="translate(${x - 92} ${y - 25})"><title>${esc(caption)} · ${esc(n.id)}</title><rect width="184" height="50" rx="10" stroke="${nodeColor(n)}"/><text x="12" y="18" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="12" y="36" class="map-title">${esc(trunc(caption, 24))}</text></g>`;
+    return `<g class="map-node ${pathNodes.has(n.id) ? 'path-highlight' : ''}" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}. ${esc(anchorHint(n))}" transform="translate(${x - 92} ${y - 25})"><rect width="184" height="50" rx="10" stroke="${nodeColor(n)}"/><text x="12" y="18" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="12" y="36" class="map-title">${esc(trunc(caption, 24))}</text></g>`;
   }).join('');
 
   const mount = document.querySelector('#logic-map')!;

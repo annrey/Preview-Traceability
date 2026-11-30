@@ -45,6 +45,20 @@ export function sourceLabel(node:Pick<Node,'source'>):string|undefined{
 }
 export const hasLocator=(node:Pick<Node,'source'|'codeLinks'>)=>sourceLabel(node)!==undefined||!!node.codeLinks?.length;
 
+// Hover text for a recorded locator. It names only what the bundle already
+// stores. It does not open a file and it is not a confirmed call.
+export function anchorHint(node:Pick<Node,'source'|'codeLinks'>):string{
+  const links=(node.codeLinks??[]).filter(link=>link.path.trim()&&link.symbol.trim()).slice(0,3);
+  if(links.length){
+    const shown=links.map(link=>`${link.path} :: ${link.symbol}`).join('; ');
+    const extra=(node.codeLinks?.length??0)-links.length;
+    return `Recorded anchor, not a confirmed call: ${shown}${extra>0?` (+${extra} more)`:''}`;
+  }
+  const source=sourceLabel(node);
+  if(source)return `Recorded source label, not a confirmed call: ${source}`;
+  return 'No source anchor recorded';
+}
+
 // Key order in an adapter's pluginData/codeLinks is not meaningful — compare
 // canonically so a reorder alone is not a change.
 const stableJson=(v:unknown):string=>{

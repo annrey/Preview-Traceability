@@ -85,6 +85,22 @@ code {
 }
 
 /* Pure full-viewport studio canvas */
+.anchor-tip {
+  position: fixed;
+  z-index: 40;
+  max-width: 320px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(16, 23, 35, 0.96);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  font-size: 11px;
+  line-height: 1.4;
+  pointer-events: none;
+  box-shadow: var(--shadow-float);
+}
+.anchor-tip[hidden] { display: none; }
+
 .studio-shell {
   position: relative;
   width: 100vw;
