@@ -101,10 +101,9 @@ function finding(objectId, bundleDigest = digest) {
 {
   assert.equal(failure(['import', 'codex', join(tmpdir(), 'missing-import.jsonl')], 'input_unreadable').command, 'import');
   assert.equal(failure(['import'], 'invalid_usage').command, 'import');
-  assert.equal(
-    failure(['import', 'codex', 'examples/adapters/codex-exec.jsonl', '--bundle', 'examples/captured-orders.bundle.json'], 'invalid_usage').command,
-    'import',
-  );
+  const incompletePair = failure(['import', 'codex', 'examples/adapters/codex-exec.jsonl', '--bundle', 'examples/captured-orders.bundle.json'], 'invalid_usage');
+  assert.equal(incompletePair.command, 'import');
+  assert.match(incompletePair.error.message, /--bundle bundle\.json --snapshot id/);
   assert.equal(
     failure(['import', 'codex', 'examples/adapters/codex-exec.jsonl', '--snapshot', 'captured-orders-v1'], 'invalid_usage').command,
     'import',

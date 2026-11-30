@@ -110,7 +110,7 @@ const USAGE: &str = "Usage:
   preview-provenance import opencode run <run.jsonl>
   preview-provenance import claudecode <transcript.jsonl>
   preview-provenance import devin <session.json|session.jsonl>
-      [--map sidecar.json]
+      [--map sidecar.json] [--bundle bundle.json --snapshot id]
   preview-provenance scan <source-dir> [snapshot-id]
   preview-provenance cache-candidate-model [--cache-dir <dir>]
   preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
