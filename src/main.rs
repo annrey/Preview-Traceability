@@ -2062,8 +2062,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_new_file(path: &Path, bytes: &[u8], permissions_from: &Path) -> io::Result<()> {
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    #[cfg(unix)]
+    if let Ok(metadata) = fs::metadata(permissions_from) {
+        file.set_permissions(metadata.permissions())?;
+    }
     std::io::Write::write_all(&mut file, bytes)
 }
 
@@ -2311,7 +2315,7 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             let output_path = Path::new(&args[2]);
             let bytes = read_bundle_cli(input_path)?;
             let migrated = migrate_bundle_bytes(&bytes).map_err(migrate_cli_error)?;
-            write_new_file(output_path, &migrated).map_err(|error| {
+            write_new_file(output_path, &migrated, input_path).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     cli_error("conflict", format!("output bundle already exists: {}", output_path.display()))
                 } else {
@@ -2902,7 +2906,7 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::{
-        cli_success, envelope_error, envelope_success, inspect, migrate_bundle_bytes, parse_output_format, read_bundle, review,
+        cli_success, envelope_error, envelope_success, inspect, migrate_bundle_bytes, parse_output_format, read_bundle, review, write_new_file,
         review_with_reproduction, select_bundle, sha256_hex, validate, BundleSelectionError, CliOutputFormat,
         ReviewError, SchemaCompatibility, MAX_BUNDLE_BYTES,
     };
@@ -3351,6 +3355,10 @@ mod tests {
         let newer = validate(&bundle(serde_json::json!("1.1.0"))).unwrap();
         assert!(matches!(newer.compatibility, SchemaCompatibility::CompatibleNewer));
         assert_eq!(newer.input_version, "1.1.0");
+
+        let build = validate(&bundle(serde_json::json!("1.0.0+build.7"))).unwrap();
+        assert!(matches!(build.compatibility, SchemaCompatibility::Current));
+        assert_eq!(build.input_version, "1.0.0+build.7");
     }
 
     #[test]
@@ -3408,8 +3416,9 @@ mod tests {
 
     #[test]
     fn migrate_bundle_rejects_duplicate_keys_and_already_semver_inputs() {
-        let duplicate = br#"{"schemaVersion":1,"schemaVersion":1,"versions":[{"id":"v1","label":"Review","nodes":[],"edges":[]}]}"#;
-        assert!(migrate_bundle_bytes(duplicate).is_err());
+        let duplicate = br#"{"schemaVersion":1,"schemaVersion":1,"versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]}"#;
+        let error = migrate_bundle_bytes(duplicate).unwrap_err();
+        assert!(error.contains("duplicate object key"), "{error}");
 
         let already = serde_json::to_vec(&serde_json::json!({
             "schemaVersion":"1.0.0",
@@ -3417,6 +3426,21 @@ mod tests {
         })).unwrap();
         let error = migrate_bundle_bytes(&already).unwrap_err();
         assert!(error.contains("already semver"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migrate_output_preserves_input_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pt-migrate-permissions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("input.json");
+        let output = dir.join("output.json");
+        std::fs::write(&input, "{}").unwrap();
+        std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_new_file(&output, b"{}", &input).unwrap();
+        assert_eq!(std::fs::metadata(&output).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
