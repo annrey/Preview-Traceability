@@ -82,6 +82,35 @@ struct ImportRecord {
     artifact: Option<ArtifactRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     object_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mapping: Option<ImportMapping>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MappingMatch {
+    key: String,
+    kind: &'static str,
+    object_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MappingTarget {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportMapping {
+    object_id: String,
+    basis: MappingMatch,
+    candidates: Vec<MappingMatch>,
+    conflicts: Vec<MappingMatch>,
+    target: MappingTarget,
+    confirmation: &'static str,
 }
 
 #[derive(Default, Serialize)]
@@ -1476,6 +1505,46 @@ fn load_sidecar(path: &Path) -> Result<HashMap<String, String>, ImportError> {
 /// session id, and finally the original salted alias — it only
 /// encodes line+item+path, so a shared sidecar's coincidental match
 /// must not outrank keys that name the run or its records.
+fn push_match<'a>(
+    matches: &mut Vec<(&'a str, &'static str, &'a str)>,
+    map: &'a HashMap<String, String>,
+    key: &str,
+    kind: &'static str,
+) {
+    if matches.iter().any(|(existing, _, _)| *existing == key) {
+        return;
+    }
+    if let Some((key, object_id)) = map.get_key_value(key) {
+        matches.push((key.as_str(), kind, object_id.as_str()));
+    }
+}
+
+fn matched_keys<'a>(
+    map: &'a HashMap<String, String>,
+    record_id: &str,
+    native: &NativeIds,
+    unsalted_legacy: Option<&str>,
+    salted_legacy: Option<&str>,
+    line: u64,
+) -> Vec<(&'a str, &'static str, &'a str)> {
+    let mut matches = Vec::new();
+    push_match(&mut matches, map, record_id, "record");
+    for id in native.values() {
+        push_match(&mut matches, map, id, "native");
+    }
+    if let Some(id) = unsalted_legacy {
+        push_match(&mut matches, map, id, "legacy");
+    }
+    push_match(&mut matches, map, &format!("line:{line}"), "line");
+    if let Some(id) = native.session_id.as_deref() {
+        push_match(&mut matches, map, id, "session");
+    }
+    if let Some(id) = salted_legacy {
+        push_match(&mut matches, map, id, "legacy-salted");
+    }
+    matches
+}
+
 fn mapped_object<'a>(
     map: &'a HashMap<String, String>,
     record_id: &str,
@@ -1484,13 +1553,9 @@ fn mapped_object<'a>(
     salted_legacy: Option<&str>,
     line: u64,
 ) -> Option<&'a str> {
-    map.get(record_id)
-        .or_else(|| native.values().find_map(|id| map.get(id)))
-        .or_else(|| unsalted_legacy.and_then(|id| map.get(id)))
-        .or_else(|| map.get(&format!("line:{line}")))
-        .or_else(|| native.session_id.as_deref().and_then(|id| map.get(id)))
-        .or_else(|| salted_legacy.and_then(|id| map.get(id)))
-        .map(String::as_str)
+    matched_keys(map, record_id, native, unsalted_legacy, salted_legacy, line)
+        .first()
+        .map(|(_, _, object_id)| *object_id)
 }
 
 /// The raw text retained for hashing is capped so records carved from
@@ -1592,10 +1657,40 @@ pub(super) fn import(
             } else {
                 (None, draft.legacy_id.as_deref())
             };
-            let object_id = mapped_object(&map, &id, &draft.native, unsalted, salted, draft.line).map(str::to_owned);
+            let matches = matched_keys(&map, &id, &draft.native, unsalted, salted, draft.line);
+            let object_id = matches.first().map(|(_, _, object_id)| (*object_id).to_owned());
             if object_id.is_none() {
                 unmapped.push(id.clone());
             }
+            let candidates = matches
+                .iter()
+                .map(|(key, kind, object)| MappingMatch {
+                    key: (*key).to_owned(),
+                    kind,
+                    object_id: (*object).to_owned(),
+                })
+                .collect::<Vec<_>>();
+            let mapping = if let Some(winner) = candidates.first().cloned() {
+                let conflicts = candidates
+                    .iter()
+                    .skip(1)
+                    .filter(|candidate| candidate.object_id != winner.object_id)
+                    .cloned()
+                    .collect();
+                Some(ImportMapping {
+                    object_id: winner.object_id.clone(),
+                    basis: winner,
+                    conflicts,
+                    candidates,
+                    target: MappingTarget {
+                        status: "unverified",
+                        snapshot: None,
+                    },
+                    confirmation: "unconfirmed",
+                })
+            } else {
+                None
+            };
             ImportRecord {
                 id,
                 kind: draft.kind,
@@ -1608,6 +1703,7 @@ pub(super) fn import(
                 },
                 artifact: draft.artifact,
                 object_id,
+                mapping,
             }
         })
         .collect::<Vec<_>>();
@@ -1746,6 +1842,46 @@ mod tests {
         assert_eq!(linked.len(), 2);
         assert!(linked.iter().all(|r| r.object_id.as_deref() == Some("target:orders")));
         assert_eq!(report.unmapped.len(), report.records.len() - 2);
+    }
+
+    #[test]
+    fn mapping_basis_reports_precise_winner_and_conflicting_fallback() {
+        let initial = report("codex", "codex-exec.jsonl", None);
+        let original = initial.records.first().unwrap();
+        let sidecar = std::env::temp_dir().join(format!(
+            "preview-traceability-map-{}-{}.json",
+            std::process::id(),
+            original.id.strip_prefix("rec:").unwrap()
+        ));
+        fs::write(
+            &sidecar,
+            format!(
+                r#"{{"schemaVersion":1,"map":{{"{}":"target:review-draft","line:{}":"service:review-draft"}}}}"#,
+                original.id, original.source.line
+            ),
+        )
+        .unwrap();
+        let mapped = import("codex", &fixture("codex-exec.jsonl"), Some(&sidecar)).unwrap();
+        let record = mapped.records.iter().find(|r| r.id == original.id).unwrap();
+        assert_eq!(record.object_id.as_deref(), Some("target:review-draft"));
+        let mapping = record.mapping.as_ref().expect("matched record exposes mapping metadata");
+        assert_eq!(mapping.object_id, "target:review-draft");
+        assert_eq!(mapping.basis.key, original.id);
+        assert_eq!(mapping.basis.kind, "record");
+        assert_eq!(mapping.candidates.len(), 2);
+        assert_eq!(mapping.candidates[1].kind, "line");
+        assert_eq!(mapping.candidates[1].object_id, "service:review-draft");
+        assert_eq!(mapping.conflicts.len(), 1);
+        assert_eq!(mapping.conflicts[0].object_id, "service:review-draft");
+        assert_eq!(mapping.confirmation, "unconfirmed");
+        assert_eq!(mapping.target.status, "unverified");
+        assert!(mapping.target.snapshot.is_none());
+        let _ = fs::remove_file(&sidecar);
+
+        let json = serde_json::to_string(&record).unwrap();
+        assert!(json.contains("\"objectId\":\"target:review-draft\""));
+        let unmapped = initial.records.iter().find(|r| r.id != original.id).unwrap();
+        assert!(!serde_json::to_string(unmapped).unwrap().contains("\"mapping\""));
     }
 
     #[test]
