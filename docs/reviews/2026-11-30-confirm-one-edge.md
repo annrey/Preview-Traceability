@@ -2,7 +2,7 @@
 
 **Outcome:** While `serve <bundle.json>` is open, the Links tab can confirm one unconfirmed edge in the current snapshot. The served file is rewritten, `inferred` stays true, and the built-in demo cannot be confirmed from the browser.
 
-**Pinned inputs:** Base [`1e5286e`](https://github.com/annrey/Preview-Traceability/commit/1e5286e). The browser check used a temporary three-node bundle at `/tmp/pt-confirm-bundle.json`, not a repository example.
+**Pinned inputs:** Implementation [`083e75b`](https://github.com/annrey/Preview-Traceability/commit/083e75b) on `cursor/confirm-one-edge-f430`, based on [`1e5286e`](https://github.com/annrey/Preview-Traceability/commit/1e5286e). The browser check used a temporary three-node bundle at `/tmp/pt-confirm-bundle.json`, not a repository example.
 
 ## Checks
 
