@@ -4,7 +4,7 @@ use std::{
     io::{self, Read},
     net::SocketAddr,
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use cap_fs_ext::OpenOptionsSyncExt;
@@ -14,7 +14,7 @@ use axum::{
     extract::State,
     http::header::CONTENT_TYPE,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use serde::{
@@ -1463,24 +1463,54 @@ fn valid_symbol(symbol: &str) -> bool {
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\''))
 }
 
-#[derive(Clone)]
-struct ServerState {
+struct LiveBundle {
     bytes: Bytes,
     bundle: Arc<Bundle>,
-    /// SHA-256 of `bytes`, computed once at startup so findings exported
-    /// from the browser can bind to the exact bundle a receiver loads.
+    /// SHA-256 of `bytes`. Findings exported from the browser bind to this
+    /// digest. Confirming one edge replaces it and writes the served file.
     sha256: String,
+    /// Present only when `serve` was given an explicit bundle path. The
+    /// built-in demo has no path and cannot be confirmed from the browser.
+    path: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+struct ServerState {
+    live: Arc<Mutex<LiveBundle>>,
     mode: &'static str,
 }
 
+impl ServerState {
+    fn new(bytes: Vec<u8>, mode: &'static str, path: Option<PathBuf>) -> Self {
+        let sha256 = sha256_hex(&bytes);
+        let bundle = Arc::new(serde_json::from_slice(&bytes).expect("served bundle is valid JSON"));
+        Self {
+            live: Arc::new(Mutex::new(LiveBundle {
+                bytes: Bytes::from(bytes),
+                bundle,
+                sha256,
+                path,
+            })),
+            mode,
+        }
+    }
+
+    fn read_live(&self) -> std::sync::MutexGuard<'_, LiveBundle> {
+        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 async fn get_bundle(State(state): State<ServerState>) -> impl IntoResponse {
+    let live = state.read_live();
+    let writable = if live.path.is_some() { "true" } else { "false" };
     (
         [
             (CONTENT_TYPE.as_str(), "application/json; charset=utf-8"),
             ("x-preview-mode", state.mode),
+            ("x-bundle-writable", writable),
         ],
-        [("x-bundle-sha256", state.sha256)],
-        state.bytes,
+        [("x-bundle-sha256", live.sha256.clone())],
+        live.bytes.clone(),
     )
 }
 
@@ -1535,38 +1565,41 @@ fn bundle_selection_response(error: BundleSelectionError) -> Response {
         .into_response()
 }
 
-enum SelectedBundle<'a> {
-    Current(&'a Bundle),
+enum SelectedBundle {
+    Current(Arc<Bundle>),
     Archived(Bundle),
 }
 
-impl<'a> SelectedBundle<'a> {
+impl SelectedBundle {
     fn as_ref(&self) -> &Bundle {
         match self {
-            Self::Current(bundle) => bundle,
+            Self::Current(bundle) => bundle.as_ref(),
             Self::Archived(bundle) => bundle,
         }
     }
 }
 
-/// Select the bundle a query runs against. The default is the server startup
-/// bundle; an explicit digest selects byte-verified archived original bytes,
-/// so reopening a finding never mixes the archived view with the wrong graph.
-fn select_bundle<'a>(
-    state: &'a ServerState,
+/// Select the bundle a query runs against. The default is the server's
+/// current bundle; an explicit digest selects byte-verified archived
+/// original bytes, so reopening a finding never mixes the archived view
+/// with the wrong graph.
+fn select_bundle(
+    state: &ServerState,
     store_root: &Path,
     digest: Option<&str>,
-) -> Result<SelectedBundle<'a>, BundleSelectionError> {
+) -> Result<SelectedBundle, BundleSelectionError> {
+    let live = state.read_live();
     let Some(requested) = digest else {
-        return Ok(SelectedBundle::Current(state.bundle.as_ref()));
+        return Ok(SelectedBundle::Current(Arc::clone(&live.bundle)));
     };
     if requested.len() != 64 || !requested.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(BundleSelectionError::InvalidDigest);
     }
     let normalized = requested.to_ascii_lowercase();
-    if normalized == state.sha256 {
-        return Ok(SelectedBundle::Current(state.bundle.as_ref()));
+    if normalized == live.sha256 {
+        return Ok(SelectedBundle::Current(Arc::clone(&live.bundle)));
     }
+    drop(live);
     let bytes = findings::verified_archive(store_root, &normalized, sha256_hex).map_err(
         |error| match error {
             findings::VerifiedArchive::Missing => BundleSelectionError::Missing,
@@ -2870,15 +2903,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let serve_target = match (command, args.as_slice()) {
-        (Some("serve"), [_]) | (None, []) => Some((assets::demo_bundle_path(), "assembly-demo")),
-        (Some("serve"), [_, path]) => Some((PathBuf::from(path), "read-only")),
+        (Some("serve"), [_]) | (None, []) => Some((assets::demo_bundle_path(), "assembly-demo", None)),
+        (Some("serve"), [_, path]) => {
+            let path = PathBuf::from(path);
+            Some((path.clone(), "read-only", Some(path)))
+        }
         (Some(command), _) if command.starts_with('-') => None,
         (Some("validate" | "migrate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
-        (Some(_), [_]) => args.first().map(|path| (PathBuf::from(path), "read-only")),
+        (Some(_), [_]) => args.first().map(|path| {
+            let path = PathBuf::from(path);
+            (path.clone(), "read-only", Some(path))
+        }),
         _ => None,
     };
 
-    if let Some((path, mode)) = serve_target {
+    if let Some((path, mode, writable_path)) = serve_target {
         let bytes = match read_bundle_cli(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -2886,7 +2925,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         };
-        if let Err(error) = serve(bytes, mode, format).await {
+        if let Err(error) = serve(bytes, mode, writable_path, format).await {
             print_cli_error("serve", &error, &[], format);
             std::process::exit(1);
         }
@@ -2940,13 +2979,117 @@ fn save_bundle_source(
     bound_digest: Option<String>,
 ) -> Result<(String, Vec<u8>), findings::VerifiedArchive> {
     match bound_digest {
-        Some(bound) if !bound.eq_ignore_ascii_case(&state.sha256) => {
+        Some(bound) if !bound.eq_ignore_ascii_case(&state.read_live().sha256) => {
             let normalized = bound.to_ascii_lowercase();
             findings::verified_archive(root, &normalized, sha256_hex)
                 .map(|bytes| (normalized, bytes))
         }
-        _ => Ok((state.sha256.clone(), state.bytes.to_vec())),
+        _ => {
+            let live = state.read_live();
+            Ok((live.sha256.clone(), live.bytes.to_vec()))
+        }
     }
+}
+
+fn confirm_loaded_edge(bytes: &[u8], snapshot: &str, from: &str, to: &str, relation: &str) -> Result<Vec<u8>, String> {
+    let mut bundle: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let changed = confirm::confirm_edges(&mut bundle, snapshot, Some(from), Some(to), Some(relation), false)?;
+    if changed != 1 {
+        return Err(format!("no unconfirmed edge {from} -{relation}-> {to} in snapshot {snapshot}"));
+    }
+    let written = serde_json::to_vec_pretty(&bundle).map_err(|error| error.to_string())?;
+    validate(&written)?;
+    Ok(written)
+}
+
+async fn confirm_edge(State(state): State<ServerState>, headers: axum::http::HeaderMap, body: Bytes) -> impl IntoResponse {
+    let json_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if !json_type {
+        return (
+            axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "edge confirmation must be posted as application/json".to_string(),
+        )
+            .into_response();
+    }
+    let request: Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(_) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                serde_json::json!({"status":"rejected","error":"confirmation body must be an object"}).to_string(),
+            )
+                .into_response();
+        }
+    };
+    let field = |name: &str| request.get(name).and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_string);
+    let (Some(snapshot), Some(from), Some(to), Some(relation)) = (field("snapshot"), field("from"), field("to"), field("type")) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            serde_json::json!({"status":"rejected","error":"snapshot, from, to, and type are required"}).to_string(),
+        )
+            .into_response();
+    };
+    let (path, previous, bytes) = {
+        let live = state.read_live();
+        let Some(path) = live.path.clone() else {
+            return (
+                axum::http::StatusCode::FORBIDDEN,
+                serde_json::json!({"status":"rejected","error":"the built-in demo bundle cannot be confirmed from the browser"}).to_string(),
+            )
+                .into_response();
+        };
+        (path, live.sha256.clone(), live.bytes.to_vec())
+    };
+    let written = match confirm_loaded_edge(&bytes, &snapshot, &from, &to, &relation) {
+        Ok(written) => written,
+        Err(error) => {
+            return (
+                axum::http::StatusCode::CONFLICT,
+                serde_json::json!({"status":"rejected","error":error}).to_string(),
+            )
+                .into_response();
+        }
+    };
+    if let Err(error) = write_file_atomic(&path, &written) {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({"status":"rejected","error":error.to_string()}).to_string(),
+        )
+            .into_response();
+    }
+    let sha256 = sha256_hex(&written);
+    {
+        let mut live = state.read_live();
+        if live.sha256 != previous {
+            return (
+                axum::http::StatusCode::CONFLICT,
+                serde_json::json!({"status":"rejected","error":"the served bundle changed while this link was being confirmed"}).to_string(),
+            )
+                .into_response();
+        }
+        live.bundle = Arc::new(serde_json::from_slice(&written).expect("confirmed bundle was validated"));
+        live.bytes = Bytes::from(written);
+        live.sha256 = sha256.clone();
+    }
+    (
+        axum::http::StatusCode::OK,
+        serde_json::json!({
+            "status": "confirmed",
+            "snapshot": snapshot,
+            "from": from,
+            "to": to,
+            "type": relation,
+            "edgesConfirmed": 1,
+            "previousSha256": previous,
+            "bundleSha256": sha256,
+            "scope": "One edge was confirmed in the served file. The inferred origin is unchanged. A finding saved earlier stays bound to the bytes it was exported against.",
+        })
+        .to_string(),
+    )
+        .into_response()
 }
 
 async fn save_finding(
@@ -3222,29 +3365,24 @@ async fn get_finding_bundle(
 async fn serve(
     bytes: Vec<u8>,
     mode: &'static str,
+    source_path: Option<PathBuf>,
     output_format: CliOutputFormat,
 ) -> Result<(), CliError> {
     let web_dist = assets::web_dist_dir()
         .map_err(|message| cli_error("assets_unavailable", message))?;
-    let sha256 = sha256_hex(&bytes);
-    let startup_sha256 = sha256.clone();
-    let bundle = Arc::new(serde_json::from_slice(&bytes)?);
+    let startup_sha256 = sha256_hex(&bytes);
     let app = Router::new()
         .route("/api/bundle", get(get_bundle))
         .route("/api/project-index", get(project_index::get_index))
         .route("/api/impact", get(impact::get_impact))
         .route("/api/path", get(path_query::get_path))
         .route("/api/findings", get(list_findings).post(save_finding))
+        .route("/api/confirm-edge", post(confirm_edge))
         .route("/api/findings/{id}", get(get_finding))
         .route("/api/findings/{id}/bundle", get(get_finding_bundle))
         .fallback_service(ServeDir::new(web_dist))
         .layer(axum::middleware::from_fn(loopback_host_guard))
-        .with_state(ServerState {
-            bytes: Bytes::from(bytes),
-            bundle,
-            sha256,
-            mode,
-        });
+        .with_state(ServerState::new(bytes, mode, source_path));
     let port = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse().map_err(|_| invalid_input("PORT must be a decimal port number"))?;
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await.map_err(|error| cli_error("unavailable", format!("could not bind preview listener: {error}")))?;
     let url = format!("http://{}", listener.local_addr().map_err(operation_failed)?);
@@ -4113,15 +4251,11 @@ mod tests {
 
         let current = serde_json::json!({"schemaVersion":1,"versions":[{"id":"v1","label":"Current","nodes":[{"id":"target:other","label":"Other","kind":"target"}],"edges":[]}]});
         let current_bytes = serde_json::to_vec(&current).unwrap();
-        let state = super::ServerState {
-            bytes: current_bytes.clone().into(),
-            bundle: std::sync::Arc::new(serde_json::from_slice(&current_bytes).unwrap()),
-            sha256: sha256_hex(&current_bytes),
-            mode: "read-only",
-        };
+        let state = super::ServerState::new(current_bytes.clone(), "read-only", None);
         let selected = select_bundle(&state, &root, Some(&archived_digest)).unwrap();
         assert_eq!(selected.as_ref().versions[0].nodes[0].id, "target:start");
-        let current = select_bundle(&state, &root, Some(&state.sha256.to_uppercase())).unwrap();
+        let current_digest = state.read_live().sha256.clone();
+        let current = select_bundle(&state, &root, Some(&current_digest.to_uppercase())).unwrap();
         assert_eq!(current.as_ref().versions[0].nodes[0].id, "target:other");
         assert!(matches!(
             select_bundle(&state, &root, Some("not-a-digest")),
@@ -4587,16 +4721,45 @@ mod tests {
     }
 
     #[test]
+    fn one_edge_confirmation_writes_that_edge_and_leaves_another_unconfirmed() {
+        let bundle = serde_json::json!({
+            "schemaVersion": "1.0.0",
+            "versions": [{
+                "id": "scan",
+                "label": "Scanned draft — all links unconfirmed",
+                "nodes": [
+                    {"id": "module:a.ts", "label": "a", "kind": "service"},
+                    {"id": "module:b.ts", "label": "b", "kind": "service"},
+                    {"id": "module:c.ts", "label": "c", "kind": "service"}
+                ],
+                "edges": [
+                    {"from": "module:a.ts", "to": "module:b.ts", "type": "dependsOn", "inferred": true},
+                    {"from": "module:a.ts", "to": "module:c.ts", "type": "dependsOn", "inferred": true}
+                ]
+            }]
+        });
+        let bytes = serde_json::to_vec(&bundle).unwrap();
+        let written = super::confirm_loaded_edge(&bytes, "scan", "module:a.ts", "module:b.ts", "dependsOn").unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        let edges = value["versions"][0]["edges"].as_array().unwrap();
+        assert_eq!(edges[0]["confirmation"]["state"], "confirmed");
+        assert_eq!(edges[0]["confirmation"]["sinceVersion"], "scan");
+        assert_eq!(edges[0]["inferred"], true);
+        assert!(edges[1].get("confirmation").is_none());
+        assert!(super::confirm_loaded_edge(&written, "scan", "module:a.ts", "module:b.ts", "dependsOn").is_err());
+        let path = std::env::temp_dir().join(format!("pt-confirm-{}-{}.json", std::process::id(), "one"));
+        super::write_file_atomic(&path, &written).unwrap();
+        let stored = std::fs::read(&path).unwrap();
+        assert_eq!(stored, written);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn save_bundle_source_accepts_mixed_case_current_digest() {
         let bundle = serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"versions":[]}))
             .unwrap();
         let digest = sha256_hex(&bundle);
-        let state = super::ServerState {
-            bytes: bundle.clone().into(),
-            bundle: std::sync::Arc::new(serde_json::from_slice(&bundle).unwrap()),
-            sha256: digest.clone(),
-            mode: "read-only",
-        };
+        let state = super::ServerState::new(bundle.clone(), "read-only", None);
         let root = http_test_root("save-digest");
         let (selected, bytes) = super::save_bundle_source(
             &state,

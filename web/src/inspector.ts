@@ -2,7 +2,7 @@
 // object's detail card and its incoming/outgoing link lists. main.ts owns
 // the DOM writes and event wiring.
 
-import { candidates, edgeStateLabel, isRecord, nodeCaption, nodeColor, sourceLabel, trace, type Edge, type Node, type Version } from './graph.ts';
+import { candidates, edgeStateLabel, isRecord, isUnconfirmedEdge, nodeCaption, nodeColor, sourceLabel, trace, type Edge, type Node, type Version } from './graph.ts';
 import { explicitNodeLinks } from './canvas.ts';
 
 export const esc = (s: unknown = '') => (typeof s === 'string' ? s : '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -76,13 +76,23 @@ export function detailMarkup(view: DetailView, nodeButton: (n: Node) => string, 
   `;
 }
 
-export function linksMarkup(view: DetailView): string {
-  const linkButton = (id: string, type: string) => `<button type="button" data-node="${esc(id)}">
-    <span class="node-btn-label">${esc(nodeCaption(view.byId.get(id) ?? { label: id }))}</span><span class="node-btn-kind">${esc(type)}</span></button>`;
+export function linksMarkup(view: DetailView, writable = false): string {
+  const linkButton = (edge: Edge, otherId: string) => {
+    const confirm = writable && isUnconfirmedEdge(edge)
+      ? `<button type="button" class="confirm-edge" data-snapshot="${esc(view.versionId)}" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}" data-type="${esc(edge.type)}">Confirm this link</button>`
+      : '';
+    return `<div class="link-row"><button type="button" data-node="${esc(otherId)}">
+    <span class="node-btn-label">${esc(nodeCaption(view.byId.get(otherId) ?? { label: otherId }))}</span><span class="node-btn-kind">${esc(edge.type)}${esc(edgeStateLabel(edge))}</span></button>${confirm}</div>`;
+  };
+  const canConfirm = writable && [...view.incoming, ...view.outgoing].some(isUnconfirmedEdge);
+  const note = canConfirm
+    ? `<p class="muted">Confirming writes this one link into the served bundle for snapshot <code>${esc(view.versionId)}</code>. The file digest changes. A finding saved earlier stays bound to the bytes it was exported against.</p>`
+    : '';
   return `
+    ${note}
     <h3>Incoming links (${view.incoming.length})</h3>
-    <div class="path">${view.incoming.map(edge => linkButton(edge.from, `${edge.type}${edgeStateLabel(edge)}`)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
+    <div class="path">${view.incoming.map(edge => linkButton(edge, edge.from)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
     <h3>Outgoing links (${view.outgoing.length})</h3>
-    <div class="path">${view.outgoing.map(edge => linkButton(edge.to, `${edge.type}${edgeStateLabel(edge)}`)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
+    <div class="path">${view.outgoing.map(edge => linkButton(edge, edge.to)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
   `;
 }
