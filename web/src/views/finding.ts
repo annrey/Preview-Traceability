@@ -2,6 +2,9 @@ import { receiptForRun, type RunReceipt } from '../assembly';
 import { type FindingAnchor, type FindingInput, createFinding, serializeFinding } from '../finding';
 import { listFindings, loadFinding, saveFinding, type LaterReproduction, type SavedFinding } from '../finding-store';
 import { nodeCaption } from '../graph';
+import { bundleSha256Hex } from '../finding';
+import { inspectCard, loadCard, parseCard, saveCard, serializeCard, MAX_CARD_BYTES, type PortableCard } from '../qa-portable';
+import { comparePortableMarkup } from './compare-panel';
 import { appendEvent, queueState, readEvents, type QaEvent } from '../qa-events';
 import { esc } from '../inspector';
 import { type Bundle, state } from '../state';
@@ -81,6 +84,11 @@ export function renderFinding() {
         <button type="submit">Download finding JSON</button>
         <button type="button" name="save-workbench">Save to workbench</button>
       </div>
+      <section class="portable-reader" aria-label="Open portable QA card">
+        <h4>Open portable QA card</h4><label>Import card JSON <input type="file" class="reader-file" accept="application/json,.json"></label>
+        <label>Card ID <input class="reader-id" maxlength="64"></label><button type="button" class="reader-open">Open by ID</button>
+        <button type="button" class="reader-export" disabled>Download card JSON</button><div class="reader-result" role="status"></div>
+      </section>
       <section class="saved-findings" aria-label="Saved findings"></section>
       <p class="finding-status" role="status" aria-live="polite"></p>
     </form>
@@ -170,6 +178,36 @@ export function renderFinding() {
   };
   const saveButton = form.elements.namedItem('save-workbench') as HTMLButtonElement;
   const savedSection = findingEditor.querySelector<HTMLElement>('.saved-findings')!;
+  const reader = findingEditor.querySelector<HTMLElement>('.portable-reader')!;
+  const readerFile = reader.querySelector<HTMLInputElement>('.reader-file')!;
+  const readerId = reader.querySelector<HTMLInputElement>('.reader-id')!;
+  const readerResult = reader.querySelector<HTMLElement>('.reader-result')!;
+  const readerExport = reader.querySelector<HTMLButtonElement>('.reader-export')!;
+  let readerCard: PortableCard | undefined;
+  const displayReader = async (card: PortableCard, id: string) => {
+    const checked = await inspectCard(card);
+    readerCard = card; readerId.value = id; readerExport.disabled = false;
+    const before = checked.original.bundle.versions.find(v => v.id === card.original.snapshotId)!;
+    const after = checked.candidate.bundle.versions.find(v => v.id === card.candidate.snapshotId);
+    readerResult.innerHTML = `<p>Card <code>${esc(id)}</code> · finding <code>${esc(card.findingId)}</code></p>
+      <p>Original ${esc(card.original.bundleDigest)} / ${esc(card.original.snapshotId)} / ${esc(card.original.objectId)}</p>
+      <p>Candidate ${esc(card.candidate.bundleDigest)} / ${esc(card.candidate.snapshotId)} / ${esc(card.candidate.objectId)} · ${esc(checked.candidate.status)}</p>
+      <p>Receipt ${esc(card.receipt.id)} · ${esc(card.receipt.outcome)} · ${esc(card.receipt.source)} · ${esc(card.receipt.scope)} · evidence ${esc(card.receipt.evidence || 'not supplied')}</p>
+      ${comparePortableMarkup(before, card.original.objectId, after, card.candidate.objectId)}<p class="muted">Digests identify bytes, not execution. The receipt is supplied evidence.</p>`;
+  };
+  const readerFail = (error: unknown) => { readerCard = undefined; readerExport.disabled = true; readerResult.textContent = `Card unavailable: ${String(error)}`; };
+  readerFile.onchange = async () => { try {
+    const file = readerFile.files?.[0];
+    if (!file || file.size > MAX_CARD_BYTES) throw new Error('Choose a file within the size limit.');
+    const json = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await file.arrayBuffer());
+    const card = await parseCard(json), id = await saveCard(localStorage, card);
+    await displayReader(await loadCard(localStorage, id), id);
+  } catch (error) { readerFail(error); } };
+  reader.querySelector<HTMLButtonElement>('.reader-open')!.onclick = async () => { try {
+    const id = readerId.value.trim(); await displayReader(await loadCard(localStorage, id), id);
+  } catch (error) { readerFail(error); } };
+  readerExport.onclick = () => { if (!readerCard) return; const url = URL.createObjectURL(new Blob([serializeCard(readerCard)], {type:'application/json'}));
+    const a = document.createElement('a'); a.href = url; a.download = `qa-card-${readerId.value}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
   const renderSaved = async () => {
     try {
       const items = await listFindings();
@@ -204,6 +242,7 @@ export function renderFinding() {
               <p><em>Reproduction:</em> ${esc(String(claims.reproduction ?? ''))}</p>
               <p><em>Expected:</em> ${esc(String(claims.expected ?? ''))}</p>
               <p><em>Actual:</em> ${esc(String(claims.actual ?? ''))}</p>
+              <section class="qa-portable" aria-label="Portable QA card"></section>
               <section class="qa-card" aria-label="QA field card"></section>
               ${runtimeEvidenceHtml(saved)}
               <section class="later-reproduction-panel"><h4>Later reproduction</h4>${laterReproductionHtml(saved.laterReproduction)}</section>
@@ -251,6 +290,67 @@ export function renderFinding() {
               } catch (error) { qa.textContent = `QA events unavailable: ${String(error)}`; }
             };
             showQa();
+            const portable = detail?.querySelector<HTMLElement>('.qa-portable');
+            if (portable) {
+              portable.innerHTML = `<h4>Portable comparison and receipt</h4>
+                <p class="muted">Both exact bundles and the finding are included in the exported file. Share only approved material.</p>
+                <label>Candidate bundle JSON <input type="file" class="portable-candidate" accept="application/json,.json"></label>
+                <label>Candidate snapshot ID <input class="portable-snapshot" maxlength="128"></label>
+                <label>Explicit candidate object ID <input class="portable-object" maxlength="128"></label>
+                <label>Outcome <select class="portable-outcome"><option>not-run</option><option>blocked</option><option>pass</option><option>fail</option></select></label>
+                <label>Test source <select class="portable-source"><option>later-retest</option><option>fixture-simulation</option><option>original-observation</option></select></label>
+                <label>Scope <input class="portable-scope" maxlength="2000"></label>
+                <label>Evidence pointer <input class="portable-evidence" maxlength="2000"></label>
+                <button type="button" class="portable-create">Create and read back card</button>
+                <label>Import portable card <input type="file" class="portable-import" accept="application/json,.json"></label>
+                <label>Card ID <input class="portable-id" maxlength="64"></label><button type="button" class="portable-open">Open by ID</button>
+                <button type="button" class="portable-export" disabled>Download card JSON</button><div class="portable-result" role="status"></div>`;
+              const field = (selector: string) => portable.querySelector<HTMLInputElement>(selector)!;
+              const result = portable.querySelector<HTMLElement>('.portable-result')!;
+              const exportButton = portable.querySelector<HTMLButtonElement>('.portable-export')!;
+              let current: PortableCard | undefined;
+              const display = async (card: PortableCard, id: string) => {
+                const checked = await inspectCard(card);
+                current = card; field('.portable-id').value = id; exportButton.disabled = false;
+                const before = checked.original.bundle.versions.find(v => v.id === card.original.snapshotId)!;
+                const after = checked.candidate.bundle.versions.find(v => v.id === card.candidate.snapshotId);
+                result.innerHTML = `<p>Card <code>${esc(id)}</code></p><p>Original ${esc(card.original.bundleDigest)} / ${esc(card.original.snapshotId)} / ${esc(card.original.objectId)}</p>
+                  <p>Candidate ${esc(card.candidate.bundleDigest)} / ${esc(card.candidate.snapshotId)} / ${esc(card.candidate.objectId)} · ${esc(checked.candidate.status)}</p>
+                  <p>Receipt <code>${esc(card.receipt.id)}</code> · ${esc(card.receipt.outcome)} · ${esc(card.receipt.source)} · scope ${esc(card.receipt.scope)} · evidence ${esc(card.receipt.evidence || 'not supplied')}</p>
+                  ${comparePortableMarkup(before, card.original.objectId, after, card.candidate.objectId)}<p class="muted">Digests prove identity, not runtime. Receipt is supplied evidence; no automatic closure.</p>`;
+              };
+              const fail = (error: unknown) => { current = undefined; exportButton.disabled = true; result.textContent = `Card unavailable: ${String(error)}`; };
+              const fileText = async (file: File | undefined) => {
+                if (!file || file.size > MAX_CARD_BYTES) throw new Error('Choose a file within the size limit.');
+                return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+              };
+              portable.querySelector<HTMLButtonElement>('.portable-create')!.onclick = async () => {
+                try {
+                  if (saved.bundleVerification !== 'verified' || !saved.submittedJson || !saved.meta.originalBundleAvailable) throw new Error('Exact original finding and bundle are unavailable.');
+                  const response = await fetch(`/api/findings/${findingId}/bundle`);
+                  if (!response.ok) throw new Error('Original archive unavailable.');
+                  const originalJson = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await response.arrayBuffer());
+                  const candidateJson = await fileText(field('.portable-candidate').files?.[0]);
+                  const candidateDigest = await bundleSha256Hex(new TextEncoder().encode(candidateJson));
+                  const originalAnchor = saved.finding.anchor as { snapshotId: string; objectId: string };
+                  const card: PortableCard = { schemaVersion: 1, findingId, findingJson: saved.submittedJson,
+                    original: { bundleDigest, bundleJson: originalJson, snapshotId: originalAnchor.snapshotId, objectId: originalAnchor.objectId },
+                    candidate: { bundleDigest: candidateDigest, bundleJson: candidateJson, snapshotId: field('.portable-snapshot').value, objectId: field('.portable-object').value },
+                    receipt: { id: crypto.randomUUID(), outcome: field('.portable-outcome').value as PortableCard['receipt']['outcome'], source: field('.portable-source').value as PortableCard['receipt']['source'], scope: field('.portable-scope').value, evidence: field('.portable-evidence').value } };
+                  const id = await saveCard(localStorage, card); await display(await loadCard(localStorage, id), id);
+                } catch (error) { fail(error); }
+              };
+              field('.portable-import').onchange = async () => { try {
+                const card = await parseCard(await fileText(field('.portable-import').files?.[0]));
+                const id = await saveCard(localStorage, card); await display(await loadCard(localStorage, id), id);
+              } catch (error) { fail(error); } };
+              portable.querySelector<HTMLButtonElement>('.portable-open')!.onclick = async () => { try {
+                const id = field('.portable-id').value.trim(), card = await loadCard(localStorage, id);
+                await display(card, id);
+              } catch (error) { fail(error); } };
+              exportButton.onclick = () => { if (!current) return; const url = URL.createObjectURL(new Blob([serializeCard(current)], {type:'application/json'}));
+                const a = document.createElement('a'); a.href = url; a.download = `qa-card-${field('.portable-id').value}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
+            }
             detail?.querySelector<HTMLButtonElement>('.compare-later-reproduction')?.addEventListener('click', async () => {
               const input = detail.querySelector<HTMLInputElement>('.reproduction-id-input');
               const panel = detail.querySelector<HTMLElement>('.later-reproduction-panel');

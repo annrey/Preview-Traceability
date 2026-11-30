@@ -31,6 +31,7 @@ export interface LaterReproduction {
 export interface SavedFinding {
   meta: FindingMeta & { originalBundleAvailable: boolean };
   finding: Record<string, unknown>;
+  submittedJson?: string;
   bundleVerification?: string;
   runtimeEvidence?: RuntimeEvidence;
   laterReproduction?: LaterReproduction;

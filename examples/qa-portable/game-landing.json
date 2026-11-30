@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "findingId": "245473adf23e2a2db2e1d9c36bf7bafba2bdb36a87a312b34af916ecc218b8dd",
+  "findingJson": "{\n  \"schemaVersion\": 1,\n  \"anchor\": {\n    \"snapshotId\": \"review\",\n    \"objectId\": \"actor:hero-old\",\n    \"bundleSha256\": \"2e41fc0e2d638ef0d488895b20609266d76a9cb030d2e43ab69acc967a3b7c5f\"\n  },\n  \"title\": \"Character landing\",\n  \"reproduction\": \"Synthetic observation\",\n  \"expected\": \"Expected visual state\",\n  \"actual\": \"Actor hero, clip landing, time 0.42s, side view: visible foot-ground gap. Cause unknown.\"\n}\n",
+  "original": {
+    "bundleDigest": "2e41fc0e2d638ef0d488895b20609266d76a9cb030d2e43ab69acc967a3b7c5f",
+    "bundleJson": "{\n  \"schemaVersion\": 1,\n  \"versions\": [\n    {\n      \"id\": \"review\",\n      \"label\": \"Character landing\",\n      \"nodes\": [\n        {\n          \"id\": \"actor:hero-old\",\n          \"kind\": \"target\",\n          \"label\": \"Character landing\",\n          \"description\": \"Actor hero, clip landing, time 0.42s, side view: visible foot-ground gap. Cause unknown.\"\n        }\n      ],\n      \"edges\": []\n    }\n  ]\n}\n",
+    "snapshotId": "review",
+    "objectId": "actor:hero-old"
+  },
+  "candidate": {
+    "bundleDigest": "f14a86045e2dcf0591470eb997a4273b3e7cb25c6bcc4acb986b9dc43f2cebee",
+    "bundleJson": "{\n  \"schemaVersion\": 1,\n  \"versions\": [\n    {\n      \"id\": \"review\",\n      \"label\": \"Character landing\",\n      \"nodes\": [\n        {\n          \"id\": \"actor:hero-new\",\n          \"kind\": \"target\",\n          \"label\": \"Character landing\",\n          \"description\": \"Actor hero, clip landing, time 0.42s, side view: updated capture; untested.\"\n        }\n      ],\n      \"edges\": []\n    }\n  ]\n}\n",
+    "snapshotId": "review",
+    "objectId": "actor:hero-new"
+  },
+  "receipt": {
+    "id": "game-landing-receipt",
+    "outcome": "not-run",
+    "source": "fixture-simulation",
+    "scope": "Synthetic landing view only",
+    "evidence": "fixture:landing-capture"
+  }
+}

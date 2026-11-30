@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "findingId": "582a958488a5b794266a7d079ee1a5201f298cfcfd68355fd7c5d07b5d32bd10",
+  "findingJson": "{\n  \"schemaVersion\": 1,\n  \"anchor\": {\n    \"snapshotId\": \"review\",\n    \"objectId\": \"target:message-old\",\n    \"bundleSha256\": \"e606175b025f4be421eb850011019efaacd1e1e6d3406bb9c9e5b54a942cc4df\"\n  },\n  \"title\": \"Selected message handoff\",\n  \"reproduction\": \"Synthetic observation\",\n  \"expected\": \"Expected visual state\",\n  \"actual\": \"Old capture: selected message control has no confirmation. Mapping supplied: sidebar → route → Rust storage.\"\n}\n",
+  "original": {
+    "bundleDigest": "e606175b025f4be421eb850011019efaacd1e1e6d3406bb9c9e5b54a942cc4df",
+    "bundleJson": "{\n  \"schemaVersion\": 1,\n  \"versions\": [\n    {\n      \"id\": \"review\",\n      \"label\": \"Selected message handoff\",\n      \"nodes\": [\n        {\n          \"id\": \"target:message-old\",\n          \"kind\": \"target\",\n          \"label\": \"Selected message handoff\",\n          \"description\": \"Old capture: selected message control has no confirmation. Mapping supplied: sidebar → route → Rust storage.\"\n        }\n      ],\n      \"edges\": []\n    }\n  ]\n}\n",
+    "snapshotId": "review",
+    "objectId": "target:message-old"
+  },
+  "candidate": {
+    "bundleDigest": "d67d9b49443cfdde5eeb5490072dcf1989ecbde13f4a2bf8042f2b334b9794bf",
+    "bundleJson": "{\n  \"schemaVersion\": 1,\n  \"versions\": [\n    {\n      \"id\": \"review\",\n      \"label\": \"Selected message handoff\",\n      \"nodes\": [\n        {\n          \"id\": \"target:message-new\",\n          \"kind\": \"target\",\n          \"label\": \"Selected message handoff\",\n          \"description\": \"New capture: confirmation visible.\"\n        }\n      ],\n      \"edges\": []\n    }\n  ]\n}\n",
+    "snapshotId": "review",
+    "objectId": "target:message-new"
+  },
+  "receipt": {
+    "id": "web-selected-message-receipt",
+    "outcome": "pass",
+    "source": "fixture-simulation",
+    "scope": "Synthetic fixture: selected message confirmation",
+    "evidence": "fixture:web-retest"
+  }
+}
