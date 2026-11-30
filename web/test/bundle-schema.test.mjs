@@ -9,7 +9,7 @@ test('browser accepts legacy integer and stable major-one semver bundles',()=>{
 });
 
 test('browser rejects malformed prerelease and incompatible major schemas',()=>{
-  for(const version of [2,'2.0.0','1.0','1.1.0-alpha',null,undefined]) {
+  for(const version of [2,'2.0.0','1.0','1.1.0-alpha','1.18446744073709551616.0','1.0.18446744073709551616',null,undefined]) {
     assert.equal(compatibleBundleSchemaVersion(version),false,JSON.stringify(version));
   }
 });

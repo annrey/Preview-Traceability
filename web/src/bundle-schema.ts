@@ -2,6 +2,12 @@
 // permanent legacy spelling and stable major-one release semver remains
 // compatible. Pre-release schemas are not covered by the additive-field
 // commitment.
+const U64_MAX = '18446744073709551615';
+
+function fitsRustU64(part: string): boolean {
+  return part.length < 20 || (part.length === 20 && part <= U64_MAX);
+}
+
 export function compatibleBundleSchemaVersion(schemaVersion: unknown): boolean {
   if (schemaVersion === 1) return true;
   if (typeof schemaVersion !== 'string') return false;
@@ -13,6 +19,6 @@ export function compatibleBundleSchemaVersion(schemaVersion: unknown): boolean {
   }
   const parts = core.split('.');
   if (parts.length !== 3) return false;
-  if (!parts.every(part => /^(0|[1-9][0-9]*)$/.test(part))) return false;
+  if (!parts.every(part => /^(0|[1-9][0-9]*)$/.test(part) && fitsRustU64(part))) return false;
   return Number(parts[0]) === 1;
 }
