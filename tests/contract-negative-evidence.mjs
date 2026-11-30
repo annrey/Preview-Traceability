@@ -103,13 +103,18 @@ function checkWordingEvidence() {
     { snapshot: 'v1', evidenceId: 'evidence:not-run', evidenceLabel: 'Not run', relation: 'supportedBy', direction: 'outgoing', edgeState: 'confirmed', support: 'confirmed', check: { revision: 'v1', method: 'browser', expected: 'rendered', observed: '' } },
   ];
   const html = checkStripMarkup(rows);
-  assert(html.includes('No check recorded.'));
-  assert(html.includes('Not run'));
+  const noCheckCell = html.includes('<td colspan="4" class="not-tested">No check recorded.</td>');
+  const notRunObservedCell = html.includes('<td class="not-tested">Not run</td>');
+  assert.equal(noCheckCell, true, 'missing-check row must use the absence cell');
+  assert.equal(notRunObservedCell, true, 'identified-unrun check must mark the observed cell');
   assert(!html.includes('Not tested'));
   return {
     missingCheckVsNotRun: {
       expected: 'absence of a structured check is not execution evidence',
-      observed: ['No check recorded.', 'Not run'],
+      observed: [
+        noCheckCell ? 'No check recorded observed in absence cell' : 'missing absence cell',
+        notRunObservedCell ? 'Not run observed in observed-result cell' : 'missing observed-result cell',
+      ],
     },
   };
 }
