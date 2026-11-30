@@ -139,6 +139,9 @@ Do not change the loopback guard, API routes, CLI envelope shape, or persistence
 
 - [ ] **Step 4: Run focused tests**
 
+Run: `npm --prefix web run build`
+Expected: the development fallback asset tree exists before server-backed CLI tests.
+
 Run: `node tests/cli-output-envelope.mjs`
 Expected: PASS.
 
@@ -283,7 +286,7 @@ git commit -m "prove portable package outside checkout"
 
 - [ ] **Step 1: Decide CI placement**
 
-Measure one local debug smoke run. If total added CI time is under five minutes, add it after the existing Rust build and web build steps using `PROFILE=debug`; otherwise keep it as documented local evidence and do not add a slow CI step. Record the decision in the PR body.
+Measure one local debug smoke run. Before any server-backed Rust CLI check (`cli-output-envelope`, `cli-http-parity`, or portable smoke), the Rust CI job must install/build the frontend (`npm --prefix web ci` then `npm --prefix web run build`) because clean checkouts do not contain `web/dist`. If total added CI time is under five minutes, add the portable smoke after that frontend build using `PROFILE=debug`; otherwise keep the smoke as documented local evidence and do not add a slow CI step. Record the decision in the PR body.
 
 - [ ] **Step 2: Update README**
 
@@ -310,13 +313,14 @@ Run:
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
+npm --prefix web ci
+npm --prefix web run build
 node tests/cli-output-envelope.mjs
 node tests/cli-http-parity.mjs
 node tests/candidate-mapping-acceptance.mjs
 node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs > /tmp/contract-negative-evidence.json
 cmp docs/reviews/2026-11-30-contract-negative-evidence.json /tmp/contract-negative-evidence.json
 npm --prefix web test -- --run
-npm --prefix web run build
 PROFILE=debug scripts/package-portable.sh
 node tests/portable-release-smoke.mjs
 ```
