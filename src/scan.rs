@@ -227,6 +227,10 @@ pub enum SourceSymbolLookup {
 }
 
 fn uses_tsx_for_language(relative_path: &str, language: Option<&str>) -> bool {
+    let language = language.map(str::to_ascii_lowercase);
+    if language.as_deref().is_some_and(|language| matches!(language, "tsx" | "jsx")) {
+        return true;
+    }
     if uses_tsx_grammar(relative_path) {
         return true;
     }
@@ -237,11 +241,8 @@ fn uses_tsx_for_language(relative_path: &str, language: Option<&str>) -> bool {
     if has_source_extension {
         return false;
     }
-    language.is_some_and(|language| {
-        matches!(
-            language.to_ascii_lowercase().as_str(),
-            "javascript" | "tsx" | "jsx" | "js" | "mjs" | "cjs"
-        )
+    language.as_deref().is_some_and(|language| {
+        matches!(language, "javascript" | "js" | "mjs" | "cjs")
     })
 }
 
@@ -1752,6 +1753,15 @@ declare function declaredOnly(): void;
         let text = "declare const input: unknown;\nconst value = <string>input;\nexport function route() { return value; }";
         assert_eq!(
             lookup_source_symbol(text, "src/gateway.ts", "route", Some("javascript")),
+            SourceSymbolLookup::Found
+        );
+    }
+
+    #[test]
+    fn explicit_jsx_language_overrides_typescript_extension() {
+        let text = "export function Widget() { return <button>Ready</button>; }";
+        assert_eq!(
+            lookup_source_symbol(text, "src/Widget.ts", "Widget", Some("jsx")),
             SourceSymbolLookup::Found
         );
     }
