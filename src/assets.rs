@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 fn usable_web_dist(base: &Path) -> Option<PathBuf> {
     let dir = base.join("web/dist");
@@ -36,10 +36,16 @@ fn dev_root_for_executable(exe_dir: &Path) -> Option<&'static Path> {
         return None;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if exe_dir.starts_with(root.join("target")) {
-        Some(root)
-    } else {
-        None
+    let target = root.join("target");
+    let relative = exe_dir.strip_prefix(&target).ok()?;
+    let mut components = relative.components();
+    if !matches!(components.next(), Some(Component::Normal(_))) {
+        return None;
+    }
+    match components.next() {
+        None => Some(root),
+        Some(Component::Normal(part)) if part == "deps" && components.next().is_none() => Some(root),
+        _ => None,
     }
 }
 
@@ -58,7 +64,7 @@ pub fn demo_bundle_path() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_demo_bundle, resolve_web_dist};
+    use super::{dev_root_for_executable, resolve_demo_bundle, resolve_web_dist};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -130,6 +136,15 @@ mod tests {
         let exe = root.join("exe");
         fs::create_dir_all(exe.join("web/dist")).unwrap();
         assert_eq!(resolve_web_dist(&exe, None), None);
+    }
+
+
+    #[test]
+    fn dev_root_excludes_portable_packages_under_target() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(dev_root_for_executable(&root.join("target/debug")).is_some());
+        assert!(dev_root_for_executable(&root.join("target/debug/deps")).is_some());
+        assert!(dev_root_for_executable(&root.join("target/portable/preview-provenance")).is_none());
     }
 
     #[test]
