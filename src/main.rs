@@ -1169,7 +1169,7 @@ fn source_resolution_report(
         "counts": counts,
         "references": references,
         "referencesOmitted": omitted,
-        "scope": "Syntactic source presence in the explicitly selected root only; source authenticity, execution, behavior, and causality are not verified.",
+        "scope": "Syntactic source presence in the explicitly selected root only; the selected revision is caller-supplied and not independently verified; source authenticity, execution, behavior, and causality are not verified.",
     });
     if let Some(root) = source_root {
         report["root"] = serde_json::json!(root.display().to_string());
