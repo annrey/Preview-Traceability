@@ -218,20 +218,52 @@ pub fn source_language_supported(relative_path: &str, language: Option<&str>) ->
         .is_some_and(|extension| SOURCE_EXTENSIONS.contains(&extension))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceSymbolLookup {
+    Found,
+    NotFound,
+    Unparseable,
+    Unsupported,
+}
+
+fn uses_tsx_for_language(relative_path: &str, language: Option<&str>) -> bool {
+    if let Some(language) = language {
+        return matches!(
+            language.to_ascii_lowercase().as_str(),
+            "javascript" | "tsx" | "jsx" | "js" | "mjs" | "cjs"
+        );
+    }
+    uses_tsx_grammar(relative_path)
+}
+
+pub fn lookup_source_symbol(
+    text: &str,
+    relative_path: &str,
+    symbol: &str,
+    language: Option<&str>,
+) -> SourceSymbolLookup {
+    if !source_language_supported(relative_path, language) {
+        return SourceSymbolLookup::Unsupported;
+    }
+    let Ok(parsed) = parse_source(text, uses_tsx_for_language(relative_path, language)) else {
+        return SourceSymbolLookup::Unparseable;
+    };
+    if parsed.partial {
+        return SourceSymbolLookup::Unparseable;
+    }
+    if syntax_declares_symbol(parsed.tree.root_node(), text, symbol) {
+        SourceSymbolLookup::Found
+    } else {
+        SourceSymbolLookup::NotFound
+    }
+}
+
 /// Syntax-only presence check for a TypeScript/JavaScript source anchor.
 /// Symbols must be declared in the parsed source. This proves only
 /// presence in the selected text, never runtime behavior or authenticity.
+#[cfg(test)]
 pub fn source_declares_symbol(text: &str, relative_path: &str, symbol: &str) -> bool {
-    if !source_language_supported(relative_path, None) {
-        return false;
-    }
-    let Ok(parsed) = parse_source(text, uses_tsx_grammar(relative_path)) else {
-        return false;
-    };
-    if parsed.partial {
-        return false;
-    }
-    syntax_declares_symbol(parsed.tree.root_node(), text, symbol)
+    lookup_source_symbol(text, relative_path, symbol, None) == SourceSymbolLookup::Found
 }
 
 /// Normalize a relative import specifier against the importing file's
@@ -1674,5 +1706,13 @@ declare function declaredOnly(): void;
         assert!(!source_declares_symbol(text, "src/gateway.ts", "missing"));
         assert!(!source_declares_symbol("export const unrelated = true;", "src/gateway.ts", "gateway"));
         assert!(!source_declares_symbol("export function broken( {", "src/broken.ts", "broken"));
+    }
+
+    #[test]
+    fn explicit_javascript_language_supports_extensionless_scripts() {
+        assert_eq!(
+            lookup_source_symbol("function route() { return true; }", "scripts/gateway", "route", Some("javascript")),
+            SourceSymbolLookup::Found
+        );
     }
 }

@@ -145,6 +145,30 @@ function finding(objectId, bundleDigest = digest) {
   assert.equal(escaped.references[0].status, 'invalidReference');
   assert.match(escaped.references[0].reason, /outside the selected source root/);
 
+  writeFileSync(join(dir, 'broken.ts'), 'export function route( {\n');
+  const brokenBundlePath = join(dir, 'broken.bundle.json');
+  const brokenBundle = JSON.parse(readFileSync(resolvedBundlePath));
+  const brokenLink = brokenBundle.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0];
+  brokenLink.path = 'broken.ts';
+  delete brokenLink.revision;
+  writeFileSync(brokenBundlePath, JSON.stringify(brokenBundle));
+  const unparseable = envelope(['validate', brokenBundlePath, '--source-root', dir]).result.sourceResolution;
+  assert.equal(unparseable.counts.invalidReference, 1);
+  assert.equal(unparseable.references[0].status, 'invalidReference');
+  assert.match(unparseable.references[0].reason, /cannot be completely parsed/);
+
+  writeFileSync(join(dir, 'extensionless'), 'function route() { return true; }\n');
+  const extensionlessBundlePath = join(dir, 'extensionless.bundle.json');
+  const extensionlessBundle = JSON.parse(readFileSync(resolvedBundlePath));
+  const extensionlessLink = extensionlessBundle.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0];
+  extensionlessLink.path = 'extensionless';
+  extensionlessLink.language = 'javascript';
+  delete extensionlessLink.revision;
+  writeFileSync(extensionlessBundlePath, JSON.stringify(extensionlessBundle));
+  const extensionless = envelope(['validate', extensionlessBundlePath, '--source-root', dir]).result.sourceResolution;
+  assert.equal(extensionless.counts.resolved, 1);
+  assert.equal(extensionless.references[0].status, 'resolved');
+
   writeFileSync(join(dir, 'lib.rs'), 'pub fn route() {}\n');
   const rustBundlePath = join(dir, 'rust.bundle.json');
   const rustBundle = JSON.parse(readFileSync(resolvedBundlePath));

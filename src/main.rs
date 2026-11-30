@@ -1075,17 +1075,27 @@ fn resolve_source_reference(
             )),
         );
     }
-    let text = match fs::read_to_string(&canonical) {
-        Ok(text) => text,
-        Err(error) => return ("missingSource", Some(format!("source file cannot be read as UTF-8: {error}"))),
-    };
-    if scan::source_declares_symbol(&text, &link.path, &link.symbol) {
-        ("resolved", None)
-    } else {
-        (
+    let mut text = String::new();
+    if let Err(error) = file.read_to_string(&mut text) {
+        return ("missingSource", Some(format!("source file cannot be read as UTF-8: {error}")));
+    }
+    match scan::lookup_source_symbol(&text, &link.path, &link.symbol, link.language.as_deref()) {
+        scan::SourceSymbolLookup::Found => ("resolved", None),
+        scan::SourceSymbolLookup::NotFound => (
             "symbolNotFound",
             Some(format!("symbol {} is not declared in {}", link.symbol, link.path)),
-        )
+        ),
+        scan::SourceSymbolLookup::Unparseable => (
+            "invalidReference",
+            Some(format!("source file {} cannot be completely parsed", link.path)),
+        ),
+        scan::SourceSymbolLookup::Unsupported => (
+            "notChecked",
+            Some(format!(
+                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
+                link.language.as_deref().unwrap_or("<unspecified>")
+            )),
+        ),
     }
 }
 
