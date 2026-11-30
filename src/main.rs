@@ -869,19 +869,87 @@ impl Relation {
     }
 }
 
+fn skip_json_whitespace(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && matches!(bytes[index], b' ' | b'\n' | b'\r' | b'\t') {
+        index += 1;
+    }
+    index
+}
+
+fn json_string_end(bytes: &[u8], start: usize) -> Result<usize, String> {
+    if bytes.get(start) != Some(&b'"') {
+        return Err("invalid bundle: expected object key".into());
+    }
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'"' => return Ok(index),
+            _ => index += 1,
+        }
+    }
+    Err("invalid bundle: unterminated object key".into())
+}
+
+fn json_value_end(bytes: &[u8], start: usize) -> Result<usize, String> {
+    let mut stream = serde_json::Deserializer::from_slice(&bytes[start..]).into_iter::<Value>();
+    match stream.next() {
+        Some(Ok(_)) => Ok(start + stream.byte_offset()),
+        Some(Err(error)) => Err(format!("invalid bundle: {error}")),
+        None => Err("invalid bundle: missing value".into()),
+    }
+}
+
+fn root_schema_version_value_span(bytes: &[u8]) -> Result<(usize, usize), String> {
+    let mut index = skip_json_whitespace(bytes, 0);
+    if bytes.get(index) != Some(&b'{') {
+        return Err("invalid bundle: root must be an object".into());
+    }
+    index += 1;
+    loop {
+        index = skip_json_whitespace(bytes, index);
+        if bytes.get(index) == Some(&b'}') {
+            return Err("invalid bundle: missing schemaVersion".into());
+        }
+        let key_start = index;
+        let key_end = json_string_end(bytes, key_start)?;
+        let key: String = serde_json::from_slice(&bytes[key_start..=key_end])
+            .map_err(|error| format!("invalid bundle object key: {error}"))?;
+        index = skip_json_whitespace(bytes, key_end + 1);
+        if bytes.get(index) != Some(&b':') {
+            return Err("invalid bundle: expected object colon".into());
+        }
+        let value_start = skip_json_whitespace(bytes, index + 1);
+        let value_end = json_value_end(bytes, value_start)?;
+        if key == "schemaVersion" {
+            return Ok((value_start, value_end));
+        }
+        index = skip_json_whitespace(bytes, value_end);
+        match bytes.get(index) {
+            Some(b',') => index += 1,
+            Some(b'}') => return Err("invalid bundle: missing schemaVersion".into()),
+            _ => return Err("invalid bundle: expected object separator".into()),
+        }
+    }
+}
+
 fn migrate_bundle_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     findings::reject_duplicate_object_keys(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
     validate(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
-    let mut bundle: Value = serde_json::from_slice(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
-    let schema_version = bundle.get("schemaVersion").cloned().ok_or("invalid bundle: missing schemaVersion")?;
+    let schema_version: Value = serde_json::from_slice(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    let schema_version = schema_version.get("schemaVersion").cloned().ok_or("invalid bundle: missing schemaVersion")?;
     if schema_version.as_u64() != Some(1) {
         if schema_version.is_string() {
             return Err("bundle schemaVersion is already semver; migration is only needed for legacy integer 1".into());
         }
         return Err("invalid bundle: unsupported schemaVersion".into());
     }
-    bundle["schemaVersion"] = Value::String(CURRENT_BUNDLE_SCHEMA_VERSION.into());
-    let migrated = serde_json::to_vec_pretty(&bundle).map_err(|error| format!("could not serialize migrated bundle: {error}"))?;
+    let (start, end) = root_schema_version_value_span(bytes)?;
+    let replacement = format!("\"{CURRENT_BUNDLE_SCHEMA_VERSION}\"");
+    let mut migrated = Vec::with_capacity(bytes.len() + replacement.len());
+    migrated.extend_from_slice(&bytes[..start]);
+    migrated.extend_from_slice(replacement.as_bytes());
+    migrated.extend_from_slice(&bytes[end..]);
     validate(&migrated).map_err(|error| format!("migration produced an invalid bundle: {error}"))?;
     Ok(migrated)
 }
@@ -3412,6 +3480,17 @@ mod tests {
         assert_eq!(value["versions"][0]["futureVersionField"], serde_json::json!("kept"));
         assert_eq!(value["versions"][0]["nodes"][0]["futureNodeField"], serde_json::json!(3));
         assert_eq!(value["versions"][0]["edges"][0]["futureEdgeField"], serde_json::json!("kept"));
+    }
+
+    #[test]
+    fn migrate_bundle_preserves_exact_numeric_lexemes() {
+        let precise = "1.23456789012345678901234567890123456789";
+        let input = format!(
+            r#"{{"schemaVersion":1,"precision":{precise},"versions":[{{"id":"v1","label":"Review","nodes":[{{"id":"c","label":"Component","kind":"component","precision":{precise}}}],"edges":[]}}]}}"#
+        );
+        let migrated = migrate_bundle_bytes(input.as_bytes()).unwrap();
+        let migrated_text = String::from_utf8(migrated).unwrap();
+        assert_eq!(migrated_text.matches(precise).count(), 2, "{migrated_text}");
     }
 
     #[test]
