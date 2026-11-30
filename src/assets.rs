@@ -42,20 +42,30 @@ fn dev_root_for_executable(exe_dir: &Path) -> Option<&'static Path> {
         .components()
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect();
-    let is_profile = |part: &String| part == "debug" || part == "release";
-    let target_triple = env!("PREVIEW_TARGET_TRIPLE");
-    let cargo_output = match parts.as_slice() {
-        [profile] => is_profile(profile),
+    if cargo_output_dir(
+        &parts,
+        env!("PREVIEW_TARGET_TRIPLE"),
+        env!("PREVIEW_PROFILE"),
+    ) {
+        Some(root)
+    } else {
+        None
+    }
+}
+
+fn cargo_output_dir(parts: &[String], target_triple: &str, profile: &str) -> bool {
+    let is_profile = |part: &String| part == profile;
+    match parts {
+        [output_profile] => is_profile(output_profile),
         [first, second] => {
             (first == target_triple && is_profile(second))
                 || (is_profile(first) && second == "deps")
         }
-        [triple, profile, deps] => {
-            triple == target_triple && is_profile(profile) && deps == "deps"
+        [triple, output_profile, deps] => {
+            triple == target_triple && is_profile(output_profile) && deps == "deps"
         }
         _ => false,
-    };
-    if cargo_output { Some(root) } else { None }
+    }
 }
 
 pub fn web_dist_dir() -> Result<PathBuf, String> {
@@ -73,7 +83,7 @@ pub fn demo_bundle_path() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{dev_root_for_executable, resolve_demo_bundle, resolve_web_dist};
+    use super::{cargo_output_dir, dev_root_for_executable, resolve_demo_bundle, resolve_web_dist};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -152,10 +162,10 @@ mod tests {
     fn dev_root_excludes_portable_packages_under_target() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let cargo_outputs = [
-            root.join("target/debug"),
-            root.join("target/debug/deps"),
-            root.join(format!("target/{}/debug", env!("PREVIEW_TARGET_TRIPLE"))),
-            root.join(format!("target/{}/debug/deps", env!("PREVIEW_TARGET_TRIPLE"))),
+            root.join(format!("target/{}", env!("PREVIEW_PROFILE"))),
+            root.join(format!("target/{}/deps", env!("PREVIEW_PROFILE"))),
+            root.join(format!("target/{}/{}", env!("PREVIEW_TARGET_TRIPLE"), env!("PREVIEW_PROFILE"))),
+            root.join(format!("target/{}/{}/deps", env!("PREVIEW_TARGET_TRIPLE"), env!("PREVIEW_PROFILE"))),
         ];
         for path in cargo_outputs {
             if cfg!(debug_assertions) {
@@ -166,6 +176,21 @@ mod tests {
         }
         assert!(dev_root_for_executable(&root.join("target/portable/preview-provenance")).is_none());
         assert!(dev_root_for_executable(&root.join("target/staging/preview-provenance")).is_none());
+        assert!(dev_root_for_executable(&root.join("target/not-the-build-target/debug")).is_none());
+    }
+
+    fn path_parts(path: &str) -> Vec<String> {
+        path.split('/').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn cargo_output_dir_uses_exact_target_and_profile() {
+        assert!(cargo_output_dir(&path_parts("custom-dev"), "unit-test-target", "custom-dev"));
+        assert!(cargo_output_dir(&path_parts("custom-dev/deps"), "unit-test-target", "custom-dev"));
+        assert!(cargo_output_dir(&path_parts("unit-test-target/custom-dev"), "unit-test-target", "custom-dev"));
+        assert!(cargo_output_dir(&path_parts("unit-test-target/custom-dev/deps"), "unit-test-target", "custom-dev"));
+        assert!(!cargo_output_dir(&path_parts("other-target/custom-dev"), "unit-test-target", "custom-dev"));
+        assert!(!cargo_output_dir(&path_parts("debug"), "unit-test-target", "custom-dev"));
     }
 
     #[test]
