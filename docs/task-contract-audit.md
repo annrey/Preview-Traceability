@@ -26,7 +26,7 @@ The core already separates verified bundle identity from the presence of direct 
 
 ### P1 · A suggested import mapping has no readable basis
 
-**Status:** addressed in the current implementation. Import records keep the compatible `objectId` and add optional mapping basis, all matched candidates, conflicts, target membership status (`present`/`missing`/`unverified`), and `confirmation: "unconfirmed"`; optional `--bundle`/`--snapshot` validation reports absent objects without promoting them.
+**Status:** addressed in the current implementation. Import records keep the compatible `objectId` and add optional mapping basis, all matched candidates, conflicts, target membership status (`present`/`missing`/`unverified`) plus the exact target bundle digest and snapshot, and `confirmation: "unconfirmed"`; optional `--bundle`/`--snapshot` validation reports absent objects without promoting them.
 
 **Observed in source:** The adapter picks the first matching sidecar entry by specificity, including record ID and fallbacks such as line number or session ID. It returns an `objectId` or records the item as unmapped, but does not report which key won or whether another candidate disagreed. The import command does not receive a target bundle, so it cannot verify membership in the intended snapshot. [src/adapters.rs:1451–1494](https://github.com/annrey/Preview-Traceability/blob/944178f61fbb3c587fa61f4092e69aee1cf03147/src/adapters.rs#L1451-L1494) · [src/adapters.rs:1581–1635](https://github.com/annrey/Preview-Traceability/blob/944178f61fbb3c587fa61f4092e69aee1cf03147/src/adapters.rs#L1581-L1635)
 

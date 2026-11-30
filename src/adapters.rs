@@ -100,6 +100,8 @@ struct MappingTarget {
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bundle_sha256: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1611,6 +1613,7 @@ fn record_id(format: &str, line: u64, raw: &str, salt: &str) -> String {
 
 pub(super) struct TargetSnapshot {
     snapshot: String,
+    bundle_sha256: String,
     object_ids: BTreeSet<String>,
 }
 
@@ -1631,8 +1634,13 @@ fn load_target_snapshot(path: &Path, snapshot: &str) -> Result<TargetSnapshot, I
         .flatten()
         .filter_map(|node| node.get("id").and_then(Value::as_str).map(str::to_owned))
         .collect();
+    let bundle_sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     Ok(TargetSnapshot {
         snapshot: snapshot.to_owned(),
+        bundle_sha256,
         object_ids,
     })
 }
@@ -1717,6 +1725,7 @@ fn import_with_target(
                         MappingTarget {
                             status: "unverified",
                             snapshot: None,
+                            bundle_sha256: None,
                         },
                         |target| MappingTarget {
                             status: if target.object_ids.contains(&winner_object) {
@@ -1725,6 +1734,7 @@ fn import_with_target(
                                 "missing"
                             },
                             snapshot: Some(target.snapshot.clone()),
+                            bundle_sha256: Some(target.bundle_sha256.clone()),
                         },
                     ),
                     confirmation: "unconfirmed",
@@ -1977,6 +1987,7 @@ mod tests {
         let mapping = present.records[0].mapping.as_ref().unwrap();
         assert_eq!(mapping.target.status, "present");
         assert_eq!(mapping.target.snapshot.as_deref(), Some("captured-orders-v1"));
+        assert_eq!(mapping.target.bundle_sha256.as_deref().map(str::len), Some(64));
         assert_eq!(mapping.confirmation, "unconfirmed");
 
         let missing_sidecar = write_sidecar("target:missing");

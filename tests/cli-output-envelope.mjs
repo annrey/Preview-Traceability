@@ -137,6 +137,7 @@ function finding(objectId, bundleDigest = digest) {
   assert.deepEqual(record.mapping.conflicts.map(candidate => candidate.objectId), ['service:review-draft']);
   assert.equal(record.mapping.target.status, 'present');
   assert.equal(record.mapping.target.snapshot, 'captured-orders-v1');
+  assert.equal(record.mapping.target.bundleSha256, createHash('sha256').update(readFileSync('examples/captured-orders.bundle.json')).digest('hex'));
   assert.equal(record.mapping.confirmation, 'unconfirmed');
 
   writeFileSync(sidecar, JSON.stringify({ schemaVersion: 1, map: { [original.id]: 'target:missing' } }));
