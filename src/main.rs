@@ -1056,6 +1056,25 @@ fn resolve_source_reference(
     if !canonical.is_file() {
         return ("missingSource", Some("source path is not a file".into()));
     }
+    let size = match fs::metadata(&canonical) {
+        Ok(metadata) => metadata.len(),
+        Err(error) => return ("missingSource", Some(format!("source file metadata is unavailable: {error}"))),
+    };
+    if size > MAX_BUNDLE_BYTES {
+        return (
+            "missingSource",
+            Some(format!("source file is over the {} MiB readable ceiling", MAX_BUNDLE_BYTES / (1024 * 1024))),
+        );
+    }
+    if !scan::source_language_supported(&link.path, link.language.as_deref()) {
+        return (
+            "notChecked",
+            Some(format!(
+                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
+                link.language.as_deref().unwrap_or("<unspecified>")
+            )),
+        );
+    }
     let text = match fs::read_to_string(&canonical) {
         Ok(text) => text,
         Err(error) => return ("missingSource", Some(format!("source file cannot be read as UTF-8: {error}"))),

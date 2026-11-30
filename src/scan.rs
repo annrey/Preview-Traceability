@@ -202,11 +202,27 @@ fn syntax_declares_symbol(root: tree_sitter::Node<'_>, source: &str, symbol: &st
     })
 }
 
+pub fn source_language_supported(relative_path: &str, language: Option<&str>) -> bool {
+    if let Some(language) = language {
+        return matches!(
+            language.to_ascii_lowercase().as_str(),
+            "typescript" | "javascript" | "ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "mjs" | "cjs"
+        );
+    }
+    Path::new(relative_path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| SOURCE_EXTENSIONS.contains(&extension))
+}
+
 /// Syntax-only presence check for a TypeScript/JavaScript source anchor.
 /// A symbol equal to the file stem is the scanner's module-level anchor;
 /// other symbols must be declared in the parsed source. This proves only
 /// presence in the selected text, never runtime behavior or authenticity.
 pub fn source_declares_symbol(text: &str, relative_path: &str, symbol: &str) -> bool {
+    if !source_language_supported(relative_path, None) {
+        return false;
+    }
     if Path::new(relative_path)
         .file_stem()
         .and_then(|stem| stem.to_str())

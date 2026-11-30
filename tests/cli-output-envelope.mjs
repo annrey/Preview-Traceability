@@ -145,6 +145,19 @@ function finding(objectId, bundleDigest = digest) {
   assert.equal(escaped.references[0].status, 'invalidReference');
   assert.match(escaped.references[0].reason, /outside the selected source root/);
 
+  writeFileSync(join(dir, 'lib.rs'), 'pub fn route() {}\n');
+  const rustBundlePath = join(dir, 'rust.bundle.json');
+  const rustBundle = JSON.parse(readFileSync(resolvedBundlePath));
+  const rustLink = rustBundle.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0];
+  rustLink.path = 'lib.rs';
+  rustLink.language = 'rust';
+  delete rustLink.revision;
+  writeFileSync(rustBundlePath, JSON.stringify(rustBundle));
+  const unsupported = envelope(['validate', rustBundlePath, '--source-root', dir]).result.sourceResolution;
+  assert.equal(unsupported.counts.notChecked, 1);
+  assert.equal(unsupported.references[0].status, 'notChecked');
+  assert.match(unsupported.references[0].reason, /not supported/);
+
   assert.equal(failure(['validate', resolvedBundlePath, '--source-revision', 'rev-a'], 'invalid_usage').command, 'validate');
 }
 
