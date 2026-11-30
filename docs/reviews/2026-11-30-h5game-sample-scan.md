@@ -25,4 +25,4 @@
 
 The preview surface is the root page, then `src/main.tsx`, then `src/App.tsx`. `App.tsx` is the hub: the draft links it to the HUD components and the game modules. `server.ts` and `vite.config.ts` have no relative project imports, so they have no `dependsOn` edges. `server.ts` anchors to the first top-level declaration, `GEMINI_FAST_MODEL`; that lookup succeeding only means the name occurs as a declaration.
 
-Two component files still parse as partial. Their edges were recovered, and they correctly have no source anchor. The grammar node that makes those trees partial was not isolated. Package imports such as `react` and `lucide-react` stay absent, which is the existing external-package rule, not a gap record.
+Two component files still parse as partial. Their edges were recovered, and they correctly have no source anchor. The grammar node was not isolated in this receipt. The follow-up is [the next-session handoff](2026-11-30-next-session-handoff.md): each file has one JSX-text `&` error, and that note lists the remaining scan work. Package imports such as `react` and `lucide-react` stay absent, which is the existing external-package rule, not a gap record.
