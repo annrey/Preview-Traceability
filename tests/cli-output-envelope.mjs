@@ -107,6 +107,15 @@ function finding(objectId, bundleDigest = digest) {
   assert.equal(stale.counts.staleRevision, 1);
   assert.equal(stale.references[0].status, 'staleRevision');
 
+  const noRevisionPath = join(dir, 'no-revision.bundle.json');
+  const noRevision = JSON.parse(readFileSync(resolvedBundlePath));
+  delete noRevision.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0].revision;
+  writeFileSync(noRevisionPath, JSON.stringify(noRevision));
+  const missingRevision = envelope(['validate', noRevisionPath, '--source-root', dir, '--source-revision', 'rev-a']).result.sourceResolution;
+  assert.equal(missingRevision.counts.staleRevision, 1);
+  assert.equal(missingRevision.references[0].status, 'staleRevision');
+  assert.match(missingRevision.references[0].reason, /<missing>/);
+
   const missingSymbolPath = join(dir, 'missing-symbol.bundle.json');
   const missingSymbol = JSON.parse(readFileSync(resolvedBundlePath));
   missingSymbol.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0].symbol = 'absent';
