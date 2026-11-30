@@ -21,9 +21,9 @@ Verification: artifact is valid JSON and its case names match the RPD negative-c
 
 ## Task 3: CI wiring
 
-Add the harness to the existing Rust CI job after `cargo build --locked`, with Node 22 available because the harness imports TypeScript modules directly.
+Add the harness to the existing Rust CI job after `cargo build --locked`, with Node 22 available because the harness imports TypeScript modules directly. CI must compare fresh output with the committed artifact so fixture or behavior drift cannot leave stale evidence looking current.
 
-Verification: CI job definition runs `node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs` after the binary exists.
+Verification: CI job definition runs `node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs` after the binary exists and byte-compares the result with the committed JSON artifact.
 
 ## Task 4: full verification and PR
 

@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "status": "verified",
+  "evidenceCommand": "node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs",
   "fixtureScope": "synthetic contract fixtures only; no target project executed or modified",
   "digestFixtureSha256": "5a379e250d53ebd250f1d26892702482e0aca830b37d126e5a9400b597ddd593",
   "cases": {

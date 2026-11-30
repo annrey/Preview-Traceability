@@ -234,6 +234,7 @@ assert.deepEqual(Object.keys(cases).sort(), expectedCases.sort());
 const report = {
   schemaVersion: 1,
   status: 'verified',
+  evidenceCommand: 'node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs',
   fixtureScope: 'synthetic contract fixtures only; no target project executed or modified',
   digestFixtureSha256: digest,
   cases,

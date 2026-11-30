@@ -21,7 +21,9 @@ jobs:
       - name: Build
         run: cargo build --locked
       - name: Contract negative evidence
-        run: node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs
+        run: |
+          node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs > /tmp/contract-negative-evidence.json
+          cmp docs/reviews/2026-11-30-contract-negative-evidence.json /tmp/contract-negative-evidence.json
       - name: CLI output envelope
         run: node tests/cli-output-envelope.mjs
       - name: CLI/HTTP parity
