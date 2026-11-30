@@ -1348,8 +1348,8 @@ fn html_script_srcs(text: &str) -> Vec<String> {
             continue;
         }
         let rest = &text[index..];
-        if rest.starts_with("<!--") {
-            match rest[4..].find("-->") {
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            match comment.find("-->") {
                 Some(end) => {
                     index += 4 + end + 3;
                     continue;
