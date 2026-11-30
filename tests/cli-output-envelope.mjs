@@ -12,7 +12,11 @@ const bundlePath = 'examples/parity.bundle.json';
 const digest = createHash('sha256').update(readFileSync(bundlePath)).digest('hex');
 
 function run(args) {
-  return spawnSync(binary, args, { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' });
+  const proc = spawnSync(binary, args, { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' });
+  if (proc.status === null) {
+    throw new Error(`CLI did not exit before the contract timeout: ${proc.error?.message || proc.signal || 'terminated'}`);
+  }
+  return proc;
 }
 function envelope(args) {
   const proc = run(args);
