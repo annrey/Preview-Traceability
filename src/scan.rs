@@ -227,18 +227,15 @@ pub enum SourceSymbolLookup {
 }
 
 fn uses_tsx_for_language(relative_path: &str, language: Option<&str>) -> bool {
-    if uses_tsx_grammar(relative_path) {
-        return true;
-    }
-    if Path::new(relative_path).extension().is_some() {
-        return false;
-    }
-    language.is_some_and(|language| {
+    if language.is_some_and(|language| {
         matches!(
             language.to_ascii_lowercase().as_str(),
             "javascript" | "tsx" | "jsx" | "js" | "mjs" | "cjs"
         )
-    })
+    }) {
+        return true;
+    }
+    uses_tsx_grammar(relative_path)
 }
 
 pub fn lookup_source_symbol(
@@ -1730,6 +1727,15 @@ declare function declaredOnly(): void;
         let text = "export function Widget() { return <button>Ready</button>; }";
         assert_eq!(
             lookup_source_symbol(text, "src/Widget.tsx", "Widget", Some("typescript")),
+            SourceSymbolLookup::Found
+        );
+    }
+
+    #[test]
+    fn explicit_jsx_language_selects_tsx_grammar_for_custom_suffixes() {
+        let text = "export function Widget() { return <button>Ready</button>; }";
+        assert_eq!(
+            lookup_source_symbol(text, "src/Widget.view", "Widget", Some("jsx")),
             SourceSymbolLookup::Found
         );
     }
