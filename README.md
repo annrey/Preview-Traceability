@@ -30,6 +30,17 @@ cargo run --locked
 
 Open the address printed in the terminal. The Rust server listens on loopback and serves the built frontend and `GET /api/bundle`. For the bundled demo without Rust, use `npm --prefix web run dev`.
 
+## Build a local portable package
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
+cargo build --release --locked
+scripts/package-portable.sh
+```
+
+The script prints a `target/portable/preview-provenance-<version>-<platform>` directory. Copy that directory outside the checkout and run its `preview-provenance` binary; it expects `web/dist` and `examples/demo.bundle.json` beside the executable and fails closed if the frontend assets are missing. This is a local portable package, not yet a signed or tagged release.
+
 ## Try the trace
 
 1. In v2, use **Auto-assemble**, open **Inspect Logic**, and select the button to inspect the original request and revision record.
