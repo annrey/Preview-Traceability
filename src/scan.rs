@@ -1299,6 +1299,24 @@ fn syntax_serialization_facts(nodes: &[tree_sitter::Node<'_>], source: &str) -> 
     out
 }
 
+/// A JSX child whose whole value is a string literal or a template with no
+/// substitution. A call argument such as `log("Save")` is not that child.
+fn jsx_child_literal(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    let parent = node.parent()?;
+    if !matches!(parent.kind(), "jsx_element" | "jsx_fragment") {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let children: Vec<_> = node
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() != "comment")
+        .collect();
+    let [only] = children.as_slice() else {
+        return None;
+    };
+    static_string_like_content(*only, source)
+}
+
 fn syntax_visible_control_facts(
     root: tree_sitter::Node<'_>,
     source: &str,
@@ -1309,6 +1327,11 @@ fn syntax_visible_control_facts(
     while let Some(node) = stack.pop() {
         match node.kind() {
             "jsx_text" => add_visible_fragment(&mut visible, node_text(node, source).as_bytes()),
+            "jsx_expression" => {
+                if let Some(literal) = jsx_child_literal(node, source) {
+                    add_visible_fragment(&mut visible, literal.as_bytes());
+                }
+            }
             "template_string" => {
                 let markup = template_markup_source(node, source);
                 visible.extend(visible_ui_tokens(&markup));
@@ -3438,6 +3461,45 @@ const markup = `<select name="first" onchange="a()"></select><select name = "sec
     fn visible_text_after_jsx_expressions_is_extracted() {
         let facts = structural_facts(r#"const button = <button>{icon}Save</button>;"#);
         assert!(facts.visible_tokens.contains("save"), "{facts:?}");
+    }
+
+    #[test]
+    fn jsx_string_expressions_become_visible_text_and_call_arguments_do_not() {
+        let root = std::env::temp_dir().join(format!(
+            "pt-scan-jsx-literal-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = r#"export function SaveButton() {
+  log("Archive");
+  return (
+    <>
+      <button>{"Save"}</button>
+      <span>{`Keep draft`}</span>
+      <em>{`Queued ${name}`}</em>
+      <i>{log("Publish")}</i>
+    </>
+  );
+}
+"#;
+        std::fs::write(root.join("SaveButton.tsx"), source).unwrap();
+        let result = scan(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let bundle = result.expect("synthetic jsx literal scans");
+        let node = bundle["versions"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "module:SaveButton.tsx")
+            .unwrap();
+        let visible = node["pluginData"]["scan.visibletext"].as_str().unwrap_or("");
+        let tokens: Vec<&str> = visible.split(',').collect();
+        for word in ["save", "keep", "draft"] {
+            assert!(tokens.contains(&word), "{word} missing from {visible}");
+        }
+        for word in ["archive", "queued", "publish", "log"] {
+            assert!(!tokens.contains(&word), "{word} leaked into {visible}");
+        }
     }
 
     #[test]

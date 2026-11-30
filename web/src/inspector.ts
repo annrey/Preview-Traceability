@@ -7,6 +7,29 @@ import { explicitNodeLinks } from './canvas.ts';
 
 export const esc = (s: unknown = '') => (typeof s === 'string' ? s : '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 
+export const unconfirmedLinkSentence = 'An unresolved, inferred, or stale link is not proof.';
+
+function storedNote(edge: Edge): string | undefined {
+  const note = edge.confirmation?.note;
+  if (typeof note !== 'string') return;
+  const trimmed = note.replace(/^\s+|\s+$/g, '');
+  return trimmed || undefined;
+}
+
+function unconfirmedNotice(edges: Edge[], tag: 'small' | 'p'): string {
+  if (!edges.some(isUnconfirmedEdge)) return '';
+  switch (tag) {
+    case 'small':
+      return `<small>${unconfirmedLinkSentence}</small>`;
+    case 'p':
+      return `<p class="muted">${unconfirmedLinkSentence}</p>`;
+    default: {
+      const unexpected: never = tag;
+      return unexpected;
+    }
+  }
+}
+
 export type DetailView = {
   versionId: string;
   node: Node;
@@ -64,7 +87,7 @@ export function detailMarkup(view: DetailView, nodeButton: (n: Node) => string, 
     ${!evidenceSelection && sourceHint ? `<p class="source">Source: ${esc(sourceHint)}</p>` : ''}
     ${node.codeLinks?.length ? `<div class="channel-block"><h3>Code links</h3>${node.codeLinks.map(l => `<div class="channel-row"><code>${esc(l.path)} :: ${esc(l.symbol)}</code>${l.language || l.revision ? ` <small>${esc([l.language, l.revision ? `rev ${l.revision}` : ''].filter(Boolean).join(' · '))}</small>` : ''}</div>`).join('')}</div>` : ''}
     ${node.pluginData && Object.keys(node.pluginData).length ? `<div class="channel-block"><h3>Adapter data</h3>${Object.entries(node.pluginData).map(([key, value]) => `<div class="channel-row"><code>${esc(key)}=${esc(value)}</code></div>`).join('')}</div>` : ''}
-    <div class="status ${missing ? 'warning' : ''}">${missing ? '◌ Evidence gap detected' : '✓ Supporting records available'}<small>${missing ? 'Missing records are not inferred or fabricated.' : 'Linked records are not independently verified.'}</small></div>
+    <div class="status ${missing ? 'warning' : ''}">${missing ? '◌ Evidence gap detected' : '✓ Supporting records available'}<small>${missing ? 'Missing records are not inferred or fabricated.' : 'Linked records are not independently verified.'}</small>${unconfirmedNotice([...view.incoming, ...view.outgoing], 'small')}</div>
     <h3>${evidenceSelection ? 'Selected development record' : 'Supporting evidence'}</h3>
     ${records.map(n => `<article class="record ${n.status === 'missing' ? 'missing' : ''}"><button type="button" class="record-link" data-node="${esc(n.id)}"><i class="dot" style="background:${nodeColor(n)}"></i> ${esc(n.label)} <span>${esc(n.kind)} · ↗</span></button><div class="source">${esc(sourceLabel(n) ?? 'SOURCE NOT PROVIDED')}</div><p>${esc(n.content || n.description || (n.check ? '' : 'Evidence content is missing from this snapshot.'))}</p>${n.check ? `<div class="check-record"><h4>Check · rev ${esc(n.check.revision)} · ${esc(n.check.method)}</h4><p><strong>Expected:</strong> ${esc(n.check.expected)}</p><p><strong>Observed:</strong> ${n.check.observed.trim() ? esc(n.check.observed) : '<em>Not run</em> — this check was identified but its execution did not occur.'}</p><small>Recorded as supplied — not a computed verdict.${n.check.revision !== view.versionId ? ` Applies to rev ${esc(n.check.revision)}, not this snapshot — it does not close this snapshot's evidence gap.` : ''}</small></div>` : n.kind === 'evidence' ? '<div class="check-record no-check"><small>No verification check recorded.</small></div>' : ''}<code>${esc(n.id)}</code></article>`).join('') || '<div class="empty-inline">No development records reachable from this node.</div>'}
     <h3>${evidenceSelection ? 'Affected targets · reverse trace' : 'Decision path'}</h3>
@@ -77,22 +100,25 @@ export function detailMarkup(view: DetailView, nodeButton: (n: Node) => string, 
 }
 
 export function linksMarkup(view: DetailView, writable = false): string {
-  const linkButton = (edge: Edge, otherId: string) => {
+  const linkRow = (id: string, edge: Edge) => {
+    const stored = storedNote(edge);
     const confirm = writable && isUnconfirmedEdge(edge)
       ? `<button type="button" class="confirm-edge" data-snapshot="${esc(view.versionId)}" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}" data-type="${esc(edge.type)}">Confirm this link</button>`
       : '';
-    return `<div class="link-row"><button type="button" data-node="${esc(otherId)}">
-    <span class="node-btn-label">${esc(nodeCaption(view.byId.get(otherId) ?? { label: otherId }))}</span><span class="node-btn-kind">${esc(edge.type)}${esc(edgeStateLabel(edge))}</span></button>${confirm}</div>`;
+    return `<div class="link-row"><button type="button" data-node="${esc(id)}">
+    <span class="node-btn-label">${esc(nodeCaption(view.byId.get(id) ?? { label: id }))}</span><span class="node-btn-kind">${esc(`${edge.type}${edgeStateLabel(edge)}`)}</span></button>${stored ? `<p class="link-note">${esc(stored)}</p>` : ''}${confirm}</div>`;
   };
-  const canConfirm = writable && [...view.incoming, ...view.outgoing].some(isUnconfirmedEdge);
-  const note = canConfirm
+  const edges = [...view.incoming, ...view.outgoing];
+  const canConfirm = writable && edges.some(isUnconfirmedEdge);
+  const confirmNote = canConfirm
     ? `<p class="muted">Confirming writes this one link into the served bundle for snapshot <code>${esc(view.versionId)}</code>. The file digest changes. A finding saved earlier stays bound to the bytes it was exported against.</p>`
     : '';
   return `
-    ${note}
+    ${confirmNote}
+    ${unconfirmedNotice(edges, 'p')}
     <h3>Incoming links (${view.incoming.length})</h3>
-    <div class="path">${view.incoming.map(edge => linkButton(edge, edge.from)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
+    <div class="path">${view.incoming.map(edge => linkRow(edge.from, edge)).join('') || '<p class="muted">No explicit incoming links.</p>'}</div>
     <h3>Outgoing links (${view.outgoing.length})</h3>
-    <div class="path">${view.outgoing.map(edge => linkButton(edge, edge.to)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
+    <div class="path">${view.outgoing.map(edge => linkRow(edge.to, edge)).join('') || '<p class="muted">No explicit outgoing links.</p>'}</div>
   `;
 }

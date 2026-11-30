@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createPathQuery,loadPath,pathGraph,sameEdge} from '../src/path-query.ts';
+import {pathStatusMarkup} from '../src/views/path-copy.ts';
 
 const version=JSON.parse(readFileSync(new URL('../../examples/captured-orders.bundle.json',import.meta.url))).versions[0];
 const from='target:review-draft', to='service:review-draft';
@@ -113,6 +114,43 @@ test('a current failure remains the original error',async()=>{
   const failure=new Error('current lookup failed');
   const query=createPathQuery(()=>Promise.reject(failure),()=>{});
   await assert.rejects(query.submit(version.id,from,to),error=>error===failure);
+});
+
+const demo=JSON.parse(readFileSync(new URL('../../examples/demo.bundle.json',import.meta.url))).versions.find(item=>item.id==='v2');
+
+test('a found path names the designer caption and says evidence was not assessed',()=>{
+  const result={
+    schemaVersion:1,snapshotId:'v2',fromId:'component:assembly-panel',toId:'service:placement',maxHops:1,relation:'calls',status:'found',
+    nodes:[
+      {id:'component:assembly-panel',label:'Assembly Panel',kind:'component',source:'web/src/main.ts :: renderAssembly'},
+      {id:'service:placement',label:'Placement Service',kind:'service',codeLinks:[{path:'web/src/assembly.ts',symbol:'assemble'}]},
+    ],
+    edges:[{from:'component:assembly-panel',to:'service:placement',type:'calls',confirmation:{state:'confirmed'}}],
+    gaps:[{kind:'supporting_evidence_not_assessed'},{nodeId:'component:assembly-panel',kind:'source_not_provided'}],
+  };
+  const html=pathStatusMarkup(demo,'component:assembly-panel',result);
+  assert.match(html,/Assembly Panel/);
+  assert.match(html,/Placement Service/);
+  assert.match(html,/component:assembly-panel/);
+  assert.match(html,/service:placement/);
+  assert.match(html,/Supporting evidence was not assessed\./);
+  assert.equal(html.includes('supporting_evidence_not_assessed'),false);
+  assert.equal(result.gaps[0].kind,'supporting_evidence_not_assessed');
+  assert.match(html,/No source is recorded\./);
+  assert.equal(html.includes('source_not_provided'),false);
+});
+
+test('a missing object still keeps its stable id, and a no-path result does not invent a call',()=>{
+  const html=pathStatusMarkup(demo,'component:assembly-panel',{
+    schemaVersion:1,snapshotId:'v2',fromId:'component:assembly-panel',toId:'missing-object',maxHops:1,relation:'calls',status:'no_path',
+    nodes:[],edges:[],gaps:[],
+  });
+  assert.match(html,/No direct call found/);
+  assert.match(html,/Assembly Panel/);
+  assert.match(html,/component:assembly-panel/);
+  assert.match(html,/missing-object/);
+  assert.equal(html.includes('supporting_evidence_not_assessed'),false);
+  assert.doesNotMatch(html,/→ calls →/);
 });
 
 test('a deserialized path matches only the directed declared calls edge',()=>{
