@@ -1637,7 +1637,7 @@ pub(super) fn import(
 // --- CLI ------------------------------------------------------------------
 
 /// `preview-provenance import <provider> [format] <file> [--map sidecar.json]`
-pub(super) fn run(args: &[std::ffi::OsString]) -> Result<(), ImportError> {
+pub(super) fn run(args: &[std::ffi::OsString]) -> Result<ImportReport, ImportError> {
     let mut positional: Vec<String> = Vec::new();
     let mut map_path: Option<PathBuf> = None;
     let mut iter = args.iter();
@@ -1666,12 +1666,7 @@ pub(super) fn run(args: &[std::ffi::OsString]) -> Result<(), ImportError> {
             ))
         }
     };
-    let report = import(format, Path::new(file), map_path.as_deref())?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&report).map_err(|e| fail(e.to_string()))?
-    );
-    Ok(())
+    import(format, Path::new(file), map_path.as_deref())
 }
 
 #[cfg(test)]

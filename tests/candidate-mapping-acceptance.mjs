@@ -25,7 +25,16 @@ function run(args, options = {}) {
   });
 }
 function runJson(args, options = {}) {
+  return JSON.parse(run(args, options)).result;
+}
+function runEnvelope(args, options = {}) {
   return JSON.parse(run(args, options));
+}
+function failedEnvelope(proc) {
+  const envelope = JSON.parse(proc.stdout);
+  assert.equal(envelope.schemaVersion, 1);
+  assert.equal(envelope.status, 'error');
+  return envelope;
 }
 function mapWithScan(inputScanPath, name) {
   const output = runJson([
@@ -56,7 +65,7 @@ function assertProvenance(edge) {
   assert.ok(Array.isArray(candidate.matchedFields));
 }
 
-const scanJson = run(['scan', 'examples/candidate-mapping-src', expected.scanSnapshot]);
+const scanJson = JSON.stringify(runJson(['scan', 'examples/candidate-mapping-src', expected.scanSnapshot]));
 writeFileSync(scanPath, scanJson);
 const wrongHfHome = join(dir, 'wrong-hf-home');
 const cacheResult = runJson(['cache-candidate-model', '--cache-dir', cache], { env: { HF_HOME: wrongHfHome } });
@@ -142,7 +151,9 @@ const missingSnapshot = spawnSync(binary, [
   'map-candidates', artifact, expected.snapshot, scanPath, 'missing-scan-snapshot', '--cache-dir', cache,
 ], { encoding: 'utf8' });
 assert.notEqual(missingSnapshot.status, 0);
-assert.match(missingSnapshot.stderr, /missing-scan-snapshot/);
+const missingSnapshotError = failedEnvelope(missingSnapshot).error;
+assert.equal(missingSnapshotError.code, 'snapshot_not_found');
+assert.match(missingSnapshotError.message, /missing-scan-snapshot/);
 
 // A missing cache must refuse generation and point at the explicit cache command.
 const emptyCache = join(dir, 'empty-cache');
@@ -150,7 +161,7 @@ const missingCache = spawnSync(binary, [
   'map-candidates', artifact, expected.snapshot, scanPath, expected.scanSnapshot, '--cache-dir', emptyCache,
 ], { encoding: 'utf8' });
 assert.notEqual(missingCache.status, 0);
-assert.match(missingCache.stderr, /cache-candidate-model/);
+assert.match(failedEnvelope(missingCache).error.message, /cache-candidate-model/);
 
 // Trust boundary: impact/path/review expose candidate status rather than treating it as confirmed structure.
 const impact = runJson(['impact', join(dir, 'draft.json'), expected.snapshot, expected.mappings['target:review-draft']]);
@@ -184,12 +195,12 @@ assert.ok(reviewedCandidates.every(edge => edge.inferred === true && edge.confir
 
 // M2 evidence loop: compact summary, purpose-built proof check, and structured ledger.
 const summaryDraftPath = join(dir, 'summary-draft.json');
-const summaryOutput = run([
+const summaryOutput = runEnvelope([
   'map-candidates', artifact, expected.snapshot, scanPath, expected.scanSnapshot,
   '--cache-dir', cache, '--top', String(expected.top), '--out', summaryDraftPath, '--format', 'summary',
 ]);
-assert.equal(summaryOutput.includes('pngBase64'), false);
-const summary = JSON.parse(summaryOutput);
+assert.equal(JSON.stringify(summaryOutput).includes('pngBase64'), false);
+const summary = summaryOutput.result;
 assert.equal(summary.status, 'drafted');
 assert.ok(summary.candidateCount > 0);
 assert.ok(summary.objects.every(object => object.candidates.every(candidate => candidate.rank >= 1 && candidate.sourceNodeId)));
@@ -199,14 +210,16 @@ const missingSummaryOut = spawnSync(binary, [
   '--cache-dir', cache, '--format', 'summary',
 ], { encoding: 'utf8' });
 assert.notEqual(missingSummaryOut.status, 0);
-assert.match(missingSummaryOut.stderr, /--format summary requires --out/);
+assert.match(failedEnvelope(missingSummaryOut).error.message, /--format summary requires --out/);
 for (const input of [artifact, scanPath]) {
   const overwrite = spawnSync(binary, [
     'map-candidates', artifact, expected.snapshot, scanPath, expected.scanSnapshot,
     '--cache-dir', cache, '--out', input, '--format', 'summary',
   ], { encoding: 'utf8' });
   assert.notEqual(overwrite.status, 0);
-  assert.match(overwrite.stderr, /must not overwrite an input bundle/);
+  const overwriteError = failedEnvelope(overwrite).error;
+assert.equal(overwriteError.code, 'conflict');
+assert.match(overwriteError.message, /must not overwrite an input bundle/);
 }
 
 // Re-ranking replaces unconfirmed stale candidates, while a confirmed candidate remains
@@ -221,24 +234,24 @@ writeFileSync(revisedScanPath, JSON.stringify(revisedScan));
 const rerankInputPath = join(dir, 'rerank-input.json');
 writeFileSync(rerankInputPath, readFileSync(summaryDraftPath));
 run(['confirm', rerankInputPath, expected.snapshot, 'target:review-draft', expected.mappings['target:review-draft'], '--type', 'calls']);
-const rerankedSummary = JSON.parse(run([
+const rerankedSummary = runJson([
   'map-candidates', rerankInputPath, expected.snapshot, revisedScanPath, expected.scanSnapshot,
   '--cache-dir', cache, '--top', String(expected.top), '--out', join(dir, 'reranked-draft.json'), '--format', 'summary',
-]));
+]);
 assert.equal(rerankedSummary.retainedCandidateCount, 1);
 const rerankedRows = rerankedSummary.objects.flatMap(object => object.candidates);
 assert.ok(rerankedRows.every(candidate => /^[0-9a-f]{64}$/.test(candidate.inputDigest) && candidate.modelRevision === PINNED_MODEL_REVISION && candidate.ranker === 'structural-hybrid' && candidate.rankerVersion === '4'));
 assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest).length, 1);
 assert.equal(rerankedRows.filter(candidate => candidate.inputDigest !== rerankedSummary.provenance.inputDigest)[0].state, 'confirmed');
-const unchangedSummary = JSON.parse(run([
+const unchangedSummary = runJson([
   'map-candidates', rerankInputPath, expected.snapshot, scanPath, expected.scanSnapshot,
   '--cache-dir', cache, '--top', String(expected.top), '--out', join(dir, 'unchanged-reranked-draft.json'), '--format', 'summary',
-]));
+]);
 assert.equal(unchangedSummary.retainedCandidateCount, 1, 'confirmed candidate retained across an unchanged rerank must be counted');
 
 const zeroProof = spawnSync(binary, ['check-mapping-proof', join(dir, 'draft.json'), expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
 assert.equal(zeroProof.status, 1);
-assert.deepEqual(JSON.parse(zeroProof.stdout).failures, ['zeroConfirmedCandidateSourceEdges']);
+assert.deepEqual(failedEnvelope(zeroProof).error.details.report.failures, ['zeroConfirmedCandidateSourceEdges']);
 
 const proofPath = join(dir, 'proof.json');
 writeFileSync(proofPath, draftBytes);
@@ -251,7 +264,7 @@ const proofFinding = {
 };
 const proofFindingPath = join(dir, 'proof-finding.json');
 writeFileSync(proofFindingPath, JSON.stringify(proofFinding));
-const proof = JSON.parse(run(['check-mapping-proof', proofPath, expected.snapshot, 'target:review-draft', '--finding', proofFindingPath]));
+const proof = runJson(['check-mapping-proof', proofPath, expected.snapshot, 'target:review-draft', '--finding', proofFindingPath]);
 assert.equal(proof.status, 'passed');
 assert.equal(proof.confirmedCandidateSourceLinkCount, 1);
 assert.equal(proof.confirmedCandidateSourceLinks[0].to, correctSource);
@@ -264,7 +277,7 @@ const ordinaryBundle = JSON.parse(readFileSync(proofPath, 'utf8'));
 const ordinaryEdge = ordinaryBundle.versions[0].edges.find(edge => edge.from === 'target:review-draft' && edge.to === 'service:review-draft' && edge.type === 'calls');
 ordinaryEdge.confirmation = { state: 'confirmed', sinceVersion: expected.snapshot };
 writeFileSync(ordinaryProofPath, JSON.stringify(ordinaryBundle));
-const ordinaryProof = JSON.parse(run(['check-mapping-proof', ordinaryProofPath, expected.snapshot, 'target:review-draft']));
+const ordinaryProof = runJson(['check-mapping-proof', ordinaryProofPath, expected.snapshot, 'target:review-draft']);
 assert.equal(ordinaryProof.status, 'passed');
 assert.equal(ordinaryProof.confirmedCandidateSourceLinkCount, 1);
 assert.equal(ordinaryProof.confirmedNonCandidateSourceLinkCount, 1);
@@ -276,7 +289,7 @@ ordinaryOnlyBundle.versions[0].edges.find(edge => edge.from === 'target:review-d
 writeFileSync(ordinaryOnlyPath, JSON.stringify(ordinaryOnlyBundle));
 const ordinaryOnlyProof = spawnSync(binary, ['check-mapping-proof', ordinaryOnlyPath, expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
 assert.equal(ordinaryOnlyProof.status, 1);
-const ordinaryOnlyResult = JSON.parse(ordinaryOnlyProof.stdout);
+const ordinaryOnlyResult = failedEnvelope(ordinaryOnlyProof).error.details.report;
 assert.deepEqual(ordinaryOnlyResult.failures, ['zeroConfirmedCandidateSourceEdges']);
 assert.equal(ordinaryOnlyResult.confirmedCandidateSourceLinkCount, 0);
 assert.equal(ordinaryOnlyResult.confirmedNonCandidateSourceLinkCount, 1);
@@ -287,7 +300,7 @@ const wrongCandidate = mappingEdges(JSON.parse(readFileSync(multiplePath, 'utf8'
 run(['confirm', multiplePath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--type', 'calls']);
 const multipleProof = spawnSync(binary, ['check-mapping-proof', multiplePath, expected.snapshot, 'target:review-draft'], { encoding: 'utf8' });
 assert.equal(multipleProof.status, 1);
-assert.ok(JSON.parse(multipleProof.stdout).failures.includes('multipleConfirmedCandidateSourceEdges'));
+assert.ok(failedEnvelope(multipleProof).error.details.report.failures.includes('multipleConfirmedCandidateSourceEdges'));
 
 const ledgerPath = join(dir, 'candidate-ledger.json');
 const beforeLedgerBundle = readFileSync(proofPath);
@@ -298,7 +311,9 @@ assert.equal(rejected.entryCount, 2);
 assert.deepEqual(readFileSync(proofPath), beforeLedgerBundle, 'ledger recording mutated the bundle');
 const duplicateDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', correctSource, '--decision', 'confirmed'], { encoding: 'utf8' });
 assert.notEqual(duplicateDecision.status, 0);
-assert.match(duplicateDecision.stderr, /duplicate candidate decision/);
+const duplicateError = failedEnvelope(duplicateDecision).error;
+assert.equal(duplicateError.code, 'conflict');
+assert.match(duplicateError.message, /duplicate candidate decision/);
 const lockPath = ledgerPath.replace(/\.json$/, '.lock');
 const lockReadyPath = join(dir, 'ledger-lock-ready');
 const locker = spawn('python3', ['-c', 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); open(sys.argv[2],"w").write("ready"); time.sleep(30)', lockPath, lockReadyPath], { stdio: 'ignore' });
@@ -309,7 +324,9 @@ const lockerExit = once(locker, 'exit');
 try {
   const lockedDecision = spawnSync(binary, ['record-candidate-decision', ledgerPath, proofPath, expected.snapshot, 'target:review-draft', wrongCandidate.to, '--decision', 'rejected', '--note', 'wrong semantic match'], { encoding: 'utf8' });
   assert.notEqual(lockedDecision.status, 0);
-  assert.match(lockedDecision.stderr, /ledger is locked/);
+  const lockedError = failedEnvelope(lockedDecision).error;
+assert.equal(lockedError.code, 'conflict');
+assert.match(lockedError.message, /ledger is locked/);
 } finally {
   locker.kill('SIGTERM');
   await lockerExit;
