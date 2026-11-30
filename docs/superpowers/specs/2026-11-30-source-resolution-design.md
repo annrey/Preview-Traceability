@@ -26,7 +26,7 @@ preview-provenance validate <bundle.json> [--source-root <dir>] [--source-revisi
 
 `result.sourceResolution` contains:
 
-- `status`: `notChecked`, `resolved`, or `issuesFound`;
+- `status`: `notChecked`, `noReferences`, `resolved`, or `issuesFound`;
 - `root` and `revision` when supplied;
 - `counts` by `total`, `resolved`, `staleRevision`, `missingSource`, `symbolNotFound`, `invalidReference`, `notChecked`;
 - `references`: bounded per-link records `{snapshot,nodeId,path,symbol,revision,status,reason?}`.

@@ -181,6 +181,45 @@ pub fn import_specifiers(text: &str) -> Vec<String> {
     syntax_import_specifiers(parsed.tree.root_node(), text)
 }
 
+fn syntax_declares_symbol(root: tree_sitter::Node<'_>, source: &str, symbol: &str) -> bool {
+    collect_nodes(root).into_iter().any(|node| {
+        matches!(
+            node.kind(),
+            "function_declaration"
+                | "generator_function_declaration"
+                | "class_declaration"
+                | "abstract_class_declaration"
+                | "interface_declaration"
+                | "type_alias_declaration"
+                | "enum_declaration"
+                | "variable_declarator"
+                | "method_definition"
+                | "public_field_definition"
+                | "property_signature"
+        ) && node
+            .child_by_field_name("name")
+            .is_some_and(|name| node_text(name, source) == symbol)
+    })
+}
+
+/// Syntax-only presence check for a TypeScript/JavaScript source anchor.
+/// A symbol equal to the file stem is the scanner's module-level anchor;
+/// other symbols must be declared in the parsed source. This proves only
+/// presence in the selected text, never runtime behavior or authenticity.
+pub fn source_declares_symbol(text: &str, relative_path: &str, symbol: &str) -> bool {
+    if Path::new(relative_path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        == Some(symbol)
+    {
+        return true;
+    }
+    let Ok(parsed) = parse_source(text, uses_tsx_grammar(relative_path)) else {
+        return false;
+    };
+    syntax_declares_symbol(parsed.tree.root_node(), text, symbol)
+}
+
 /// Normalize a relative import specifier against the importing file's
 /// directory, resolving `.` and `..` without touching the filesystem.
 fn normalize(base: &Path, spec: &str) -> Option<PathBuf> {
@@ -1601,5 +1640,23 @@ const markup = `<select name="first" onchange="a()"></select><select name = "sec
             assert!(value.chars().count() <= 360);
             assert!(!value.chars().any(|c| c == '\n' || c.is_control()));
         }
+    }
+
+    #[test]
+    fn source_symbol_presence_distinguishes_declarations_comments_and_module_anchors() {
+        let text = r#"
+export function route() { return true; }
+const helper = () => route();
+// function commentedOut() {}
+export class Widget {}
+type WidgetProps = { ready: boolean };
+interface WidgetState { ready: boolean }
+"#;
+        for symbol in ["route", "helper", "Widget", "WidgetProps", "WidgetState"] {
+            assert!(source_declares_symbol(text, "src/gateway.ts", symbol), "{symbol}");
+        }
+        assert!(!source_declares_symbol(text, "src/gateway.ts", "commentedOut"));
+        assert!(!source_declares_symbol(text, "src/gateway.ts", "missing"));
+        assert!(source_declares_symbol("export const unrelated = true;", "src/gateway.ts", "gateway"));
     }
 }

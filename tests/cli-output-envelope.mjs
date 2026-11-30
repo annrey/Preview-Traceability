@@ -2,7 +2,7 @@
 // Contract test for the versioned CLI output envelope. Fixtures are synthetic.
 import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -59,10 +59,20 @@ function finding(objectId, bundleDigest = digest) {
 {
   const out = envelope(['validate', bundlePath]);
   assert.equal(out.command, 'validate');
-  assert.deepEqual(out.result, {
-    status: 'valid',
-    schema: { inputVersion: '1', compatibility: 'legacy-v1', currentVersion: '1.0.0' },
+  assert.equal(out.result.status, 'valid');
+  assert.deepEqual(out.result.schema, { inputVersion: '1', compatibility: 'legacy-v1', currentVersion: '1.0.0' });
+  assert.equal(out.result.sourceResolution.status, 'notChecked');
+  assert.equal(out.result.sourceResolution.revisionChecked, false);
+  assert.deepEqual(out.result.sourceResolution.counts, {
+    total: 1,
+    resolved: 0,
+    staleRevision: 0,
+    missingSource: 0,
+    symbolNotFound: 0,
+    invalidReference: 0,
+    notChecked: 1,
   });
+  assert.equal(out.result.sourceResolution.references[0].status, 'notChecked');
 }
 
 {
@@ -72,10 +82,70 @@ function finding(objectId, bundleDigest = digest) {
   current.schemaVersion = '1.0.0';
   writeFileSync(currentPath, JSON.stringify(current));
   const out = envelope(['validate', currentPath]);
-  assert.deepEqual(out.result, {
-    status: 'valid',
-    schema: { inputVersion: '1.0.0', compatibility: 'current', currentVersion: '1.0.0' },
-  });
+  assert.equal(out.result.status, 'valid');
+  assert.deepEqual(out.result.schema, { inputVersion: '1.0.0', compatibility: 'current', currentVersion: '1.0.0' });
+  assert.equal(out.result.sourceResolution.status, 'notChecked');
+}
+
+{
+  const dir = mkdtempSync(join(tmpdir(), 'pt-cli-source-resolution-'));
+  writeFileSync(join(dir, 'gateway.ts'), 'export function route() { return true; }\n');
+  const resolvedBundlePath = join(dir, 'resolved.bundle.json');
+  const resolvedBundle = JSON.parse(readFileSync(bundlePath));
+  resolvedBundle.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0].path = 'gateway.ts';
+  resolvedBundle.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0].revision = 'rev-a';
+  writeFileSync(resolvedBundlePath, JSON.stringify(resolvedBundle));
+
+  const resolved = envelope(['validate', resolvedBundlePath, '--source-root', dir, '--source-revision', 'rev-a']).result.sourceResolution;
+  assert.equal(resolved.status, 'resolved');
+  assert.equal(resolved.revisionChecked, true);
+  assert.equal(resolved.counts.resolved, 1);
+  assert.equal(resolved.references[0].status, 'resolved');
+
+  const stale = envelope(['validate', resolvedBundlePath, '--source-root', dir, '--source-revision', 'rev-b']).result.sourceResolution;
+  assert.equal(stale.status, 'issuesFound');
+  assert.equal(stale.counts.staleRevision, 1);
+  assert.equal(stale.references[0].status, 'staleRevision');
+
+  const missingSymbolPath = join(dir, 'missing-symbol.bundle.json');
+  const missingSymbol = JSON.parse(readFileSync(resolvedBundlePath));
+  missingSymbol.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0].symbol = 'absent';
+  delete missingSymbol.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0].revision;
+  writeFileSync(missingSymbolPath, JSON.stringify(missingSymbol));
+  const symbol = envelope(['validate', missingSymbolPath, '--source-root', dir]).result.sourceResolution;
+  assert.equal(symbol.status, 'issuesFound');
+  assert.equal(symbol.counts.symbolNotFound, 1);
+  assert.equal(symbol.references[0].status, 'symbolNotFound');
+
+  const missingFilePath = join(dir, 'missing-file.bundle.json');
+  const missingFile = JSON.parse(readFileSync(resolvedBundlePath));
+  missingFile.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0].path = 'absent.ts';
+  writeFileSync(missingFilePath, JSON.stringify(missingFile));
+  const missing = envelope(['validate', missingFilePath, '--source-root', dir]).result.sourceResolution;
+  assert.equal(missing.counts.missingSource, 1);
+  assert.equal(missing.references[0].status, 'missingSource');
+
+  const invalidPathBundlePath = join(dir, 'invalid-path.bundle.json');
+  const invalidPathBundle = JSON.parse(readFileSync(resolvedBundlePath));
+  invalidPathBundle.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0].path = '../outside.ts';
+  writeFileSync(invalidPathBundlePath, JSON.stringify(invalidPathBundle));
+  const invalid = envelope(['validate', invalidPathBundlePath, '--source-root', dir]).result.sourceResolution;
+  assert.equal(invalid.counts.invalidReference, 1);
+  assert.equal(invalid.references[0].status, 'invalidReference');
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'pt-cli-source-outside-'));
+  writeFileSync(join(outsideDir, 'outside.ts'), 'export function route() { return false; }\n');
+  symlinkSync(join(outsideDir, 'outside.ts'), join(dir, 'linked.ts'));
+  const symlinkBundlePath = join(dir, 'symlink.bundle.json');
+  const symlinkBundle = JSON.parse(readFileSync(resolvedBundlePath));
+  symlinkBundle.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0].path = 'linked.ts';
+  writeFileSync(symlinkBundlePath, JSON.stringify(symlinkBundle));
+  const escaped = envelope(['validate', symlinkBundlePath, '--source-root', dir]).result.sourceResolution;
+  assert.equal(escaped.counts.invalidReference, 1);
+  assert.equal(escaped.references[0].status, 'invalidReference');
+  assert.match(escaped.references[0].reason, /outside the selected source root/);
+
+  assert.equal(failure(['validate', resolvedBundlePath, '--source-revision', 'rev-a'], 'invalid_usage').command, 'validate');
 }
 
 {
