@@ -13,6 +13,13 @@ assert(existsSync(join(packageDir, 'web/dist/index.html')), `missing packaged we
 assert(existsSync(join(packageDir, 'examples/demo.bundle.json')), `missing packaged demo bundle in ${packageDir}`);
 assert(existsSync(join(packageDir, 'examples/demo.finding.json')), `missing packaged demo finding in ${packageDir}`);
 
+const cleanupDirs = [];
+function tempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  cleanupDirs.push(dir);
+  return dir;
+}
+
 const checks = {
   outsideCheckoutLaunch: false,
   frontendAssetReadback: false,
@@ -23,7 +30,7 @@ const checks = {
 };
 
 function copyPackage() {
-  const parent = mkdtempSync(join(tmpdir(), 'preview-portable-'));
+  const parent = tempDir('preview-portable-');
   const copied = join(parent, 'package');
   cpSync(packageDir, copied, { recursive: true });
   return { parent, copied };
@@ -63,7 +70,7 @@ function waitForStartup(child) {
 
 function startServer(copied, home) {
   const child = spawn(join(copied, 'preview-provenance'), [], {
-    cwd: copied,
+    cwd: tempDir('preview-portable-cwd-'),
     env: { ...process.env, PREVIEW_TRACEABILITY_HOME: home, PORT: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -97,8 +104,9 @@ try {
   const findingText = readFileSync(findingPath, 'utf8').replaceAll(originalDigest, copiedDigest);
   assert.notEqual(findingText, readFileSync(findingPath, 'utf8'));
   writeFileSync(findingPath, findingText);
+  const submittedFinding = JSON.parse(findingText);
 
-  const home = mkdtempSync(join(tmpdir(), 'preview-portable-home-'));
+  const home = tempDir('preview-portable-home-');
   first = startServer(runtime.copied, home);
   const startup = await waitForStartup(first);
   assert.equal(startup.schemaVersion, 1);
@@ -150,6 +158,7 @@ try {
   const restartedUrl = restarted.result.url;
   const detailResponse = await fetch(`${restartedUrl}/api/findings/${saved.findingId}`);
   const detail = await expectJson(detailResponse);
+  assert.deepEqual(detail.finding, submittedFinding);
   assert.equal(detail.finding.anchor.objectId, 'target:cta');
   assert.equal(detail.finding.anchor.bundleSha256, copiedDigest);
   assert.equal(detail.meta.originalBundleAvailable, true);
@@ -158,8 +167,8 @@ try {
 
   rmSync(join(missingAssets.copied, 'web/dist'), { recursive: true, force: true });
   const missing = spawnSync(join(missingAssets.copied, 'preview-provenance'), [], {
-    cwd: missingAssets.copied,
-    env: { ...process.env, PREVIEW_TRACEABILITY_HOME: mkdtempSync(join(tmpdir(), 'preview-portable-home-')), PORT: '0' },
+    cwd: tempDir('preview-portable-cwd-'),
+    env: { ...process.env, PREVIEW_TRACEABILITY_HOME: tempDir('preview-portable-home-'), PORT: '0' },
     encoding: 'utf8',
     timeout: 10_000,
     killSignal: 'SIGKILL',
@@ -176,6 +185,9 @@ try {
 } finally {
   if (first) await stopServer(first);
   if (second) await stopServer(second);
+  for (const dir of cleanupDirs.reverse()) {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 const failed = Object.entries(checks).filter(([, passed]) => !passed).map(([name]) => name);
