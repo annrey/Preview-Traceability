@@ -35,7 +35,7 @@ Our problem is different from cognee's: they extract a graph from a text corpus;
 The first prototype is a **local candidate ranker**, not a knowledge graph:
 
 1. Inputs: the visible text and `contextLabel` of capture hotspots, the symbol list produced by `scan`, and existing stable object IDs with their `codeLinks`.
-2. A local embedding or small encoder model scores each `{visible object, source symbol}` pairing. Conservative scan structural facts — visible UI text ownership, form-control construction, event ownership, serialization overlap, and dependency direction — are added as bounded ranking-only signals, and the top N candidates per object are returned.
+2. A local embedding or small encoder model scores each `{visible object, source symbol}` pairing. Conservative scan structural facts — visible UI text ownership, form-control construction, event ownership, serialization overlap, and dependency direction — are added as bounded ranking-only signals, and the top N candidates per object are returned. A capture label token matches visible text when it has at least three characters, or when it is a two-character Han word. A two-character Latin token such as `ok` does not. A longer Han string stays one token.
 3. Each candidate records its extractor identity, model version, input digest, score, and matched fields, so a reviewer can see why it matched.
 4. Candidates are written to the draft bundle as `inferred` edges only. Multiple high-scoring candidates for one object produce an unresolved state, not a silent choice.
 5. The pipeline runs locally with no network calls and no target execution, consistent with the non-invasive boundary.
