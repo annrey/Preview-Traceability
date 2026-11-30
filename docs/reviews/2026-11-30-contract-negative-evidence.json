@@ -22,8 +22,8 @@
     "missingCheckVsNotRun": {
       "expected": "absence of a structured check is not execution evidence",
       "observed": [
-        "No check recorded observed in absence cell",
-        "Not run observed in observed-result cell"
+        "No check recorded observed in evidence:no-check absence cell",
+        "Not run observed in evidence:not-run observed-result cell"
       ]
     },
     "invalidVsUnavailableSource": {

@@ -103,17 +103,26 @@ function checkWordingEvidence() {
     { snapshot: 'v1', evidenceId: 'evidence:not-run', evidenceLabel: 'Not run', relation: 'supportedBy', direction: 'outgoing', edgeState: 'confirmed', support: 'confirmed', check: { revision: 'v1', method: 'browser', expected: 'rendered', observed: '' } },
   ];
   const html = checkStripMarkup(rows);
-  const noCheckCell = html.includes('<td colspan="4" class="not-tested">No check recorded.</td>');
-  const notRunObservedCell = html.includes('<td class="not-tested">Not run</td>');
+  const rowFor = (evidenceId) => {
+    const start = html.indexOf(`<code>${evidenceId}</code>`);
+    assert.notEqual(start, -1, `${evidenceId} row must be present`);
+    return html.slice(start, html.indexOf('</tr>', start));
+  };
+  const noCheckRow = rowFor('evidence:no-check');
+  const notRunRow = rowFor('evidence:not-run');
+  const noCheckCell = noCheckRow.includes('<td colspan="4" class="not-tested">No check recorded.</td>');
+  const notRunObservedCell = notRunRow.includes('<td class="not-tested">Not run</td>');
   assert.equal(noCheckCell, true, 'missing-check row must use the absence cell');
   assert.equal(notRunObservedCell, true, 'identified-unrun check must mark the observed cell');
+  assert(!noCheckRow.includes('<td class="not-tested">Not run</td>'));
+  assert(!notRunRow.includes('No check recorded.'));
   assert(!html.includes('Not tested'));
   return {
     missingCheckVsNotRun: {
       expected: 'absence of a structured check is not execution evidence',
       observed: [
-        noCheckCell ? 'No check recorded observed in absence cell' : 'missing absence cell',
-        notRunObservedCell ? 'Not run observed in observed-result cell' : 'missing observed-result cell',
+        noCheckCell ? 'No check recorded observed in evidence:no-check absence cell' : 'missing absence cell',
+        notRunObservedCell ? 'Not run observed in evidence:not-run observed-result cell' : 'missing observed-result cell',
       ],
     },
   };
