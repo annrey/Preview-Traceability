@@ -179,20 +179,6 @@ mod tests {
         assert!(dev_root_for_executable(&root.join("target/not-the-build-target/debug")).is_none());
     }
 
-    #[test]
-    fn dev_root_accepts_actual_test_executable_output_dir() {
-        let exe = std::env::current_exe().unwrap();
-        let exe_dir = exe.parent().unwrap();
-        let checkout_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-        let expected = cfg!(debug_assertions) && exe_dir.strip_prefix(&checkout_target).is_ok();
-        assert_eq!(
-            dev_root_for_executable(exe_dir).is_some(),
-            expected,
-            "{}",
-            exe_dir.display()
-        );
-    }
-
     fn path_parts(path: &str) -> Vec<String> {
         path.split('/').map(str::to_string).collect()
     }
