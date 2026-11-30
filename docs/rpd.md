@@ -109,7 +109,7 @@ The exact submitted-byte store and synthetic original-run receipt slices are mer
 
 A5 hooks remain optional scope, considered only when a specific review cannot be resolved with selected artifacts or simulation.
 
-The [object-centered QA roadmap](canvas-workbench.md#object-centered-qa-roadmap) sequences this capability within the existing V1–V5 gates. It does not widen the mandatory v1.0 scope. The portable-card draft is a proposed V2 slice; synthetic tests do not satisfy V1, V4, or V5.
+The [object-centered QA roadmap](canvas-workbench.md#object-centered-qa-roadmap) sequences this capability within the existing V1–V5 gates. It does not widen the mandatory v1.0 scope. The portable-card draft is a proposed V2 slice; synthetic tests do not satisfy V1, V4, or V5. The field-card design and its later documentation updates are planned in [field-card-workbench.md](field-card-workbench.md) and are not a shipped slice.
 
 ## Related documents
 
