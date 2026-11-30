@@ -6,7 +6,7 @@
 
 **Negative case.** A newly selected object whose id is the previous snapshot id (`v1`) must not keep that snapshot selected. Re-rendering the same object must not clear a base that is still a different snapshot.
 
-**Pinned inputs.** Base `origin/main` [`1e5286e`](https://github.com/annrey/Preview-Traceability/commit/1e5286ec427a99599d06717991030a7e1e93527f). Implementation commit is recorded in the follow-up pin. Synthetic demo bundle only. No H5GAME scan.
+**Pinned inputs.** Base `origin/main` [`1e5286e`](https://github.com/annrey/Preview-Traceability/commit/1e5286ec427a99599d06717991030a7e1e93527f). Implementation [`8b25101`](https://github.com/annrey/Preview-Traceability/commit/8b251016f1855c6998de50c951ceece22f7ca9af). The checks below were run on that implementation before this receipt line was added. Synthetic demo bundle only. No H5GAME scan.
 
 ## Checks
 
