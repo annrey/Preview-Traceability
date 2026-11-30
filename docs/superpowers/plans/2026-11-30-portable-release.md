@@ -4,7 +4,7 @@
 
 **Goal:** Make a packaged workbench binary serve its frontend and persist/read back synthetic findings outside the source checkout, with a failing negative case for missing assets.
 
-**Architecture:** Isolate asset discovery in `src/assets.rs`; portable binaries prefer executable-adjacent `web/dist`, while debug builds retain the source-checkout fallback. A shell package script creates a portable directory, and a Node smoke harness copies that directory outside the checkout, launches it with an isolated store, performs HTTP readbacks, restarts it, and verifies persistence.
+**Architecture:** Isolate asset and default-demo discovery in `src/assets.rs`; portable binaries prefer executable-adjacent files, while debug builds retain the source-checkout fallback only when the executable still runs inside the checkout's `target` tree. A shell package script creates a portable directory, and a Node smoke harness copies that directory outside the checkout, launches it with an isolated store, performs HTTP readbacks, restarts it, and verifies persistence.
 
 **Tech Stack:** Rust/Axum/tower-http, shell, Node.js 22 built-in fetch/test assertions, existing synthetic demo bundle/finding.
 
@@ -15,14 +15,14 @@
 - Never execute, instrument, or modify a target project; smoke uses only `examples/demo.bundle.json` and `examples/demo.finding.json` synthetic material.
 - Scan/candidate edges remain `inferred`; this slice does not change mapping semantics.
 - CLI failures remain machine-readable under the unified envelope.
-- Release/portable asset resolution must not silently use `CARGO_MANIFEST_DIR`.
+- Release/portable asset and demo-bundle resolution must not silently use `CARGO_MANIFEST_DIR`; the debug fallback is disabled once the executable is copied outside the checkout `target` tree.
 - Do not commit real project artifacts, credentials, generated packages, or local finding stores.
 - Node commands use `--disable-warning=ExperimentalWarning` only when TypeScript stripping is needed; the smoke harness itself is plain `.mjs`.
 
 ## Review Focus
 
 1. A portable package missing `web/dist` must fail before binding the listener; covered by Task 4 negative smoke.
-2. A copied package must not depend on the original checkout; covered by Task 4 running from an OS temporary copy, with release resolution lacking the debug fallback.
+2. A copied package must not depend on the original checkout; covered by Task 4 running from an OS temporary copy, with the debug fallback disabled outside the checkout `target` tree.
 3. Restart persistence must use the caller-isolated store rather than the developer store; covered by Task 4 with `PREVIEW_TRACEABILITY_HOME`.
 4. A package with stale or wrong frontend assets must not be mistaken for API success; covered by Task 4 checking `/` content separately from `/api/bundle`.
 5. Package output must not overwrite unrelated files; covered by Task 3 creating a fresh deterministic `target/portable` subdirectory and refusing a nonempty destination unless it is the script-owned prior output.
@@ -39,6 +39,8 @@
 - Produces:
   - `pub fn resolve_web_dist(exe_dir: &Path, dev_root: Option<&Path>) -> Option<PathBuf>`
   - `pub fn web_dist_dir() -> Result<PathBuf, String>`
+  - `pub fn resolve_demo_bundle(exe_dir: &Path, dev_root: Option<&Path>) -> Option<PathBuf>`
+  - `pub fn demo_bundle_path() -> PathBuf`
 - Consumes: no prior-task interfaces.
 
 - [ ] **Step 1: Write failing unit tests in `src/assets.rs`**
@@ -54,9 +56,15 @@ fn resolve_web_dist_uses_dev_root_only_when_packaged_assets_are_absent()
 
 #[test]
 fn resolve_web_dist_returns_none_when_neither_asset_tree_exists()
+
+#[test]
+fn resolve_web_dist_rejects_asset_directory_without_index_html()
+
+#[test]
+fn resolve_demo_bundle_prefers_executable_adjacent_demo()
 ```
 
-Each test creates temporary directories, writes a marker file into the selected `web/dist` directory, and asserts the returned path is the exact expected directory. The first test creates both candidate trees and expects the executable-adjacent one.
+Each web test creates temporary directories and writes `index.html` into any `web/dist` that should count as usable. The first test creates both candidate trees and expects the executable-adjacent one. The `index_html` test creates a `web/dist` directory without `index.html` and expects `None`. The demo test creates both demo copies and expects the executable-adjacent one.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -72,9 +80,11 @@ use std::path::{Path, PathBuf};
 
 pub fn resolve_web_dist(exe_dir: &Path, dev_root: Option<&Path>) -> Option<PathBuf>;
 pub fn web_dist_dir() -> Result<PathBuf, String>;
+pub fn resolve_demo_bundle(exe_dir: &Path, dev_root: Option<&Path>) -> Option<PathBuf>;
+pub fn demo_bundle_path() -> PathBuf;
 ```
 
-`resolve_web_dist` returns `<exe_dir>/web/dist` first if it is a directory, otherwise `<dev_root>/web/dist` if supplied and a directory. `web_dist_dir` uses `std::env::current_exe()`, requires a parent directory, passes `Some(Path::new(env!("CARGO_MANIFEST_DIR")))` only when `cfg!(debug_assertions)` is true, passes `None` otherwise, and returns `Err("portable web assets are unavailable: expected web/dist beside the executable".into())` when unresolved.
+`resolve_web_dist` returns `<exe_dir>/web/dist` first if it is a directory containing `index.html`, otherwise `<dev_root>/web/dist` if supplied and usable by the same rule. `resolve_demo_bundle` applies the same preference to `examples/demo.bundle.json`. Both helper functions use `std::env::current_exe()`, require a parent directory, and supply `Some(Path::new(env!("CARGO_MANIFEST_DIR")))` only when `cfg!(debug_assertions)` is true and the executable path is under `<CARGO_MANIFEST_DIR>/target`; copied debug binaries and release binaries pass `None`. `web_dist_dir` returns `Err("portable web assets are unavailable: expected web/dist with index.html beside the executable".into())` when unresolved. `demo_bundle_path` returns the resolved demo path, or the executable-adjacent demo path when neither copy exists so the read error names the portable location.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -85,7 +95,7 @@ Expected: PASS, including the exact path assertions.
 
 ```bash
 git add src/assets.rs src/main.rs
-git commit -m "isolate portable web asset resolution"
+git commit -m "isolate portable runtime file resolution"
 ```
 
 ### Task 2: Serve from resolved assets and fail closed
@@ -95,7 +105,7 @@ git commit -m "isolate portable web asset resolution"
 - Test: `tests/cli-output-envelope.mjs`
 
 **Interfaces:**
-- Consumes: `assets::web_dist_dir() -> Result<PathBuf, String>` from Task 1.
+- Consumes: `assets::web_dist_dir() -> Result<PathBuf, String>` and `assets::demo_bundle_path() -> PathBuf` from Task 1.
 - Produces: CLI error code `assets_unavailable` when startup cannot resolve frontend assets.
 
 - [ ] **Step 1: Write the failing CLI envelope test**
@@ -123,7 +133,7 @@ In `src/main.rs`:
 - remove the `root` parameter from `serve` if it is used only for assets;
 - at the start of `serve`, call `assets::web_dist_dir().map_err(|message| cli_error("assets_unavailable", message))?`;
 - pass that resolved directory to `ServeDir::new(...)`;
-- keep the compile-time `root` local in `main` only for the default `examples/demo.bundle.json` path.
+- replace the compile-time default `root.join("examples/demo.bundle.json")` with `assets::demo_bundle_path()` so a copied package's no-argument launch uses its own `examples/demo.bundle.json` rather than the checkout.
 
 Do not change the loopback guard, API routes, CLI envelope shape, or persistence semantics.
 
