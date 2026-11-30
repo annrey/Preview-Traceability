@@ -139,6 +139,9 @@ Do not change the loopback guard, API routes, CLI envelope shape, or persistence
 
 - [ ] **Step 4: Run focused tests**
 
+Run: `npm --prefix web ci`
+Expected: TypeScript and Vite are installed on a fresh checkout.
+
 Run: `npm --prefix web run build`
 Expected: the development fallback asset tree exists before server-backed CLI tests.
 
@@ -230,7 +233,7 @@ Implement `tests/portable-release-smoke.mjs` with these named checks:
 
 - `outsideCheckoutLaunch`: copy the package directory with `fs.cpSync(..., { recursive: true })` into `fs.mkdtempSync(join(os.tmpdir(), 'preview-portable-'))`; run the copied binary from that copy with no CLI arguments, so the default demo path is part of the evidence.
 - `frontendAssetReadback`: `GET /` returns 200, the HTML contains `<div id="app">`, does not reference `/src/main.ts`, and contains a built script reference matching `/src="(\/assets\/[^"]+\.js)"/`; fetch that referenced asset and expect HTTP 200 with JavaScript content.
-- `bundleReadback`: `GET /api/bundle` returns 200, header `x-bundle-sha256` equal to the SHA-256 of the copied `examples/demo.bundle.json`, and `x-preview-mode: assembly-demo` for the packaged no-argument launch.
+- `bundleReadback`: before launch, the harness appends trailing JSON whitespace to the copied `examples/demo.bundle.json`, recomputes its SHA-256, and rewrites the copied `examples/demo.finding.json` anchor digest to that new byte digest. This makes the copied demo byte-distinct from the checkout demo without changing JSON semantics. `GET /api/bundle` must return 200, header `x-bundle-sha256` equal to the recomputed copied-file digest, and `x-preview-mode: assembly-demo` for the packaged no-argument launch; reading the checkout copy cannot satisfy this digest.
 - `findingSave`: POST the copied `examples/demo.finding.json` as `application/json`; expect `status: "saved"` and a 64-hex `findingId`.
 - `restartReadback`: kill the first process, start the same copied binary again with the same `PREVIEW_TRACEABILITY_HOME`, then `GET /api/findings/{findingId}`; expect the same finding anchor and `meta.originalBundleAvailable: true`.
 - `missingAssetsFailClosed`: copy the package, delete its `web/dist`, run the binary, expect exit status 1 and JSON envelope `error.code: "assets_unavailable"`.
