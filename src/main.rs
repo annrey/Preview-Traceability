@@ -268,7 +268,12 @@ fn classified_operation_error(error: impl fmt::Display) -> CliError {
 
 fn import_cli_error(error: impl fmt::Display) -> CliError {
     let message = error.to_string();
-    if message.starts_with("usage: import") || message.starts_with("--map expects") {
+    if message.starts_with("usage: import")
+        || message.starts_with("--map expects")
+        || message.starts_with("--bundle expects")
+        || message.starts_with("--snapshot expects")
+        || message.starts_with("--bundle and --snapshot must be supplied together")
+    {
         usage_error()
     } else if message.starts_with("could not read ") {
         input_unreadable(message)

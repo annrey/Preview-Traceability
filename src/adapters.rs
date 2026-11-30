@@ -1545,6 +1545,7 @@ fn matched_keys<'a>(
     matches
 }
 
+#[cfg(test)]
 fn mapped_object<'a>(
     map: &'a HashMap<String, String>,
     record_id: &str,
@@ -1780,6 +1781,7 @@ fn import_with_target(
     })
 }
 
+#[cfg(test)]
 pub(super) fn import(
     format_name: &str,
     file: &Path,

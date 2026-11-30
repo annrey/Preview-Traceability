@@ -101,6 +101,62 @@ function finding(objectId, bundleDigest = digest) {
 {
   assert.equal(failure(['import', 'codex', join(tmpdir(), 'missing-import.jsonl')], 'input_unreadable').command, 'import');
   assert.equal(failure(['import'], 'invalid_usage').command, 'import');
+  assert.equal(
+    failure(['import', 'codex', 'examples/adapters/codex-exec.jsonl', '--bundle', 'examples/captured-orders.bundle.json'], 'invalid_usage').command,
+    'import',
+  );
+  assert.equal(
+    failure(['import', 'codex', 'examples/adapters/codex-exec.jsonl', '--snapshot', 'captured-orders-v1'], 'invalid_usage').command,
+    'import',
+  );
+}
+
+{
+  const input = 'examples/adapters/codex-exec.jsonl';
+  const unmapped = envelope(['import', 'codex', input]).result;
+  const original = unmapped.records[0];
+  const dir = mkdtempSync(join(tmpdir(), 'pt-cli-import-target-'));
+  const sidecar = join(dir, 'map.json');
+  writeFileSync(sidecar, JSON.stringify({
+    schemaVersion: 1,
+    map: {
+      [original.id]: 'target:review-draft',
+      [`line:${original.source.line}`]: 'service:review-draft',
+    },
+  }));
+  const out = envelope([
+    'import', 'codex', input,
+    '--map', sidecar,
+    '--bundle', 'examples/captured-orders.bundle.json',
+    '--snapshot', 'captured-orders-v1',
+  ]).result;
+  const record = out.records.find(item => item.id === original.id);
+  assert.equal(record.objectId, 'target:review-draft');
+  assert.equal(record.mapping.basis.kind, 'record');
+  assert.deepEqual(record.mapping.candidates.map(candidate => candidate.kind), ['record', 'line']);
+  assert.deepEqual(record.mapping.conflicts.map(candidate => candidate.objectId), ['service:review-draft']);
+  assert.equal(record.mapping.target.status, 'present');
+  assert.equal(record.mapping.target.snapshot, 'captured-orders-v1');
+  assert.equal(record.mapping.confirmation, 'unconfirmed');
+
+  writeFileSync(sidecar, JSON.stringify({ schemaVersion: 1, map: { [original.id]: 'target:missing' } }));
+  const missing = envelope([
+    'import', 'codex', input,
+    '--map', sidecar,
+    '--bundle', 'examples/captured-orders.bundle.json',
+    '--snapshot', 'captured-orders-v1',
+  ]).result.records.find(item => item.id === original.id);
+  assert.equal(missing.objectId, 'target:missing');
+  assert.equal(missing.mapping.target.status, 'missing');
+  assert.equal(missing.mapping.confirmation, 'unconfirmed');
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', 'examples/captured-orders.bundle.json',
+      '--snapshot', 'missing-snapshot',
+    ], 'invalid_input').command,
+    'import',
+  );
 }
 
 {
@@ -131,4 +187,4 @@ function finding(objectId, bundleDigest = digest) {
   assert.match(legacy.stderr, /scan: skipped /);
 }
 
-console.log('cli output envelope: success, failure, legacy escape, and scan warnings match the contract.');
+console.log('cli output envelope: success, failure, legacy escape, import mapping targets, and scan warnings match the contract.');
