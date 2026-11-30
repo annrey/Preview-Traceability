@@ -216,19 +216,11 @@ pub fn source_language_supported(relative_path: &str, language: Option<&str>) ->
 }
 
 /// Syntax-only presence check for a TypeScript/JavaScript source anchor.
-/// A symbol equal to the file stem is the scanner's module-level anchor;
-/// other symbols must be declared in the parsed source. This proves only
+/// Symbols must be declared in the parsed source. This proves only
 /// presence in the selected text, never runtime behavior or authenticity.
 pub fn source_declares_symbol(text: &str, relative_path: &str, symbol: &str) -> bool {
     if !source_language_supported(relative_path, None) {
         return false;
-    }
-    if Path::new(relative_path)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        == Some(symbol)
-    {
-        return true;
     }
     let Ok(parsed) = parse_source(text, uses_tsx_grammar(relative_path)) else {
         return false;
@@ -1659,7 +1651,7 @@ const markup = `<select name="first" onchange="a()"></select><select name = "sec
     }
 
     #[test]
-    fn source_symbol_presence_distinguishes_declarations_comments_and_module_anchors() {
+    fn source_symbol_presence_distinguishes_declarations_and_comments() {
         let text = r#"
 export function route() { return true; }
 const helper = () => route();
@@ -1673,6 +1665,6 @@ interface WidgetState { ready: boolean }
         }
         assert!(!source_declares_symbol(text, "src/gateway.ts", "commentedOut"));
         assert!(!source_declares_symbol(text, "src/gateway.ts", "missing"));
-        assert!(source_declares_symbol("export const unrelated = true;", "src/gateway.ts", "gateway"));
+        assert!(!source_declares_symbol("export const unrelated = true;", "src/gateway.ts", "gateway"));
     }
 }
