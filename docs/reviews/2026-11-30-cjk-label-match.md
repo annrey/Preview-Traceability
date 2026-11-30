@@ -2,7 +2,7 @@
 
 **Outcome:** A capture label that is a two-character Han word can match `scan.visibletext`. A two-character Latin label still cannot. The match stays a ranking signal. It does not confirm an edge, and structure alone still stays under the candidate threshold.
 
-**Pinned inputs:** Preview-Traceability base [`72d74d7`](https://github.com/annrey/Preview-Traceability/commit/72d74d7), the squash of [#59](https://github.com/annrey/Preview-Traceability/pull/59). H5GAME sample, read only: `9e08243a81da8bb07ebe0fbd00fdc981a5c5a6b1`. The scan draft stayed under `/tmp`. No H5GAME source or bundle was committed.
+**Pinned inputs:** Implementation [`ba1aca6`](https://github.com/annrey/Preview-Traceability/commit/ba1aca6f46ee3d5a32d81f6afc6c83e3e7cf5efa) on `cursor/cjk-label-match-f430`, based on [`72d74d7`](https://github.com/annrey/Preview-Traceability/commit/72d74d7), the squash of [#59](https://github.com/annrey/Preview-Traceability/pull/59). H5GAME sample, read only: `9e08243a81da8bb07ebe0fbd00fdc981a5c5a6b1`. The scan draft stayed under `/tmp`. No H5GAME source or bundle was committed.
 
 **What the sample showed.** The read-only scan was 35 nodes and 101 inferred edges, with one gap, `./index.css=non-module`. Its `scan.visibletext` fields contain two-character Han tokens. The ranker treated every token shorter than three characters as insignificant, so those labels could not overlap a capture of the same word. The committed proof uses the synthetic labels `保存` and `ok`.
 
