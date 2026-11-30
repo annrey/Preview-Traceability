@@ -2,7 +2,7 @@
 // Contract test for the versioned CLI output envelope. Fixtures are synthetic.
 import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -155,6 +155,18 @@ function finding(objectId, bundleDigest = digest) {
       '--bundle', 'examples/captured-orders.bundle.json',
       '--snapshot', 'missing-snapshot',
     ], 'invalid_input').command,
+    'import',
+  );
+
+  const oversized = join(dir, 'oversized.bundle.json');
+  writeFileSync(oversized, '');
+  truncateSync(oversized, 256 * 1024 * 1024 + 1);
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', oversized,
+      '--snapshot', 'captured-orders-v1',
+    ], 'input_too_large').command,
     'import',
   );
 }

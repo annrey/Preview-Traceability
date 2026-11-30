@@ -1615,17 +1615,7 @@ pub(super) struct TargetSnapshot {
 }
 
 fn load_target_snapshot(path: &Path, snapshot: &str) -> Result<TargetSnapshot, ImportError> {
-    let size = fs::metadata(path)
-        .map_err(|e| fail(format!("could not read {}: {e}", path.display())))?
-        .len();
-    if size > crate::MAX_BUNDLE_BYTES {
-        return Err(fail(format!(
-            "target bundle {} is over the {}-byte limit",
-            path.display(),
-            crate::MAX_BUNDLE_BYTES
-        )));
-    }
-    let bytes = fs::read(path).map_err(|e| fail(format!("could not read {}: {e}", path.display())))?;
+    let bytes = crate::read_bundle(path).map_err(|error| fail(error.to_string()))?;
     crate::validate(&bytes).map_err(|error| fail(format!("invalid target bundle {}: {error}", path.display())))?;
     let bundle: Value = serde_json::from_slice(&bytes)
         .map_err(|e| fail(format!("invalid target bundle {}: {e}", path.display())))?;

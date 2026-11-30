@@ -277,6 +277,8 @@ fn import_cli_error(error: impl fmt::Display) -> CliError {
         usage_error()
     } else if message.starts_with("could not read ") {
         input_unreadable(message)
+    } else if message.contains("over the ") && message.contains("-byte limit") {
+        cli_error("input_too_large", message)
     } else {
         invalid_input(message)
     }
