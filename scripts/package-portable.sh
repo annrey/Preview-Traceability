@@ -29,14 +29,22 @@ DEST="$PACKAGE_ROOT/preview-provenance-$VERSION-$OS-$ARCH"
 mkdir -p "$PACKAGE_ROOT"
 
 case "$DEST" in
-  "$PACKAGE_ROOT"/preview-provenance-*)
-    rm -rf "$DEST"
-    ;;
+  "$PACKAGE_ROOT"/preview-provenance-*) ;;
   *)
     echo "refusing unexpected package destination: $DEST" >&2
     exit 1
     ;;
 esac
+
+if [ -e "$DEST" ]; then
+  BACKUP="$DEST.pre-existing-$(date +%s)"
+  if [ -e "$BACKUP" ]; then
+    echo "refusing to replace existing backup: $BACKUP" >&2
+    exit 1
+  fi
+  mv "$DEST" "$BACKUP"
+  echo "preserved existing package directory as $BACKUP" >&2
+fi
 
 mkdir -p "$DEST/web" "$DEST/examples"
 cp "$BINARY" "$DEST/preview-provenance"
