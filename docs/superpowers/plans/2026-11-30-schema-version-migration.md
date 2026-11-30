@@ -126,7 +126,7 @@ Expected: FAIL because migration does not exist.
 
 - [ ] **Step 3: Implement migration and dispatch**
 
-Implement `migrate_bundle_bytes` using duplicate-key rejection, structural validation, raw `Value` mutation of only `schemaVersion`, pretty serialization, and validation of migrated bytes. Add `migrate` to usage, central dispatch, known-command serve guard, and error classification. Write with create-new semantics; existing output is `conflict`.
+Implement `migrate_bundle_bytes` using duplicate-key rejection, structural validation, replacement of only the root `schemaVersion` value span in the original bytes (so high-precision numeric lexemes and unrelated formatting survive), and validation of migrated bytes. Add `migrate` to usage, central dispatch, known-command serve guard, and error classification. Write with create-new semantics; existing output is `conflict`.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
