@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "status": "verified",
+  "checks": {
+    "outsideCheckoutLaunch": true,
+    "frontendAssetReadback": true,
+    "bundleReadback": true,
+    "findingSave": true,
+    "restartReadback": true,
+    "missingAssetsFailClosed": true
+  }
+}
