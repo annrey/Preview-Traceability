@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 fn usable_web_dist(base: &Path) -> Option<PathBuf> {
     let dir = base.join("web/dist");
@@ -38,21 +38,24 @@ fn dev_root_for_executable(exe_dir: &Path) -> Option<&'static Path> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target = root.join("target");
     let relative = exe_dir.strip_prefix(&target).ok()?;
-    let parts: Vec<_> = relative
+    let parts: Vec<String> = relative
         .components()
-        .map(|component| match component {
-            Component::Normal(part) => Some(part),
-            _ => None,
-        })
-        .collect::<Option<_>>()?;
-    if parts.first().is_some_and(|part| *part == "portable") {
-        return None;
-    }
-    match parts.len() {
-        1 | 2 => Some(root),
-        3 if parts[2] == "deps" => Some(root),
-        _ => None,
-    }
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let is_profile = |part: &String| part == "debug" || part == "release";
+    let target_triple = env!("PREVIEW_TARGET_TRIPLE");
+    let cargo_output = match parts.as_slice() {
+        [profile] => is_profile(profile),
+        [first, second] => {
+            (first == target_triple && is_profile(second))
+                || (is_profile(first) && second == "deps")
+        }
+        [triple, profile, deps] => {
+            triple == target_triple && is_profile(profile) && deps == "deps"
+        }
+        _ => false,
+    };
+    if cargo_output { Some(root) } else { None }
 }
 
 pub fn web_dist_dir() -> Result<PathBuf, String> {
@@ -151,8 +154,8 @@ mod tests {
         let cargo_outputs = [
             root.join("target/debug"),
             root.join("target/debug/deps"),
-            root.join("target/x86_64-unknown-linux-gnu/debug"),
-            root.join("target/x86_64-unknown-linux-gnu/debug/deps"),
+            root.join(format!("target/{}/debug", env!("PREVIEW_TARGET_TRIPLE"))),
+            root.join(format!("target/{}/debug/deps", env!("PREVIEW_TARGET_TRIPLE"))),
         ];
         for path in cargo_outputs {
             if cfg!(debug_assertions) {
@@ -162,6 +165,7 @@ mod tests {
             }
         }
         assert!(dev_root_for_executable(&root.join("target/portable/preview-provenance")).is_none());
+        assert!(dev_root_for_executable(&root.join("target/staging/preview-provenance")).is_none());
     }
 
     #[test]
