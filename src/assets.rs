@@ -45,7 +45,7 @@ fn dev_root_for_executable(exe_dir: &Path) -> Option<&'static Path> {
     if cargo_output_dir(
         &parts,
         env!("PREVIEW_TARGET_TRIPLE"),
-        env!("PREVIEW_PROFILE"),
+        env!("PREVIEW_PROFILE_DIR"),
     ) {
         Some(root)
     } else {
@@ -53,8 +53,8 @@ fn dev_root_for_executable(exe_dir: &Path) -> Option<&'static Path> {
     }
 }
 
-fn cargo_output_dir(parts: &[String], target_triple: &str, profile: &str) -> bool {
-    let is_profile = |part: &String| part == profile;
+fn cargo_output_dir(parts: &[String], target_triple: &str, profile_dir: &str) -> bool {
+    let is_profile = |part: &String| part == profile_dir;
     match parts {
         [output_profile] => is_profile(output_profile),
         [first, second] => {
@@ -162,10 +162,10 @@ mod tests {
     fn dev_root_excludes_portable_packages_under_target() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let cargo_outputs = [
-            root.join(format!("target/{}", env!("PREVIEW_PROFILE"))),
-            root.join(format!("target/{}/deps", env!("PREVIEW_PROFILE"))),
-            root.join(format!("target/{}/{}", env!("PREVIEW_TARGET_TRIPLE"), env!("PREVIEW_PROFILE"))),
-            root.join(format!("target/{}/{}/deps", env!("PREVIEW_TARGET_TRIPLE"), env!("PREVIEW_PROFILE"))),
+            root.join(format!("target/{}", env!("PREVIEW_PROFILE_DIR"))),
+            root.join(format!("target/{}/deps", env!("PREVIEW_PROFILE_DIR"))),
+            root.join(format!("target/{}/{}", env!("PREVIEW_TARGET_TRIPLE"), env!("PREVIEW_PROFILE_DIR"))),
+            root.join(format!("target/{}/{}/deps", env!("PREVIEW_TARGET_TRIPLE"), env!("PREVIEW_PROFILE_DIR"))),
         ];
         for path in cargo_outputs {
             if cfg!(debug_assertions) {
