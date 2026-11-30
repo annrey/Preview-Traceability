@@ -179,6 +179,17 @@ mod tests {
         assert!(dev_root_for_executable(&root.join("target/not-the-build-target/debug")).is_none());
     }
 
+    #[test]
+    fn dev_root_accepts_actual_test_executable_output_dir() {
+        let exe = std::env::current_exe().unwrap();
+        let exe_dir = exe.parent().unwrap();
+        if cfg!(debug_assertions) {
+            assert!(dev_root_for_executable(exe_dir).is_some(), "{}", exe_dir.display());
+        } else {
+            assert!(dev_root_for_executable(exe_dir).is_none(), "{}", exe_dir.display());
+        }
+    }
+
     fn path_parts(path: &str) -> Vec<String> {
         path.split('/').map(str::to_string).collect()
     }
