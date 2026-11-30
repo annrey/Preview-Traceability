@@ -397,7 +397,7 @@ struct Bundle {
     versions: Vec<Version>,
 }
 
-const CURRENT_BUNDLE_SCHEMA_VERSION: &str = "1.0.0";
+pub(crate) const CURRENT_BUNDLE_SCHEMA_VERSION: &str = "1.0.0";
 
 #[derive(Clone, Copy, Debug)]
 enum SchemaCompatibility {
@@ -2273,8 +2273,17 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
     let command = args.first().and_then(|arg| arg.to_str()).ok_or_else(usage_error)?;
     match command {
         "validate" if args.len() == 2 => {
-            read_bundle_cli(Path::new(&args[1]))?;
-            Ok(cli_success("validate", serde_json::json!({"status":"valid"}), Some("Valid bundle".into())))
+            let bytes = read_bundle_cli(Path::new(&args[1]))?;
+            let assessment = validate(&bytes).map_err(|error| invalid_bundle(format!("invalid bundle: {error}")))?;
+            let result = serde_json::json!({
+                "status":"valid",
+                "schema":{
+                    "inputVersion":assessment.input_version,
+                    "compatibility":assessment.compatibility.as_str(),
+                    "currentVersion":CURRENT_BUNDLE_SCHEMA_VERSION,
+                },
+            });
+            Ok(cli_success("validate", result, Some("Valid bundle".into())))
         }
         "inspect" if args.len() == 4 => {
             let version = args[2].to_str().ok_or("version id must be valid UTF-8")?;

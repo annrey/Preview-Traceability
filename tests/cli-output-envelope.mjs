@@ -59,7 +59,23 @@ function finding(objectId, bundleDigest = digest) {
 {
   const out = envelope(['validate', bundlePath]);
   assert.equal(out.command, 'validate');
-  assert.deepEqual(out.result, { status: 'valid' });
+  assert.deepEqual(out.result, {
+    status: 'valid',
+    schema: { inputVersion: '1', compatibility: 'legacy-v1', currentVersion: '1.0.0' },
+  });
+}
+
+{
+  const dir = mkdtempSync(join(tmpdir(), 'pt-cli-schema-current-'));
+  const currentPath = join(dir, 'current.json');
+  const current = JSON.parse(readFileSync(bundlePath));
+  current.schemaVersion = '1.0.0';
+  writeFileSync(currentPath, JSON.stringify(current));
+  const out = envelope(['validate', currentPath]);
+  assert.deepEqual(out.result, {
+    status: 'valid',
+    schema: { inputVersion: '1.0.0', compatibility: 'current', currentVersion: '1.0.0' },
+  });
 }
 
 {
@@ -220,13 +236,13 @@ function finding(objectId, bundleDigest = digest) {
   const out = JSON.parse(proc.stdout);
   assert.equal(out.status, 'success');
   assert.equal(out.command, 'scan');
-  assert.equal(out.result.schemaVersion, 1);
+  assert.equal(out.result.schemaVersion, '1.0.0');
   assert.ok(out.warnings.some(warning => warning.includes('node id would exceed 128 characters')));
   assert.equal(proc.stderr, '', 'scan warnings stay structured in envelope mode');
 
   const legacy = run(['--output-format', 'legacy', 'scan', dir, 'scan']);
   assert.equal(legacy.status, 0);
-  assert.equal(JSON.parse(legacy.stdout).schemaVersion, 1);
+  assert.equal(JSON.parse(legacy.stdout).schemaVersion, '1.0.0');
   assert.match(legacy.stderr, /scan: skipped /);
 }
 
