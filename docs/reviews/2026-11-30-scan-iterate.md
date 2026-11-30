@@ -2,7 +2,7 @@
 
 **Outcome:** A TypeScript or JavaScript tree can stay in one local bundle across passes. `scan <root> <snapshot> --into <bundle>` adds a snapshot. A confirmed edge is copied only when the same endpoints and type are still present. The earlier snapshot is not rewritten. A new edge stays unconfirmed. A stale decision is not copied.
 
-**Pinned inputs:** Base [`ce560a1`](https://github.com/annrey/Preview-Traceability/commit/ce560a1), the squash of [#61](https://github.com/annrey/Preview-Traceability/pull/61). The command proof used a temporary tree with `a.ts`, `b.ts`, and `c.ts`. Nothing from another repository was committed.
+**Pinned inputs:** Implementation [`be935fe`](https://github.com/annrey/Preview-Traceability/commit/be935fe) on `cursor/scan-iterate-f430`, based on [`ce560a1`](https://github.com/annrey/Preview-Traceability/commit/ce560a1), the squash of [#61](https://github.com/annrey/Preview-Traceability/pull/61). The command proof used a temporary tree with `a.ts`, `b.ts`, and `c.ts`. Nothing from another repository was committed.
 
 ## Checks
 
