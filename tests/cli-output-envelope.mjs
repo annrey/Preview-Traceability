@@ -191,6 +191,20 @@ function finding(objectId, bundleDigest = digest) {
   assert.equal(unsupported.references[0].status, 'notChecked');
   assert.match(unsupported.references[0].reason, /not supported/);
 
+  if (process.platform !== 'win32') {
+    execFileSync('mkfifo', [join(dir, 'pipe.ts')]);
+    const pipeBundlePath = join(dir, 'pipe.bundle.json');
+    const pipeBundle = JSON.parse(readFileSync(resolvedBundlePath));
+    const pipeLink = pipeBundle.versions[0].nodes.find(node => node.id === 'component:gateway').codeLinks[0];
+    pipeLink.path = 'pipe.ts';
+    delete pipeLink.revision;
+    writeFileSync(pipeBundlePath, JSON.stringify(pipeBundle));
+    const pipe = envelope(['validate', pipeBundlePath, '--source-root', dir]).result.sourceResolution;
+    assert.equal(pipe.counts.missingSource, 1);
+    assert.equal(pipe.references[0].status, 'missingSource');
+    assert.match(pipe.references[0].reason, /not a file/);
+  }
+
   assert.equal(failure(['validate', resolvedBundlePath, '--source-revision', 'rev-a'], 'invalid_usage').command, 'validate');
 }
 

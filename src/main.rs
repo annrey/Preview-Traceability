@@ -7,7 +7,8 @@ use std::{
     sync::Arc,
 };
 
-use cap_std::{ambient_authority, fs::Dir as CapDir};
+use cap_fs_ext::OpenOptionsSyncExt;
+use cap_std::{ambient_authority, fs::{Dir as CapDir, OpenOptions as CapOpenOptions}};
 use axum::{
     body::Bytes,
     extract::State,
@@ -1042,7 +1043,10 @@ fn resolve_source_reference(
             Some("path must be a relative source-root path without parent traversal or backslashes".into()),
         );
     }
-    let mut file = match source_dir.open(&link.path) {
+    let mut options = CapOpenOptions::new();
+    options.read(true);
+    options.nonblock(true);
+    let mut file = match source_dir.open_with(&link.path, &options) {
         Ok(file) => file,
         Err(error) => {
             let message = error.to_string();
