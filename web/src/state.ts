@@ -25,6 +25,7 @@ export const state = {
   pathResult: null as PathResult | null,
   spaceCompare: '',
   compareBase: '',
+  compareBaseObjectId: '',
   canvasTool: 'use' as CanvasTool,
   inspectorOpen: false,
   inspectorTab: 'overview' as InspectorTab,

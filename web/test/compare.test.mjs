@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows } from '../src/compare.ts';
+import { decideCompareBase, diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows } from '../src/compare.ts';
 import { checkStripMarkup } from '../src/views/compare-panel.ts';
 
 const target = { id: 'target:start-control', label: 'Start', kind: 'target' };
@@ -157,6 +157,40 @@ test('documentation never masks forward support regardless of edge order', () =>
     assert.equal(rows[0].support, 'confirmed', `order ${edges[0].type} first`);
     assert.equal(rows[0].relation, 'supportedBy');
   }
+});
+
+test('a compare base stays with its object and clears for a different object', () => {
+  const kept = decideCompareBase({
+    compareBase: 'v1',
+    boundObjectId: 'target:start',
+    selectedObjectId: 'target:start',
+    otherSnapshotIds: ['v1', 'v3'],
+  });
+  assert.equal(kept.result, 'applies');
+  assert.equal(kept.compareBase, 'v1');
+  assert.equal(kept.boundObjectId, 'target:start');
+
+  // The new object's id equals the previous snapshot id. Keeping "v1"
+  // would look like the reviewer chose that snapshot for this object.
+  const moved = decideCompareBase({
+    compareBase: 'v1',
+    boundObjectId: 'target:start',
+    selectedObjectId: 'v1',
+    otherSnapshotIds: ['v1', 'v3'],
+  });
+  assert.equal(moved.result, 'clearedForDifferentObject');
+  assert.equal(moved.compareBase, '');
+  assert.equal(moved.boundObjectId, 'v1');
+
+  const sameObjectLostBase = decideCompareBase({
+    compareBase: 'v1',
+    boundObjectId: 'target:start',
+    selectedObjectId: 'target:start',
+    otherSnapshotIds: ['v3'],
+  });
+  assert.equal(sameObjectLostBase.result, 'inactive');
+  assert.equal(sameObjectLostBase.compareBase, '');
+  assert.equal(sameObjectLostBase.boundObjectId, 'target:start');
 });
 
 test('confirmed documentation never hides a candidate support association', () => {
