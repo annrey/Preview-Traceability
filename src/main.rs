@@ -393,8 +393,103 @@ fn parse_output_format(args: &[std::ffi::OsString]) -> Result<(CliOutputFormat, 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Bundle {
-    schema_version: u64,
+    schema_version: Value,
     versions: Vec<Version>,
+}
+
+const CURRENT_BUNDLE_SCHEMA_VERSION: &str = "1.0.0";
+
+#[derive(Clone, Copy, Debug)]
+enum SchemaCompatibility {
+    LegacyV1,
+    Current,
+    CompatibleNewer,
+}
+
+impl SchemaCompatibility {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::LegacyV1 => "legacy-v1",
+            Self::Current => "current",
+            Self::CompatibleNewer => "compatible-newer",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SchemaAssessment {
+    input_version: String,
+    compatibility: SchemaCompatibility,
+}
+
+fn parse_release_semver(text: &str) -> Result<(u64, u64, u64), String> {
+    let (core, build) = match text.split_once('+') {
+        Some((core, build)) => (core, Some(build)),
+        None => (text, None),
+    };
+    if core.contains('-') {
+        return Err(format!("unsupported pre-release schemaVersion {text}"));
+    }
+    if let Some(build) = build {
+        let valid_build = !build.is_empty()
+            && build.split('.').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            });
+        if !valid_build {
+            return Err(format!("malformed schemaVersion {text}"));
+        }
+    }
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return Err(format!("malformed schemaVersion {text}"));
+    }
+    let mut numbers = [0_u64; 3];
+    for (index, part) in parts.iter().enumerate() {
+        if part.is_empty()
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return Err(format!("malformed schemaVersion {text}"));
+        }
+        numbers[index] = part.parse::<u64>().map_err(|_| format!("malformed schemaVersion {text}"))?;
+    }
+    Ok((numbers[0], numbers[1], numbers[2]))
+}
+
+fn assess_schema_version(schema_version: &Value) -> Result<SchemaAssessment, String> {
+    if let Some(integer) = schema_version.as_u64() {
+        let input_version = integer.to_string();
+        if integer == 1 {
+            return Ok(SchemaAssessment {
+                input_version,
+                compatibility: SchemaCompatibility::LegacyV1,
+            });
+        }
+        return Err(format!(
+            "unsupported schemaVersion {integer}; expected legacy integer 1 or release semver {CURRENT_BUNDLE_SCHEMA_VERSION}"
+        ));
+    }
+    let Some(text) = schema_version.as_str() else {
+        return Err("schemaVersion must be legacy integer 1 or a release semver string".into());
+    };
+    let input_version = text.to_owned();
+    let (major, minor, patch) = parse_release_semver(text)?;
+    if major != 1 {
+        return Err(format!(
+            "unsupported schemaVersion {text}; major {major} is not compatible with major 1"
+        ));
+    }
+    let current = parse_release_semver(CURRENT_BUNDLE_SCHEMA_VERSION).expect("current schema version is valid");
+    let compatibility = if (major, minor, patch) == current {
+        SchemaCompatibility::Current
+    } else {
+        SchemaCompatibility::CompatibleNewer
+    };
+    Ok(SchemaAssessment {
+        input_version,
+        compatibility,
+    })
 }
 
 #[derive(Deserialize, Serialize)]
@@ -762,14 +857,9 @@ impl Relation {
     }
 }
 
-fn validate(bytes: &[u8]) -> Result<(), String> {
+fn validate(bytes: &[u8]) -> Result<SchemaAssessment, String> {
     let bundle: Bundle = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if bundle.schema_version != 1 {
-        return Err(format!(
-            "unsupported schemaVersion {}; expected 1",
-            bundle.schema_version
-        ));
-    }
+    let assessment = assess_schema_version(&bundle.schema_version)?;
     if bundle.versions.is_empty() {
         return Err("bundle must contain at least one version".into());
     }
@@ -799,7 +889,7 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
             validate_edge(&version.id, index, edge, &nodes, &version_ids_all)?;
         }
     }
-    Ok(())
+    Ok(assessment)
 }
 
 /// Map of node id to kind for one version, rejecting blank or
@@ -2751,7 +2841,7 @@ mod tests {
     use super::{
         cli_success, envelope_error, envelope_success, inspect, parse_output_format, read_bundle, review,
         review_with_reproduction, select_bundle, sha256_hex, validate, BundleSelectionError, CliOutputFormat,
-        ReviewError, MAX_BUNDLE_BYTES,
+        ReviewError, SchemaCompatibility, MAX_BUNDLE_BYTES,
     };
 
     #[test]
@@ -3181,6 +3271,59 @@ mod tests {
     }
 
     #[test]
+    fn schema_version_assessment_distinguishes_legacy_current_and_compatible_newer() {
+        let bundle = |schema_version: serde_json::Value| serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": schema_version,
+            "versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]
+        })).unwrap();
+
+        let legacy = validate(&bundle(serde_json::json!(1))).unwrap();
+        assert!(matches!(legacy.compatibility, SchemaCompatibility::LegacyV1));
+        assert_eq!(legacy.input_version, "1");
+
+        let current = validate(&bundle(serde_json::json!("1.0.0"))).unwrap();
+        assert!(matches!(current.compatibility, SchemaCompatibility::Current));
+        assert_eq!(current.input_version, "1.0.0");
+
+        let newer = validate(&bundle(serde_json::json!("1.1.0"))).unwrap();
+        assert!(matches!(newer.compatibility, SchemaCompatibility::CompatibleNewer));
+        assert_eq!(newer.input_version, "1.1.0");
+    }
+
+    #[test]
+    fn schema_version_assessment_rejects_unsupported_and_prerelease_versions() {
+        let bundle = |schema_version: serde_json::Value| serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": schema_version,
+            "versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]
+        })).unwrap();
+
+        for version in [
+            serde_json::json!(2),
+            serde_json::json!("2.0.0"),
+            serde_json::json!("1.0"),
+            serde_json::json!("1.1.0-alpha"),
+        ] {
+            assert!(validate(&bundle(version)).is_err());
+        }
+    }
+
+    #[test]
+    fn schema_version_assessment_tolerates_unknown_additive_fields() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":"1.0.0",
+            "futureRootField":{"nested":true},
+            "versions":[{
+                "id":"v1","label":"Review",
+                "futureVersionField":1,
+                "nodes":[{"id":"c","label":"Component","kind":"component","futureNodeField":"x"}],
+                "edges":[]
+            }]
+        })).unwrap();
+        let assessment = validate(&bytes).unwrap();
+        assert!(matches!(assessment.compatibility, SchemaCompatibility::Current));
+    }
+
+    #[test]
     fn review_binds_finding_to_the_exported_bundle_bytes() {
         let bundle_json = serde_json::json!({"schemaVersion":1,"versions":[{
             "id":"v1","label":"Review","nodes":[
@@ -3318,7 +3461,7 @@ mod tests {
             ("action", "session", "recordedIn"),
             ("action", "agent", "performedBy"),
         ] {
-            assert_eq!(validate(&bundle(from, to, relation)), Ok(()), "{relation}");
+            assert!(validate(&bundle(from, to, relation)).is_ok(), "{relation}");
         }
         for (from, to, relation) in [
             ("action", "component", "documentedBy"),

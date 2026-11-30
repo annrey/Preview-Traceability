@@ -151,7 +151,7 @@ mod tests {
                      {"id":"service:logic","label":"Logic","kind":"service"}],
             "capture": value,
         }]});
-        super::super::validate(&serde_json::to_vec(&bundle).unwrap())
+        super::super::validate(&serde_json::to_vec(&bundle).unwrap()).map(|_| ())
     }
 
     #[test]
