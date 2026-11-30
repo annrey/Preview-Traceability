@@ -115,7 +115,7 @@ const USAGE: &str = "Usage:
   preview-provenance import claudecode <transcript.jsonl>
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json] [--bundle bundle.json --snapshot id]
-  preview-provenance scan <source-dir> [snapshot-id]
+  preview-provenance scan <source-dir> [snapshot-id] [--into <bundle.json>]
   preview-provenance cache-candidate-model [--cache-dir <dir>]
   preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
   preview-provenance check-mapping-proof <bundle.json> <snapshot-id> <object-id> [--finding <finding.json>]
@@ -2798,11 +2798,48 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             };
             Ok(cli_success("map-candidates", result, None))
         }
-        "scan" if args.len() == 2 || args.len() == 3 => {
+        "scan" if args.len() == 2 || args.len() == 3 || args.len() == 5 => {
             let root = PathBuf::from(&args[1]);
-            let snapshot = args.get(2).and_then(|value| value.to_str()).unwrap_or("scan");
-            let (bundle, warnings) = scan::scan_with_warnings(&root, snapshot).map_err(classified_operation_error)?;
-            let mut output = cli_success("scan", bundle, None);
+            let into = if args.len() == 5 {
+                if args[3].to_str() != Some("--into") {
+                    return Err(usage_error());
+                }
+                Some(PathBuf::from(&args[4]))
+            } else {
+                None
+            };
+            let snapshot = if args.len() >= 3 {
+                args[2].to_str().ok_or_else(|| invalid_input("snapshot id must be valid UTF-8"))?
+            } else {
+                "scan"
+            };
+            let (scanned, warnings) = scan::scan_with_warnings(&root, snapshot).map_err(classified_operation_error)?;
+            let (result, warnings) = if let Some(path) = into.as_deref() {
+                let bytes = read_bundle_cli(path)?;
+                validate(&bytes).map_err(|error| invalid_bundle(format!("invalid project bundle: {error}")))?;
+                let mut bundle: Value = serde_json::from_slice(&bytes).map_err(|error| invalid_bundle(error.to_string()))?;
+                let report = scan::append_scanned_snapshot(&mut bundle, &scanned).map_err(|error| {
+                    if error.starts_with("conflict:") {
+                        cli_error("conflict", error.trim_start_matches("conflict: ").to_string())
+                    } else {
+                        classified_operation_error(error)
+                    }
+                })?;
+                let written = serde_json::to_vec_pretty(&bundle)?;
+                validate(&written).map_err(|error| operation_failed(format!("iterated bundle is invalid: {error}")))?;
+                write_file_atomic(path, &written).map_err(write_failed)?;
+                (serde_json::json!({
+                    "status": "appended",
+                    "outputPath": path.display().to_string(),
+                    "snapshot": snapshot,
+                    "previousSnapshot": report.previous_snapshot,
+                    "carriedConfirmed": report.carried_confirmed,
+                    "freshEdges": report.fresh_edges,
+                }), warnings)
+            } else {
+                (scanned, warnings)
+            };
+            let mut output = cli_success("scan", result, None);
             output.warnings = warnings;
             Ok(output)
         }

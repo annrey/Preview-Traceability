@@ -2396,9 +2396,134 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
     ))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct AppendedScan {
+    pub previous_snapshot: Option<String>,
+    pub carried_confirmed: usize,
+    pub fresh_edges: usize,
+}
+
+/// Append one scanned snapshot to an existing bundle. A confirmed edge from
+/// the latest snapshot is copied when the same endpoints and type appear
+/// again. The earlier snapshot is not rewritten. A new edge stays
+/// unconfirmed, and a stale or unresolved decision is not carried forward.
+pub fn append_scanned_snapshot(bundle: &mut Value, scanned: &Value) -> Result<AppendedScan, String> {
+    let new_version = scanned
+        .get("versions")
+        .and_then(Value::as_array)
+        .and_then(|versions| versions.first())
+        .cloned()
+        .ok_or("scanned bundle has no snapshot")?;
+    let new_id = new_version
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("scanned snapshot id must be a string")?
+        .to_string();
+    if new_id.trim().is_empty() || new_id.chars().count() > 128 {
+        return Err(format!("snapshot id {new_id:?} must contain 1 to 128 characters"));
+    }
+    let versions = bundle
+        .get_mut("versions")
+        .and_then(Value::as_array_mut)
+        .ok_or("bundle versions must be an array")?;
+    if versions.iter().any(|version| version["id"].as_str() == Some(new_id.as_str())) {
+        return Err(format!("conflict: snapshot {new_id} already exists"));
+    }
+    let previous = versions.last().cloned();
+    let previous_snapshot = previous.as_ref().and_then(|version| version["id"].as_str().map(str::to_string));
+    let mut carried_confirmed = 0usize;
+    let mut fresh_edges = 0usize;
+    let mut version = new_version;
+    if let Some(previous) = previous {
+        let mut confirmed = BTreeMap::<(String, String, String), Value>::new();
+        if let Some(edges) = previous.get("edges").and_then(Value::as_array) {
+            for edge in edges {
+                if edge.get("confirmation").and_then(|confirmation| confirmation.get("state")).and_then(Value::as_str) != Some("confirmed") {
+                    continue;
+                }
+                let Some(key) = edge_key(edge) else { continue };
+                confirmed.insert(key, edge["confirmation"].clone());
+            }
+        }
+        if let Some(edges) = version.get_mut("edges").and_then(Value::as_array_mut) {
+            for edge in edges.iter_mut() {
+                let Some(key) = edge_key(edge) else {
+                    fresh_edges += 1;
+                    continue;
+                };
+                if let Some(confirmation) = confirmed.get(&key) {
+                    edge["confirmation"] = confirmation.clone();
+                    carried_confirmed += 1;
+                } else {
+                    fresh_edges += 1;
+                }
+            }
+        }
+    } else if let Some(edges) = version.get("edges").and_then(Value::as_array) {
+        fresh_edges = edges.len();
+    }
+    versions.push(version);
+    Ok(AppendedScan { previous_snapshot, carried_confirmed, fresh_edges })
+}
+
+fn edge_key(edge: &Value) -> Option<(String, String, String)> {
+    Some((
+        edge.get("from")?.as_str()?.to_string(),
+        edge.get("to")?.as_str()?.to_string(),
+        edge.get("type")?.as_str()?.to_string(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmed_edge_carries_into_the_next_scan_and_a_new_edge_stays_unconfirmed() {
+        let mut bundle = json!({
+            "schemaVersion": "1.0.0",
+            "versions": [{
+                "id": "first",
+                "label": "first",
+                "nodes": [
+                    {"id": "module:a.ts", "label": "a", "kind": "service"},
+                    {"id": "module:b.ts", "label": "b", "kind": "service"}
+                ],
+                "edges": [
+                    {"from": "module:a.ts", "to": "module:b.ts", "type": "dependsOn", "inferred": true, "confirmation": {"state": "confirmed", "sinceVersion": "first", "note": "reviewed"}},
+                    {"from": "module:b.ts", "to": "module:a.ts", "type": "dependsOn", "inferred": true, "confirmation": {"state": "stale", "sinceVersion": "first"}}
+                ]
+            }]
+        });
+        let before = bundle["versions"][0].clone();
+        let scanned = json!({
+            "schemaVersion": "1.0.0",
+            "versions": [{
+                "id": "second",
+                "label": "Scanned draft — all links unconfirmed",
+                "nodes": [
+                    {"id": "module:a.ts", "label": "a", "kind": "service"},
+                    {"id": "module:b.ts", "label": "b", "kind": "service"},
+                    {"id": "module:c.ts", "label": "c", "kind": "service"}
+                ],
+                "edges": [
+                    {"from": "module:a.ts", "to": "module:b.ts", "type": "dependsOn", "inferred": true},
+                    {"from": "module:a.ts", "to": "module:c.ts", "type": "dependsOn", "inferred": true}
+                ]
+            }]
+        });
+        let report = append_scanned_snapshot(&mut bundle, &scanned).unwrap();
+        assert_eq!(report.previous_snapshot.as_deref(), Some("first"));
+        assert_eq!(report.carried_confirmed, 1);
+        assert_eq!(report.fresh_edges, 1);
+        assert_eq!(bundle["versions"][0], before);
+        let edges = bundle["versions"][1]["edges"].as_array().unwrap();
+        assert_eq!(edges[0]["confirmation"]["state"], "confirmed");
+        assert_eq!(edges[0]["confirmation"]["sinceVersion"], "first");
+        assert_eq!(edges[0]["inferred"], true);
+        assert!(edges[1].get("confirmation").is_none());
+        assert!(append_scanned_snapshot(&mut bundle, &scanned).unwrap_err().starts_with("conflict:"));
+    }
 
     #[test]
     fn extracts_relative_imports_only() {
