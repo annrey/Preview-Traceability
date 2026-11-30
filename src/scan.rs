@@ -1136,13 +1136,16 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
 
     let mut relatives: BTreeMap<PathBuf, String> = BTreeMap::new();
     for file in &files {
-        let relative = file
-            .strip_prefix(root)
-            .map_err(|e| e.to_string())?
-            .to_str()
-            .ok_or("non-UTF-8 path")?
-            .to_string();
-        relatives.insert(file.clone(), relative);
+        let relative_path = file.strip_prefix(root).map_err(|e| e.to_string())?;
+        let mut parts = Vec::new();
+        for component in relative_path.components() {
+            match component {
+                Component::Normal(part) => parts.push(part.to_str().ok_or("non-UTF-8 path")?.to_string()),
+                Component::CurDir => {}
+                _ => return Err("scanned relative path contains an unsupported component".into()),
+            }
+        }
+        relatives.insert(file.clone(), parts.join("/"));
     }
 
     let valid_symbol = |symbol: &str| {
