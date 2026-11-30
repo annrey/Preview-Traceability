@@ -2,6 +2,7 @@ import { receiptForRun, type RunReceipt } from '../assembly';
 import { type FindingAnchor, type FindingInput, createFinding, serializeFinding } from '../finding';
 import { listFindings, loadFinding, saveFinding, type LaterReproduction, type SavedFinding } from '../finding-store';
 import { nodeCaption } from '../graph';
+import { appendEvent, queueState, readEvents, type QaEvent } from '../qa-events';
 import { esc } from '../inspector';
 import { type Bundle, state } from '../state';
 import { currentRun, findingEditor, setInspectorTab, ui } from '../shell';
@@ -172,15 +173,23 @@ export function renderFinding() {
   const renderSaved = async () => {
     try {
       const items = await listFindings();
+      const filter = state.previewMode === 'archived-finding' ? 'all' : (localStorage.getItem('preview-qa-filter') ?? 'all');
+      const visible = items.filter(meta => {
+        if (filter === 'all' || meta.damaged || !meta.bundleDigest) return true;
+        try { return queueState(readEvents(localStorage, meta.findingId, meta.bundleDigest)) === filter; }
+        catch { return true; } // Never hide damaged or mismatched evidence.
+      });
       savedSection.innerHTML = items.length === 0
         ? '<p class="muted">No findings stored in this workbench yet.</p>'
-        : `<p class="muted">${items.length} stored finding(s). Persistence is not verification of their claims.</p>` +
-          items.map(meta => meta.damaged
+        : `<label>QA queue <select class="qa-filter"><option value="all">All findings</option><option value="awaiting">Awaiting retest</option><option value="failed">Retest failed</option><option value="missing">Evidence missing</option></select></label><p class="muted">${visible.length} shown. Browser-local QA events are separate from the finding store.</p>` +
+          visible.map(meta => meta.damaged
             ? `<div class="saved-finding-damaged"><strong>Stored finding cannot be read</strong><code>${esc(meta.findingId)}</code></div>`
             : `<button type="button" class="saved-finding-row" data-id="${esc(meta.findingId)}">
             <strong>${esc(meta.title ?? '(untitled)')}</strong>
             <code>${esc(meta.snapshotId)} / ${esc(meta.objectId)}</code>
           </button>`).join('');
+      const filterControl = savedSection.querySelector<HTMLSelectElement>('.qa-filter');
+      if (filterControl) { filterControl.value = filter; filterControl.onchange = () => { localStorage.setItem('preview-qa-filter', filterControl.value); void renderSaved(); }; }
       savedSection.querySelectorAll<HTMLButtonElement>('.saved-finding-row').forEach(row => {
         row.onclick = async () => {
           try {
@@ -195,6 +204,7 @@ export function renderFinding() {
               <p><em>Reproduction:</em> ${esc(String(claims.reproduction ?? ''))}</p>
               <p><em>Expected:</em> ${esc(String(claims.expected ?? ''))}</p>
               <p><em>Actual:</em> ${esc(String(claims.actual ?? ''))}</p>
+              <section class="qa-card" aria-label="QA field card"></section>
               ${runtimeEvidenceHtml(saved)}
               <section class="later-reproduction-panel"><h4>Later reproduction</h4>${laterReproductionHtml(saved.laterReproduction)}</section>
               <p><label>Compare stored reproduction ID <input class="reproduction-id-input" spellcheck="false" placeholder="64 hex characters"></label>
@@ -205,6 +215,42 @@ export function renderFinding() {
                 : `<p class="muted">${saved.meta.originalBundleAvailable ? 'This finding was not bound to exact bundle bytes when exported, so the archive is not a verified original.' : 'Original bundle unavailable — the exact object cannot be reopened.'}</p>`}
             </div>`);
             const detail = row.nextElementSibling;
+            const qa = detail?.querySelector<HTMLElement>('.qa-card');
+            const findingId = row.dataset.id!;
+            const bundleDigest = saved.meta.bundleDigest ?? '';
+            const showQa = () => {
+              if (!qa) return;
+              try {
+                const events = readEvents(localStorage, findingId, bundleDigest);
+                const sameArchive = state.previewMode === 'archived-finding' && state.bundleSha256 === bundleDigest
+                  && new URLSearchParams(window.location.search).get('finding') === findingId;
+                qa.innerHTML = `<h4>QA field card</h4><p>Queue: ${esc(queueState(events))}. Digest identifies bytes, not execution.</p>
+                  <ol>${events.map(e => `<li>${esc(e.createdAt)} · ${esc(e.kind)} · candidate <code>${esc(e.candidateSnapshotId)}</code>${e.kind === 'retest' ? ` · ${esc(e.outcome)} · ${esc(e.source)} · ${esc(e.scope)} · evidence: ${esc(e.evidence || 'not supplied')}` : ''}</li>`).join('')}</ol>
+                  ${sameArchive ? `<label>Candidate snapshot <select class="qa-candidate">${state.bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.id)}</option>`).join('')}</select></label>
+                    <button type="button" class="qa-link">Record candidate</button>
+                    <label>Outcome <select class="qa-outcome"><option>not-run</option><option>blocked</option><option>pass</option><option>fail</option></select></label>
+                    <label>Source <select class="qa-source"><option>later-retest</option><option>fixture-simulation</option><option>original-observation</option></select></label>
+                    <label>Scope <input class="qa-scope" maxlength="2000"></label><label>Evidence pointer (optional) <input class="qa-evidence" maxlength="2000"></label>
+                    <button type="button" class="qa-retest">Record receipt</button><p class="muted">For comparison use Overview → Before / After. A receipt is supplied evidence, not an automatic QA pass or closure.</p>`
+                    : '<p>Open the exact original object before recording a candidate or receipt.</p>'}<p class="qa-status" role="status"></p>`;
+                const write = (kind: 'link' | 'retest') => {
+                  try {
+                    const candidateSnapshotId = qa.querySelector<HTMLSelectElement>('.qa-candidate')!.value;
+                    const base = { schemaVersion: 1 as const, id: crypto.randomUUID(), findingId, bundleDigest, createdAt: new Date().toISOString(), candidateSnapshotId };
+                    const event: QaEvent = kind === 'link' ? { ...base, kind } : { ...base, kind,
+                      outcome: qa.querySelector<HTMLSelectElement>('.qa-outcome')!.value as 'not-run' | 'blocked' | 'pass' | 'fail',
+                      source: qa.querySelector<HTMLSelectElement>('.qa-source')!.value as 'original-observation' | 'later-retest' | 'fixture-simulation',
+                      scope: qa.querySelector<HTMLInputElement>('.qa-scope')!.value,
+                      evidence: qa.querySelector<HTMLInputElement>('.qa-evidence')!.value };
+                    if (kind === 'retest' && [...events].reverse().find(e => e.kind === 'link')?.candidateSnapshotId !== candidateSnapshotId) throw new Error('Record this candidate first.');
+                    appendEvent(localStorage, event); showQa();
+                  } catch (error) { qa.querySelector<HTMLElement>('.qa-status')!.textContent = String(error); }
+                };
+                qa.querySelector<HTMLButtonElement>('.qa-link')?.addEventListener('click', () => write('link'));
+                qa.querySelector<HTMLButtonElement>('.qa-retest')?.addEventListener('click', () => write('retest'));
+              } catch (error) { qa.textContent = `QA events unavailable: ${String(error)}`; }
+            };
+            showQa();
             detail?.querySelector<HTMLButtonElement>('.compare-later-reproduction')?.addEventListener('click', async () => {
               const input = detail.querySelector<HTMLInputElement>('.reproduction-id-input');
               const panel = detail.querySelector<HTMLElement>('.later-reproduction-panel');
