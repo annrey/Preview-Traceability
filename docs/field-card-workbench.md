@@ -146,7 +146,7 @@ The views are readings of one anchor. Jumping changes the presentation. It does 
 | --- | --- | --- | --- |
 | Design | Play: the sidebar, the character, the pose, the camera | The rule the design allows, still unlit unless a run was imported | The visible object and the revision |
 | Engineering | Rules and code for that object | The preview at the same viewpoint or action time | A source location is not an executed call. An inferred edge stays inferred. |
-| QA | Reproduction and acceptance | The failed step's preview, then the paired new version and its separate retest | Original run, later retest, and simulation keep their labels |
+| QA | Reproduction and acceptance | On the first card: the original observation, the paired new version, and the retest, each under its own label. After a user-selected trace exists: the failed step, then back to that same preview | Original run, later retest, and simulation keep their labels |
 | Agent | The same entry the person used | `review` of that anchor, then the same three answers | No causation from a direct link. No "verified" that merges the three readings. |
 
 Closing the inspector does not clear the selection. A frame-only note, with no stable object, stays labeled as unmapped. Use remains unavailable for an imported artifact. The card does not execute the sidebar, the route, or the landing.
@@ -168,11 +168,14 @@ The RPD's object-centered section already says the intended behavior. A later RP
 
 ## Outside the first slice
 
-The first slice, when it is built, is one 2D field card and the two synthetic cases above. The following stay outside it:
+The first prototype, when a later change builds it, is one 2D field card and the two synthetic cases. This document does not build it. On that card, a retest is a labeled record that was already supplied, or an explicit gap. The card does not replay a trace to produce that label.
 
-- This plan's own implementation, including any fixture, schema field, or UI.
+The following stay outside that prototype:
+
 - A 3D overview, a character rig, a collision volume, or a saved-camera scene.
-- An execution overlay, a trace import, and a board of cards.
+- A Blueprint or StateTree execution overlay.
+- Reading a user-selected trace and jumping from its failed step. That is the Playwright slice, after the card exists.
+- An AppFlowy-style board.
 - Source editing, flow execution, hooks, and background collection.
 - Pairing revisions by label, confirming a link by suggestion, or filling a missing retest with a simulation.
 - Any use of a private project, including its screenshots, store, or agent sessions, as repository material.
