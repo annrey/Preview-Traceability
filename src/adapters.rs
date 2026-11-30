@@ -12,7 +12,7 @@
 //! duplicates.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt,
     fs,
     path::{Path, PathBuf},
@@ -1608,12 +1608,51 @@ fn record_id(format: &str, line: u64, raw: &str, salt: &str) -> String {
     format!("rec:{}", &hex[..16])
 }
 
+pub(super) struct TargetSnapshot {
+    snapshot: String,
+    object_ids: BTreeSet<String>,
+}
+
+fn load_target_snapshot(path: &Path, snapshot: &str) -> Result<TargetSnapshot, ImportError> {
+    let size = fs::metadata(path)
+        .map_err(|e| fail(format!("could not read {}: {e}", path.display())))?
+        .len();
+    if size > crate::MAX_BUNDLE_BYTES {
+        return Err(fail(format!(
+            "target bundle {} is over the {}-byte limit",
+            path.display(),
+            crate::MAX_BUNDLE_BYTES
+        )));
+    }
+    let bytes = fs::read(path).map_err(|e| fail(format!("could not read {}: {e}", path.display())))?;
+    crate::validate(&bytes).map_err(|error| fail(format!("invalid target bundle {}: {error}", path.display())))?;
+    let bundle: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| fail(format!("invalid target bundle {}: {e}", path.display())))?;
+    let version = bundle
+        .get("versions")
+        .and_then(Value::as_array)
+        .and_then(|versions| versions.iter().find(|version| version.get("id").and_then(Value::as_str) == Some(snapshot)))
+        .ok_or_else(|| fail(format!("target snapshot {snapshot:?} not found in {}", path.display())))?;
+    let object_ids = version
+        .get("nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|node| node.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    Ok(TargetSnapshot {
+        snapshot: snapshot.to_owned(),
+        object_ids,
+    })
+}
+
 /// Import one user-selected file into an evidence record report.
 /// `map_path` is an optional sidecar of record/native/line keys to object ids.
-pub(super) fn import(
+fn import_with_target(
     format_name: &str,
     file: &Path,
     map_path: Option<&Path>,
+    target: Option<&TargetSnapshot>,
 ) -> Result<ImportReport, ImportError> {
     let format = match format_name {
         "codex" => InputFormat::CodexExec,
@@ -1671,6 +1710,7 @@ pub(super) fn import(
                 })
                 .collect::<Vec<_>>();
             let mapping = if let Some(winner) = candidates.first().cloned() {
+                let winner_object = winner.object_id.clone();
                 let conflicts = candidates
                     .iter()
                     .skip(1)
@@ -1678,14 +1718,24 @@ pub(super) fn import(
                     .cloned()
                     .collect();
                 Some(ImportMapping {
-                    object_id: winner.object_id.clone(),
+                    object_id: winner_object.clone(),
                     basis: winner,
                     conflicts,
                     candidates,
-                    target: MappingTarget {
-                        status: "unverified",
-                        snapshot: None,
-                    },
+                    target: target.map_or(
+                        MappingTarget {
+                            status: "unverified",
+                            snapshot: None,
+                        },
+                        |target| MappingTarget {
+                            status: if target.object_ids.contains(&winner_object) {
+                                "present"
+                            } else {
+                                "missing"
+                            },
+                            snapshot: Some(target.snapshot.clone()),
+                        },
+                    ),
                     confirmation: "unconfirmed",
                 })
             } else {
@@ -1730,25 +1780,42 @@ pub(super) fn import(
     })
 }
 
+pub(super) fn import(
+    format_name: &str,
+    file: &Path,
+    map_path: Option<&Path>,
+) -> Result<ImportReport, ImportError> {
+    import_with_target(format_name, file, map_path, None)
+}
+
 // --- CLI ------------------------------------------------------------------
 
-/// `preview-provenance import <provider> [format] <file> [--map sidecar.json]`
+/// `preview-provenance import <provider> [format] <file> [--map sidecar.json] [--bundle bundle.json --snapshot id]`
 pub(super) fn run(args: &[std::ffi::OsString]) -> Result<ImportReport, ImportError> {
     let mut positional: Vec<String> = Vec::new();
     let mut map_path: Option<PathBuf> = None;
+    let mut bundle_path: Option<PathBuf> = None;
+    let mut snapshot: Option<String> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let arg = arg.to_str().ok_or_else(|| fail("import arguments must be UTF-8"))?;
-        if arg == "--map" {
-            let value = iter
-                .next()
+        let mut value = |flag: &str| {
+            iter.next()
                 .and_then(|v| v.to_str())
-                .ok_or_else(|| fail("--map expects a sidecar JSON path"))?;
-            map_path = Some(PathBuf::from(value));
-        } else {
-            positional.push(arg.to_owned());
+                .map(str::to_owned)
+                .ok_or_else(|| fail(format!("{flag} expects a value")))
+        };
+        match arg {
+            "--map" => map_path = Some(PathBuf::from(value("--map")?)),
+            "--bundle" => bundle_path = Some(PathBuf::from(value("--bundle")?)),
+            "--snapshot" => snapshot = Some(value("--snapshot")?),
+            _ => positional.push(arg.to_owned()),
         }
     }
+    if bundle_path.is_some() != snapshot.is_some() {
+        return Err(fail("--bundle and --snapshot must be supplied together"));
+    }
+    let usage = "usage: import codex <run.jsonl> | import opencode export <session.json> | import opencode run <run.jsonl> | import claudecode <transcript.jsonl> | import devin <session.json|session.jsonl> [--map sidecar.json] [--bundle bundle.json --snapshot id]";
     let (format, file) = match positional.as_slice() {
         [provider, file] if provider == "codex" => ("codex", file.as_str()),
         [provider, file] if provider == "claudecode" => ("claudecode", file.as_str()),
@@ -1756,13 +1823,13 @@ pub(super) fn run(args: &[std::ffi::OsString]) -> Result<ImportReport, ImportErr
         [provider, format, file] if provider == "opencode" && (format == "export" || format == "run") => {
             (if format == "export" { "opencode-export" } else { "opencode-run" }, file.as_str())
         }
-        _ => {
-            return Err(fail(
-                "usage: import codex <run.jsonl> | import opencode export <session.json> | import opencode run <run.jsonl> | import claudecode <transcript.jsonl> | import devin <session.json|session.jsonl> [--map sidecar.json]",
-            ))
-        }
+        _ => return Err(fail(usage)),
     };
-    import(format, Path::new(file), map_path.as_deref())
+    let target = match (bundle_path, snapshot) {
+        (Some(path), Some(snapshot)) => Some(load_target_snapshot(&path, &snapshot)?),
+        _ => None,
+    };
+    import_with_target(format, Path::new(file), map_path.as_deref(), target.as_ref())
 }
 
 #[cfg(test)]
@@ -1882,6 +1949,82 @@ mod tests {
         assert!(json.contains("\"objectId\":\"target:review-draft\""));
         let unmapped = initial.records.iter().find(|r| r.id != original.id).unwrap();
         assert!(!serde_json::to_string(unmapped).unwrap().contains("\"mapping\""));
+    }
+
+    #[test]
+    fn target_snapshot_reports_present_missing_and_unconfirmed() {
+        let initial = report("codex", "codex-exec.jsonl", None);
+        let original = initial.records.first().unwrap();
+        let write_sidecar = |object: &str| {
+            let sidecar = std::env::temp_dir().join(format!(
+                "preview-traceability-target-{}-{}.json",
+                std::process::id(),
+                object.replace(':', "-")
+            ));
+            fs::write(
+                &sidecar,
+                format!(
+                    r#"{{"schemaVersion":1,"map":{{"{}":"{object}"}}}}"#,
+                    original.id
+                ),
+            )
+            .unwrap();
+            sidecar
+        };
+        let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/captured-orders.bundle.json");
+        let target = load_target_snapshot(&bundle, "captured-orders-v1").unwrap();
+
+        let present_sidecar = write_sidecar("target:review-draft");
+        let present = import_with_target(
+            "codex",
+            &fixture("codex-exec.jsonl"),
+            Some(&present_sidecar),
+            Some(&target),
+        )
+        .unwrap();
+        let mapping = present.records[0].mapping.as_ref().unwrap();
+        assert_eq!(mapping.target.status, "present");
+        assert_eq!(mapping.target.snapshot.as_deref(), Some("captured-orders-v1"));
+        assert_eq!(mapping.confirmation, "unconfirmed");
+
+        let missing_sidecar = write_sidecar("target:missing");
+        let missing = import_with_target(
+            "codex",
+            &fixture("codex-exec.jsonl"),
+            Some(&missing_sidecar),
+            Some(&target),
+        )
+        .unwrap();
+        let mapping = missing.records[0].mapping.as_ref().unwrap();
+        assert_eq!(mapping.object_id, "target:missing");
+        assert_eq!(mapping.target.status, "missing");
+        assert_eq!(mapping.confirmation, "unconfirmed");
+        assert!(load_target_snapshot(&bundle, "missing-snapshot").is_err());
+        let _ = fs::remove_file(present_sidecar);
+        let _ = fs::remove_file(missing_sidecar);
+    }
+
+    #[test]
+    fn target_snapshot_cli_flags_are_required_as_a_pair() {
+        let file = fixture("codex-exec.jsonl");
+        let args = |tail: &[&str]| {
+            let mut out = vec![
+                std::ffi::OsString::from("codex"),
+                std::ffi::OsString::from(&file),
+            ];
+            out.extend(tail.iter().map(std::ffi::OsString::from));
+            out
+        };
+        let error = match run(&args(&["--bundle", "examples/captured-orders.bundle.json"])) {
+            Ok(_) => panic!("bundle without snapshot must fail"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("--bundle and --snapshot must be supplied together"));
+        let error = match run(&args(&["--snapshot", "captured-orders-v1"])) {
+            Ok(_) => panic!("snapshot without bundle must fail"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("--bundle and --snapshot must be supplied together"));
     }
 
     #[test]
