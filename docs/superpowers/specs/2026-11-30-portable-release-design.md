@@ -24,7 +24,8 @@ This slice does not claim the whole V5 gate. It establishes the minimum portabil
 ## Evidence required
 
 - a packaged release/debug binary launched outside the source checkout serves `/` from the copied built `web/dist` (including a built `/assets/...` script reference), not the checkout path or unbuilt source HTML;
-- `GET /api/bundle` returns HTTP 200, the exact synthetic demo bundle digest, and the expected mode header;
+- the no-argument launch reads the packaged `examples/demo.bundle.json` rather than the checkout copy;
+- `GET /api/bundle` returns HTTP 200, the exact synthetic demo bundle digest, and the `assembly-demo` mode header;
 - posting `examples/demo.finding.json` returns `status: "saved"` and a stable finding ID;
 - after killing and restarting the same binary with the same `PREVIEW_TRACEABILITY_HOME`, `GET /api/findings/{id}` returns the same finding with original bundle availability visible;
 - removing the adjacent `web/dist` makes startup fail with `error.code: "assets_unavailable"` rather than silently serving a broken UI;

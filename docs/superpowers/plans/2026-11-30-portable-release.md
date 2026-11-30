@@ -225,14 +225,14 @@ git commit -m "add portable package script"
 
 Implement `tests/portable-release-smoke.mjs` with these named checks:
 
-- `outsideCheckoutLaunch`: copy the package directory with `fs.cpSync(..., { recursive: true })` into `fs.mkdtempSync(join(os.tmpdir(), 'preview-portable-'))`; run the copied binary from that copy.
-- `frontendAssetReadback`: `GET /` returns 200 and HTML containing `<div id="app">`.
-- `bundleReadback`: `GET /api/bundle` returns 200, header `x-bundle-sha256` equal to the SHA-256 of the copied `examples/demo.bundle.json`, and `x-preview-mode: read-only` when serving the copied explicit bundle path.
+- `outsideCheckoutLaunch`: copy the package directory with `fs.cpSync(..., { recursive: true })` into `fs.mkdtempSync(join(os.tmpdir(), 'preview-portable-'))`; run the copied binary from that copy with no CLI arguments, so the default demo path is part of the evidence.
+- `frontendAssetReadback`: `GET /` returns 200, the HTML contains `<div id="app">`, does not reference `/src/main.ts`, and contains a built script reference matching `/src="(\/assets\/[^"]+\.js)"/`; fetch that referenced asset and expect HTTP 200 with JavaScript content.
+- `bundleReadback`: `GET /api/bundle` returns 200, header `x-bundle-sha256` equal to the SHA-256 of the copied `examples/demo.bundle.json`, and `x-preview-mode: assembly-demo` for the packaged no-argument launch.
 - `findingSave`: POST the copied `examples/demo.finding.json` as `application/json`; expect `status: "saved"` and a 64-hex `findingId`.
 - `restartReadback`: kill the first process, start the same copied binary again with the same `PREVIEW_TRACEABILITY_HOME`, then `GET /api/findings/{findingId}`; expect the same finding anchor and `meta.originalBundleAvailable: true`.
 - `missingAssetsFailClosed`: copy the package, delete its `web/dist`, run the binary, expect exit status 1 and JSON envelope `error.code: "assets_unavailable"`.
 
-Set `PREVIEW_TRACEABILITY_HOME` to a separate temporary directory and choose a free loopback port through `PORT`. Parse the first stdout JSON line for `result.url`; fail if it does not arrive within 10 seconds. Always kill child processes in `finally`.
+Set `PREVIEW_TRACEABILITY_HOME` to a separate temporary directory and choose a free loopback port through `PORT`. Because the CLI envelope is pretty-printed multiline JSON, the readiness helper must accumulate stdout after each chunk and retry `JSON.parse(buffer)` until the complete envelope parses, then read `result.url`; fail if no complete envelope arrives within 10 seconds. Always kill child processes in `finally`.
 
 - [ ] **Step 2: Run smoke to verify initial failure before implementation wiring**
 
