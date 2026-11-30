@@ -100,6 +100,7 @@ mod scan;
 
 const USAGE: &str = "Usage:
   preview-provenance validate <bundle.json>
+  preview-provenance migrate <input-bundle.json> <output-bundle.json>
   preview-provenance inspect <bundle.json> <version-id> <object-id>
   preview-provenance index <bundle.json> <snapshot-id> [query]
   preview-provenance impact <bundle.json> <snapshot-id> <object-id>
@@ -264,6 +265,17 @@ fn classified_operation_error(error: impl fmt::Display) -> CliError {
         _ => "operation_failed",
     };
     cli_error(code, message)
+}
+
+fn migrate_cli_error(error: impl fmt::Display) -> CliError {
+    let message = error.to_string();
+    if message.starts_with("invalid bundle") {
+        invalid_bundle(message)
+    } else if message.starts_with("bundle schemaVersion is already semver") {
+        invalid_input(message)
+    } else {
+        operation_failed(message)
+    }
 }
 
 fn import_cli_error(error: impl fmt::Display) -> CliError {
@@ -855,6 +867,23 @@ impl Relation {
             _ => true,
         }
     }
+}
+
+fn migrate_bundle_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    findings::reject_duplicate_object_keys(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    validate(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    let mut bundle: Value = serde_json::from_slice(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    let schema_version = bundle.get("schemaVersion").cloned().ok_or("invalid bundle: missing schemaVersion")?;
+    if schema_version.as_u64() != Some(1) {
+        if schema_version.is_string() {
+            return Err("bundle schemaVersion is already semver; migration is only needed for legacy integer 1".into());
+        }
+        return Err("invalid bundle: unsupported schemaVersion".into());
+    }
+    bundle["schemaVersion"] = Value::String(CURRENT_BUNDLE_SCHEMA_VERSION.into());
+    let migrated = serde_json::to_vec_pretty(&bundle).map_err(|error| format!("could not serialize migrated bundle: {error}"))?;
+    validate(&migrated).map_err(|error| format!("migration produced an invalid bundle: {error}"))?;
+    Ok(migrated)
 }
 
 fn validate(bytes: &[u8]) -> Result<SchemaAssessment, String> {
@@ -2033,6 +2062,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    std::io::Write::write_all(&mut file, bytes)
+}
+
 fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let tmp = target.with_extension(format!("write-{}-tmp", std::process::id()));
@@ -2272,6 +2306,26 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
 fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError> {
     let command = args.first().and_then(|arg| arg.to_str()).ok_or_else(usage_error)?;
     match command {
+        "migrate" if args.len() == 3 => {
+            let input_path = Path::new(&args[1]);
+            let output_path = Path::new(&args[2]);
+            let bytes = read_bundle_cli(input_path)?;
+            let migrated = migrate_bundle_bytes(&bytes).map_err(migrate_cli_error)?;
+            write_new_file(output_path, &migrated).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    cli_error("conflict", format!("output bundle already exists: {}", output_path.display()))
+                } else {
+                    write_failed(error)
+                }
+            })?;
+            Ok(cli_success("migrate", serde_json::json!({
+                "status":"migrated",
+                "inputPath":input_path.display().to_string(),
+                "outputPath":output_path.display().to_string(),
+                "fromVersion":"1",
+                "toVersion":CURRENT_BUNDLE_SCHEMA_VERSION,
+            }), Some(format!("Migrated bundle schemaVersion 1 -> {CURRENT_BUNDLE_SCHEMA_VERSION}"))))
+        }
         "validate" if args.len() == 2 => {
             let bytes = read_bundle_cli(Path::new(&args[1]))?;
             let assessment = validate(&bytes).map_err(|error| invalid_bundle(format!("invalid bundle: {error}")))?;
@@ -2453,7 +2507,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some("serve"), [_]) | (None, []) => Some((root.join("examples/demo.bundle.json"), "assembly-demo")),
         (Some("serve"), [_, path]) => Some((PathBuf::from(path), "read-only")),
         (Some(command), _) if command.starts_with('-') => None,
-        (Some("validate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
+        (Some("validate" | "migrate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
         (Some(_), [_]) => args.first().map(|path| (PathBuf::from(path), "read-only")),
         _ => None,
     };
@@ -2848,7 +2902,7 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::{
-        cli_success, envelope_error, envelope_success, inspect, parse_output_format, read_bundle, review,
+        cli_success, envelope_error, envelope_success, inspect, migrate_bundle_bytes, parse_output_format, read_bundle, review,
         review_with_reproduction, select_bundle, sha256_hex, validate, BundleSelectionError, CliOutputFormat,
         ReviewError, SchemaCompatibility, MAX_BUNDLE_BYTES,
     };
@@ -3330,6 +3384,39 @@ mod tests {
         })).unwrap();
         let assessment = validate(&bytes).unwrap();
         assert!(matches!(assessment.compatibility, SchemaCompatibility::Current));
+    }
+
+    #[test]
+    fn migrate_bundle_rewrites_legacy_marker_and_preserves_unknown_fields() {
+        let input = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1,
+            "futureRootField":{"kept":true},
+            "versions":[{
+                "id":"v1","label":"Review","futureVersionField":"kept",
+                "nodes":[{"id":"c","label":"Component","kind":"component","futureNodeField":3}],
+                "edges":[{"from":"c","to":"c","type":"dependsOn","futureEdgeField":"kept"}]
+            }]
+        })).unwrap();
+        let migrated = migrate_bundle_bytes(&input).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&migrated).unwrap();
+        assert_eq!(value["schemaVersion"], serde_json::json!("1.0.0"));
+        assert_eq!(value["futureRootField"], serde_json::json!({"kept":true}));
+        assert_eq!(value["versions"][0]["futureVersionField"], serde_json::json!("kept"));
+        assert_eq!(value["versions"][0]["nodes"][0]["futureNodeField"], serde_json::json!(3));
+        assert_eq!(value["versions"][0]["edges"][0]["futureEdgeField"], serde_json::json!("kept"));
+    }
+
+    #[test]
+    fn migrate_bundle_rejects_duplicate_keys_and_already_semver_inputs() {
+        let duplicate = br#"{"schemaVersion":1,"schemaVersion":1,"versions":[{"id":"v1","label":"Review","nodes":[],"edges":[]}]}"#;
+        assert!(migrate_bundle_bytes(duplicate).is_err());
+
+        let already = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":"1.0.0",
+            "versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]
+        })).unwrap();
+        let error = migrate_bundle_bytes(&already).unwrap_err();
+        assert!(error.contains("already semver"), "{error}");
     }
 
     #[test]
