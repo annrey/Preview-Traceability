@@ -228,6 +228,9 @@ pub fn source_declares_symbol(text: &str, relative_path: &str, symbol: &str) -> 
     let Ok(parsed) = parse_source(text, uses_tsx_grammar(relative_path)) else {
         return false;
     };
+    if parsed.partial {
+        return false;
+    }
     syntax_declares_symbol(parsed.tree.root_node(), text, symbol)
 }
 
@@ -1670,5 +1673,6 @@ declare function declaredOnly(): void;
         assert!(!source_declares_symbol(text, "src/gateway.ts", "commentedOut"));
         assert!(!source_declares_symbol(text, "src/gateway.ts", "missing"));
         assert!(!source_declares_symbol("export const unrelated = true;", "src/gateway.ts", "gateway"));
+        assert!(!source_declares_symbol("export function broken( {", "src/broken.ts", "broken"));
     }
 }
