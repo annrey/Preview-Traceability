@@ -186,6 +186,7 @@ fn syntax_declares_symbol(root: tree_sitter::Node<'_>, source: &str, symbol: &st
         matches!(
             node.kind(),
             "function_declaration"
+                | "function_signature"
                 | "generator_function_declaration"
                 | "class_declaration"
                 | "abstract_class_declaration"
@@ -194,6 +195,8 @@ fn syntax_declares_symbol(root: tree_sitter::Node<'_>, source: &str, symbol: &st
                 | "enum_declaration"
                 | "variable_declarator"
                 | "method_definition"
+                | "method_signature"
+                | "abstract_method_signature"
                 | "public_field_definition"
                 | "property_signature"
         ) && node
@@ -1659,8 +1662,9 @@ const helper = () => route();
 export class Widget {}
 type WidgetProps = { ready: boolean };
 interface WidgetState { ready: boolean }
+declare function declaredOnly(): void;
 "#;
-        for symbol in ["route", "helper", "Widget", "WidgetProps", "WidgetState"] {
+        for symbol in ["route", "helper", "Widget", "WidgetProps", "WidgetState", "declaredOnly"] {
             assert!(source_declares_symbol(text, "src/gateway.ts", symbol), "{symbol}");
         }
         assert!(!source_declares_symbol(text, "src/gateway.ts", "commentedOut"));
