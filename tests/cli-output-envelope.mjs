@@ -158,6 +158,26 @@ function finding(objectId, bundleDigest = digest) {
     'import',
   );
 
+  const trickyMissingSnapshot = 'missing over the 64-byte limit';
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', 'examples/captured-orders.bundle.json',
+      '--snapshot', trickyMissingSnapshot,
+    ], 'invalid_input').command,
+    'import',
+  );
+  const trickyInvalidTarget = join(dir, 'invalid over the 64-byte limit.bundle.json');
+  writeFileSync(trickyInvalidTarget, '{"schemaVersion":1,"versions":[]}');
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', trickyInvalidTarget,
+      '--snapshot', 'captured-orders-v1',
+    ], 'invalid_bundle').command,
+    'import',
+  );
+
   const invalidTarget = join(dir, 'invalid-target.bundle.json');
   writeFileSync(invalidTarget, '{"schemaVersion":1,"versions":[]}');
   assert.equal(
