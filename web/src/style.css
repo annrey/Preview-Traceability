@@ -653,6 +653,21 @@ code {
   transition: background 120ms ease, border-color 120ms ease;
 }
 
+.path button.confirm-edge {
+  width: auto;
+  display: inline-flex;
+  margin: 0 0 6px 9px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: #b4f5e5;
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.path button.confirm-edge:hover {
+  background: var(--accent-soft);
+  color: #b4f5e5;
+  border-color: var(--accent-border);
+}
 .path button:hover,
 .target-list button:hover {
   background: var(--bg-elevated-hover);
@@ -1666,6 +1681,8 @@ tr.diff-changed .diff-state { color: #f4bb6d; }
 .check-strip .support-adjacent { color: var(--text-secondary); }
 .check-strip .support-confirmed { color: #67ddc8; }
 
+.link-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+.confirm-edge { border: 1px solid var(--accent-border); border-radius: 8px; background: var(--accent-soft); color: #b4f5e5; padding: 4px 8px; font-size: 11px; }
 .finding-actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
 .finding-card .finding-actions button {
   border: 1px solid var(--border-strong);

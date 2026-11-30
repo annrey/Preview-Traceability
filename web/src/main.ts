@@ -99,6 +99,7 @@ async function init() {
       state.bundleSha256 = headerDigest && /^[0-9a-f]{64}$/.test(headerDigest)
         ? headerDigest
         : await bundleSha256Hex(new TextEncoder().encode(text)).catch(() => undefined);
+      state.bundleWritable = response.headers.get('X-Bundle-Writable') === 'true';
       previewMode = response.headers.get('X-Preview-Mode');
     }
 

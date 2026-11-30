@@ -17,6 +17,7 @@ export type InspectorTab = 'overview' | 'links' | 'finding';
 export const state = {
   bundle: undefined as unknown as Bundle,
   bundleSha256: undefined as string | undefined,
+  bundleWritable: false,
   previewMode: null as string | null,
   version: undefined as unknown as BundleVersion,
   selected: '',

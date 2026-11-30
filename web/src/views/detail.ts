@@ -103,6 +103,32 @@ export function renderDetail() {
     renderDetail();
     detail.querySelector<HTMLSelectElement>('#compare-base')?.focus();
   };
-  directLinksMount.innerHTML = linksMarkup(view);
+  directLinksMount.innerHTML = linksMarkup(view, state.bundleWritable);
+  directLinksMount.querySelectorAll<HTMLButtonElement>('.confirm-edge').forEach(button => {
+    button.onclick = async () => {
+      const snapshot = button.dataset.snapshot ?? '';
+      const from = button.dataset.from ?? '';
+      const to = button.dataset.to ?? '';
+      const type = button.dataset.type ?? '';
+      const label = `${from} ${type} ${to} in ${snapshot}`;
+      if (!window.confirm(`Confirm this link in the served bundle file?\n${label}\nThe digest will change. Earlier findings stay bound to the bytes they were exported against.`)) return;
+      button.disabled = true;
+      try {
+        const response = await fetch('/api/confirm-edge', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ snapshot, from, to, type }),
+        });
+        if (!response.ok) {
+          const message = (await response.text()).trim();
+          throw new Error(message || `HTTP ${response.status}`);
+        }
+        window.location.reload();
+      } catch (error) {
+        button.disabled = false;
+        window.alert(error instanceof Error ? error.message : 'Could not confirm the link.');
+      }
+    };
+  });
   wire();
 }
