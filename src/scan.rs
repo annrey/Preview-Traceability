@@ -24,7 +24,14 @@ const SKIP_DIRS: [&str; 9] = [
 
 struct ParsedSource {
     tree: tree_sitter::Tree,
+    /// A real syntax error. JSX-text `&` recovery is not partial: the
+    /// recovered tree still addresses the original source bytes.
     partial: bool,
+    /// `line:column` of the tree-sitter error, 1-based, with no source text.
+    parse_location: Option<String>,
+    /// The only errors were unescaped `&` in JSX text. Declarations from
+    /// the recovered tree are safe to anchor.
+    jsx_text: bool,
 }
 
 fn parse_source(text: &str, tsx: bool) -> Result<ParsedSource, String> {
@@ -40,8 +47,185 @@ fn parse_source(text: &str, tsx: bool) -> Result<ParsedSource, String> {
     let tree = parser
         .parse(text, None)
         .ok_or_else(|| "tree-sitter produced no parse tree".to_string())?;
-    let partial = tree.root_node().has_error();
-    Ok(ParsedSource { tree, partial })
+    if !tree.root_node().has_error() {
+        return Ok(ParsedSource {
+            tree,
+            partial: false,
+            parse_location: None,
+            jsx_text: false,
+        });
+    }
+    if let Some(recovered) = recover_jsx_text_ampersands(&mut parser, text, &tree) {
+        return Ok(recovered);
+    }
+    let parse_location = first_parse_location(text, tree.root_node());
+    Ok(ParsedSource {
+        tree,
+        partial: true,
+        parse_location,
+        jsx_text: false,
+    })
+}
+
+fn walk_all<'tree>(root: tree_sitter::Node<'tree>) -> Vec<tree_sitter::Node<'tree>> {
+    let mut nodes = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        nodes.push(node);
+        for index in (0..node.child_count()).rev() {
+            if let Some(child) = node.child(index) {
+                stack.push(child);
+            }
+        }
+    }
+    nodes
+}
+
+fn byte_location(text: &str, index: usize) -> String {
+    let index = index.min(text.len());
+    let prefix = &text[..index];
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let column = prefix.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    format!("{line}:{column}")
+}
+
+fn join_locations(text: &str, positions: &[usize]) -> String {
+    let mut out = String::new();
+    for index in positions {
+        let label = byte_location(text, *index);
+        let needed = label.chars().count() + usize::from(!out.is_empty());
+        if out.chars().count() + needed > 500 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(&label);
+    }
+    out
+}
+
+fn first_parse_location(text: &str, root: tree_sitter::Node<'_>) -> Option<String> {
+    let mut earliest: Option<tree_sitter::Node<'_>> = None;
+    for node in walk_all(root) {
+        if !node.is_error() && !node.is_missing() {
+            continue;
+        }
+        let replace = earliest.is_none_or(|current| node.start_byte() < current.start_byte());
+        if replace {
+            earliest = Some(node);
+        }
+    }
+    earliest.map(|node| byte_location(text, node.start_byte()))
+}
+
+fn is_character_reference(text: &str, index: usize) -> bool {
+    let Some(rest) = text.get(index + 1..) else {
+        return false;
+    };
+    let Some(end) = rest.find(';') else {
+        return false;
+    };
+    let body = &rest[..end];
+    if body.is_empty() || body.chars().count() > 32 {
+        return false;
+    }
+    if let Some(hex) = body.strip_prefix("#x").or_else(|| body.strip_prefix("#X")) {
+        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    if let Some(digits) = body.strip_prefix('#') {
+        return !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+    }
+    body.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn recoverable_ampersand(text: &str, index: usize, error: tree_sitter::Node<'_>) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.get(index) != Some(&b'&') {
+        return false;
+    }
+    if matches!(bytes.get(index + 1), Some(b'&' | b'=')) {
+        return false;
+    }
+    if is_character_reference(text, index) {
+        return false;
+    }
+    if index > 0 && bytes[index - 1] == b'>' {
+        return true;
+    }
+    let mut current = Some(error);
+    while let Some(node) = current {
+        if matches!(node.kind(), "jsx_element" | "jsx_fragment" | "jsx_text") {
+            return true;
+        }
+        current = node.parent();
+    }
+    false
+}
+
+/// Replace JSX-text `&` with a space and reparse. The substitute is one
+/// byte, so every other token keeps the original source offset. Recovery
+/// is refused when any error is not explained by such an ampersand, which
+/// keeps `export function (` unparsed.
+fn recover_jsx_text_ampersands(
+    parser: &mut tree_sitter::Parser,
+    text: &str,
+    tree: &tree_sitter::Tree,
+) -> Option<ParsedSource> {
+    let nodes = walk_all(tree.root_node());
+    if nodes.iter().any(|node| node.is_missing()) {
+        return None;
+    }
+    let errors: Vec<_> = nodes.into_iter().filter(|node| node.is_error()).collect();
+    if errors.is_empty() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut positions = Vec::new();
+    for error in &errors {
+        let mut index = error.start_byte();
+        while index < error.end_byte() {
+            if bytes.get(index) == Some(&b'&') && recoverable_ampersand(text, index, *error) {
+                positions.push(index);
+            }
+            index += 1;
+        }
+    }
+    positions.sort_unstable();
+    positions.dedup();
+    if positions.is_empty() {
+        return None;
+    }
+    let explained = errors.iter().all(|error| {
+        positions
+            .iter()
+            .any(|index| *index >= error.start_byte() && *index < error.end_byte())
+    });
+    if !explained {
+        return None;
+    }
+    let mut shadow = text.to_string();
+    for index in positions.iter().rev() {
+        let index = *index;
+        if !shadow.is_char_boundary(index) {
+            return None;
+        }
+        shadow.replace_range(index..index + 1, " ");
+    }
+    let recovered = parser.parse(&shadow, None)?;
+    if recovered.root_node().has_error() {
+        return None;
+    }
+    let location = join_locations(text, &positions);
+    if location.is_empty() {
+        return None;
+    }
+    Some(ParsedSource {
+        tree: recovered,
+        partial: false,
+        parse_location: Some(location),
+        jsx_text: true,
+    })
 }
 
 fn node_text<'a>(node: tree_sitter::Node<'_>, source: &'a str) -> &'a str {
@@ -124,10 +308,15 @@ fn first_static_string_argument(node: tree_sitter::Node<'_>, source: &str) -> Op
     None
 }
 
-fn push_relative_spec(specs: &mut Vec<String>, spec: String) {
-    if spec.starts_with("./") || spec.starts_with("../") {
-        specs.push(spec);
+fn push_project_spec(specs: &mut Vec<String>, spec: String) {
+    // Root-absolute and URL imports stay out of the module extractor.
+    // HTML script src values take that path separately. Bare specifiers
+    // are kept so a root tsconfig alias can map them; unmatched packages
+    // are dropped later and are not gaps.
+    if spec.contains("://") || spec.starts_with("//") || spec.starts_with('/') {
+        return;
     }
+    specs.push(spec);
 }
 
 fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<String> {
@@ -144,17 +333,18 @@ fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<St
                 });
                 if let Some(source_node) = source_node {
                     if let Some(spec) = static_string_content(source_node, source) {
-                        push_relative_spec(&mut specs, spec);
+                        push_project_spec(&mut specs, spec);
                     }
                 }
             }
             "call_expression" => {
                 if let Some(function) = node.child_by_field_name("function") {
                     let is_import = function.kind() == "import";
-                    let is_require = function.kind() == "identifier" && node_text(function, source) == "require";
+                    let is_require =
+                        function.kind() == "identifier" && node_text(function, source) == "require";
                     if is_import || is_require {
                         if let Some(spec) = first_static_string_argument(node, source) {
-                            push_relative_spec(&mut specs, spec);
+                            push_project_spec(&mut specs, spec);
                         }
                     }
                 }
@@ -170,15 +360,17 @@ fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<St
     specs
 }
 
-/// Extract import specifiers from one source file's text. Only static and
-/// dynamic imports plus requires of relative paths produce links — bare
-/// package specifiers name external dependencies, not project structure.
+/// Relative import specifiers from one source file. Bare package names are
+/// omitted here; scan decides later whether a root tsconfig maps them.
 #[cfg(test)]
 pub fn import_specifiers(text: &str) -> Vec<String> {
     let Ok(parsed) = parse_source(text, true) else {
         return Vec::new();
     };
     syntax_import_specifiers(parsed.tree.root_node(), text)
+        .into_iter()
+        .filter(|spec| spec.starts_with("./") || spec.starts_with("../"))
+        .collect()
 }
 
 fn syntax_declares_symbol(root: tree_sitter::Node<'_>, source: &str, symbol: &str) -> bool {
@@ -209,7 +401,16 @@ pub fn source_language_supported(relative_path: &str, language: Option<&str>) ->
     if let Some(language) = language {
         return matches!(
             language.to_ascii_lowercase().as_str(),
-            "typescript" | "javascript" | "ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "mjs" | "cjs"
+            "typescript"
+                | "javascript"
+                | "ts"
+                | "tsx"
+                | "js"
+                | "jsx"
+                | "mts"
+                | "cts"
+                | "mjs"
+                | "cjs"
         );
     }
     Path::new(relative_path)
@@ -228,7 +429,10 @@ pub enum SourceSymbolLookup {
 
 fn uses_tsx_for_language(relative_path: &str, language: Option<&str>) -> bool {
     let language = language.map(str::to_ascii_lowercase);
-    if language.as_deref().is_some_and(|language| matches!(language, "tsx" | "jsx")) {
+    if language
+        .as_deref()
+        .is_some_and(|language| matches!(language, "tsx" | "jsx"))
+    {
         return true;
     }
     if uses_tsx_grammar(relative_path) {
@@ -241,9 +445,9 @@ fn uses_tsx_for_language(relative_path: &str, language: Option<&str>) -> bool {
     if has_source_extension {
         return false;
     }
-    language.as_deref().is_some_and(|language| {
-        matches!(language, "javascript" | "js" | "mjs" | "cjs")
-    })
+    language
+        .as_deref()
+        .is_some_and(|language| matches!(language, "javascript" | "js" | "mjs" | "cjs"))
 }
 
 pub fn lookup_source_symbol(
@@ -260,6 +464,15 @@ pub fn lookup_source_symbol(
     };
     if parsed.partial {
         return SourceSymbolLookup::Unparseable;
+    }
+    // `default` means a default export is present. It is not a search for a
+    // declaration whose name is the identifier `default`.
+    if symbol == "default" {
+        return if module_has_default_export(parsed.tree.root_node(), text) {
+            SourceSymbolLookup::Found
+        } else {
+            SourceSymbolLookup::NotFound
+        };
     }
     if syntax_declares_symbol(parsed.tree.root_node(), text, symbol) {
         SourceSymbolLookup::Found
@@ -334,8 +547,8 @@ fn resolve_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
         };
         if let Some((js, twins)) = swap {
             for ts in twins {
-                let twin = candidate
-                    .with_file_name(format!("{}{}", &name[..name.len() - js.len()], ts));
+                let twin =
+                    candidate.with_file_name(format!("{}{}", &name[..name.len() - js.len()], ts));
                 let full = root.join(&twin);
                 if full.is_file() {
                     return Some(full);
@@ -483,7 +696,9 @@ fn secret_shaped_text(text: &str) -> bool {
 }
 
 fn add_visible_fragment(out: &mut BTreeSet<String>, bytes: &[u8]) {
-    let Ok(fragment) = std::str::from_utf8(bytes) else { return };
+    let Ok(fragment) = std::str::from_utf8(bytes) else {
+        return;
+    };
     let fragment = fragment.trim_matches(|c: char| {
         c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | ';')
     });
@@ -494,7 +709,11 @@ fn add_visible_fragment(out: &mut BTreeSet<String>, bytes: &[u8]) {
         && !fragment.contains("=>")
         && !fragment.contains('=')
     {
-        out.extend(source_tokens(fragment).into_iter().filter(|token| keep_fact_token(token)));
+        out.extend(
+            source_tokens(fragment)
+                .into_iter()
+                .filter(|token| keep_fact_token(token)),
+        );
     }
 }
 
@@ -506,7 +725,9 @@ fn skip_balanced_expression(bytes: &[u8], start: usize) -> usize {
             b'{' => depth += 1,
             b'}' => {
                 depth = depth.saturating_sub(1);
-                if depth == 0 { return index + 1 }
+                if depth == 0 {
+                    return index + 1;
+                }
             }
             _ => {}
         }
@@ -540,8 +761,14 @@ fn visible_ui_tokens_at_depth(text: &str, depth: usize) -> BTreeSet<String> {
                     if bytes[cursor] == b'{' {
                         add_visible_fragment(&mut out, &bytes[segment_start..cursor]);
                         let expression_end = skip_balanced_expression(bytes, cursor);
-                        if depth < 8 && expression_end <= bytes.len() && expression_end > cursor + 1 && bytes[expression_end - 1] == b'}' {
-                            if let Ok(expression) = std::str::from_utf8(&bytes[cursor + 1..expression_end - 1]) {
+                        if depth < 8
+                            && expression_end <= bytes.len()
+                            && expression_end > cursor + 1
+                            && bytes[expression_end - 1] == b'}'
+                        {
+                            if let Ok(expression) =
+                                std::str::from_utf8(&bytes[cursor + 1..expression_end - 1])
+                            {
                                 out.extend(visible_ui_tokens_at_depth(expression, depth + 1));
                             }
                         }
@@ -568,23 +795,53 @@ fn attr_value(tag_lower: &str, tag_original: &str, attr: &str) -> Option<String>
         let name_start = pos;
         let mut cursor = pos + attr.len();
         offset = cursor;
-        let boundary = name_start == 0 || tag_lower[..name_start].chars().last().is_some_and(char::is_whitespace);
-        if !boundary { continue }
-        while let Some(c) = tag_lower[cursor..].chars().next().filter(|c| c.is_whitespace()) { cursor += c.len_utf8(); }
-        if !tag_lower[cursor..].starts_with('=') { continue }
+        let boundary = name_start == 0
+            || tag_lower[..name_start]
+                .chars()
+                .last()
+                .is_some_and(char::is_whitespace);
+        if !boundary {
+            continue;
+        }
+        while let Some(c) = tag_lower[cursor..]
+            .chars()
+            .next()
+            .filter(|c| c.is_whitespace())
+        {
+            cursor += c.len_utf8();
+        }
+        if !tag_lower[cursor..].starts_with('=') {
+            continue;
+        }
         cursor += 1;
-        while let Some(c) = tag_lower[cursor..].chars().next().filter(|c| c.is_whitespace()) { cursor += c.len_utf8(); }
-        let Some(quote) = tag_lower[cursor..].chars().next().filter(|c| matches!(c, '"' | '\'')) else { continue };
+        while let Some(c) = tag_lower[cursor..]
+            .chars()
+            .next()
+            .filter(|c| c.is_whitespace())
+        {
+            cursor += c.len_utf8();
+        }
+        let Some(quote) = tag_lower[cursor..]
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\''))
+        else {
+            continue;
+        };
         cursor += 1;
         let value_start = cursor;
         let rest = &tag_lower[value_start..];
         if let Some(end) = rest.find(quote) {
             let value_end = value_start + end;
-            if tag_original.is_char_boundary(value_start) && tag_original.is_char_boundary(value_end) {
+            if tag_original.is_char_boundary(value_start)
+                && tag_original.is_char_boundary(value_end)
+            {
                 let value = &tag_original[value_start..value_end];
                 if !value.is_empty()
                     && value.chars().count() <= 40
-                    && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+                    && value
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
                 {
                     return Some(value.to_string());
                 }
@@ -596,7 +853,9 @@ fn attr_value(tag_lower: &str, tag_original: &str, attr: &str) -> Option<String>
 
 fn byte_window_end(text: &str, start: usize, max_len: usize) -> usize {
     let mut end = (start + max_len).min(text.len());
-    while !text.is_char_boundary(end) { end -= 1; }
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
     end
 }
 
@@ -623,7 +882,10 @@ fn extract_controls(lower: &str, original: &str) -> BTreeSet<String> {
             let tag_lower = &lower[pos..end];
             let tag_original = &original[pos..end];
             let control_type = attr_value(tag_lower, tag_original, "type");
-            if control_type.as_deref().is_some_and(|value| value.eq_ignore_ascii_case("hidden")) {
+            if control_type
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case("hidden"))
+            {
                 cursor = end.max(after);
                 continue;
             }
@@ -660,10 +922,7 @@ fn template_markup_source(node: tree_sitter::Node<'_>, source: &str) -> String {
     out
 }
 
-fn jsx_attributes(
-    element: tree_sitter::Node<'_>,
-    source: &str,
-) -> Vec<(String, Option<String>)> {
+fn jsx_attributes(element: tree_sitter::Node<'_>, source: &str) -> Vec<(String, Option<String>)> {
     let mut attributes = Vec::new();
     let mut cursor = element.walk();
     for attribute in element
@@ -683,7 +942,8 @@ fn jsx_attributes(
                 }
                 "jsx_expression" => {
                     let mut expression_cursor = child.walk();
-                    let expression_children: Vec<_> = child.named_children(&mut expression_cursor).collect();
+                    let expression_children: Vec<_> =
+                        child.named_children(&mut expression_cursor).collect();
                     if let [expression] = expression_children.as_slice() {
                         if expression.kind() == "string" {
                             value = static_string_content(*expression, source);
@@ -700,10 +960,7 @@ fn jsx_attributes(
     attributes
 }
 
-fn jsx_static_attributes(
-    element: tree_sitter::Node<'_>,
-    source: &str,
-) -> BTreeMap<String, String> {
+fn jsx_static_attributes(element: tree_sitter::Node<'_>, source: &str) -> BTreeMap<String, String> {
     jsx_attributes(element, source)
         .into_iter()
         .filter_map(|(name, value)| value.map(|value| (name.to_ascii_lowercase(), value)))
@@ -764,7 +1021,10 @@ fn unwrap_expression<'tree>(mut node: tree_sitter::Node<'tree>) -> tree_sitter::
     loop {
         if !matches!(
             node.kind(),
-            "as_expression" | "satisfies_expression" | "parenthesized_expression" | "non_null_expression"
+            "as_expression"
+                | "satisfies_expression"
+                | "parenthesized_expression"
+                | "non_null_expression"
         ) {
             return node;
         }
@@ -797,7 +1057,10 @@ fn variable_control_names(
     source: &str,
 ) -> BTreeMap<String, String> {
     let mut names_by_variable: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for node in nodes.iter().filter(|node| node.kind() == "variable_declarator") {
+    for node in nodes
+        .iter()
+        .filter(|node| node.kind() == "variable_declarator")
+    {
         let Some(name_node) = node.child_by_field_name("name") else {
             continue;
         };
@@ -890,7 +1153,8 @@ fn template_inline_events(markup: &str, controls: &BTreeSet<String>) -> BTreeSet
             let tag = &lower[pos..end.min(lower.len())];
             let control_matches = control_name.is_none_or(|name| {
                 attr_value(tag, tag, "name").as_deref() == Some(name.to_ascii_lowercase().as_str())
-                    || attr_value(tag, tag, "id").as_deref() == Some(name.to_ascii_lowercase().as_str())
+                    || attr_value(tag, tag, "id").as_deref()
+                        == Some(name.to_ascii_lowercase().as_str())
             });
             if control_matches {
                 for event in ["change", "click", "submit", "input"] {
@@ -908,10 +1172,7 @@ fn template_inline_events(markup: &str, controls: &BTreeSet<String>) -> BTreeSet
     events
 }
 
-fn syntax_event_facts(
-    nodes: &[tree_sitter::Node<'_>],
-    source: &str,
-) -> BTreeSet<String> {
+fn syntax_event_facts(nodes: &[tree_sitter::Node<'_>], source: &str) -> BTreeSet<String> {
     let variable_names = variable_control_names(nodes, source);
     let mut events = BTreeSet::new();
     for node in nodes {
@@ -989,8 +1250,7 @@ fn is_json_member_property(node: tree_sitter::Node<'_>, source: &str) -> bool {
     let Some(parent) = node.parent() else {
         return false;
     };
-    if parent.kind() != "member_expression"
-        || parent.child_by_field_name("property") != Some(node)
+    if parent.kind() != "member_expression" || parent.child_by_field_name("property") != Some(node)
     {
         return false;
     }
@@ -1006,7 +1266,14 @@ fn add_serialization_identifier_facts(text: &str, out: &mut BTreeSet<String>) {
             if keep_fact_token(&token)
                 && !matches!(
                     token.as_str(),
-                    "serialize" | "deserialize" | "stringify" | "parse" | "const" | "return" | "await" | "async"
+                    "serialize"
+                        | "deserialize"
+                        | "stringify"
+                        | "parse"
+                        | "const"
+                        | "return"
+                        | "await"
+                        | "async"
                 )
             {
                 out.insert(token);
@@ -1015,10 +1282,7 @@ fn add_serialization_identifier_facts(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn syntax_serialization_facts(
-    nodes: &[tree_sitter::Node<'_>],
-    source: &str,
-) -> BTreeSet<String> {
+fn syntax_serialization_facts(nodes: &[tree_sitter::Node<'_>], source: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for node in nodes {
         if !matches!(node.kind(), "identifier" | "property_identifier") {
@@ -1027,7 +1291,8 @@ fn syntax_serialization_facts(
         let text = node_text(*node, source);
         add_serialization_identifier_facts(text, &mut out);
         let lower = text.to_ascii_lowercase();
-        if matches!(lower.as_str(), "stringify" | "parse") && is_json_member_property(*node, source) {
+        if matches!(lower.as_str(), "stringify" | "parse") && is_json_member_property(*node, source)
+        {
             out.insert("json".to_string());
         }
     }
@@ -1181,12 +1446,15 @@ fn names_in_declaration(node: tree_sitter::Node<'_>, source: &str, out: &mut Vec
     }
 }
 
-/// Top-level declaration names and the local names an export actually
-/// binds. A method inside a class is not a module anchor: source
-/// resolution would find it, but it is not the module's surface.
-fn module_anchor_names(root: tree_sitter::Node<'_>, source: &str) -> (Vec<String>, Vec<String>) {
+/// Top-level declaration names, exported local names, and exported
+/// functions or classes. A method inside a class is not a module anchor.
+fn module_anchor_names(
+    root: tree_sitter::Node<'_>,
+    source: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut top_level = Vec::new();
     let mut exported = Vec::new();
+    let mut exported_callables = Vec::new();
     let mut cursor = root.walk();
     for statement in root.named_children(&mut cursor) {
         names_in_declaration(statement, source, &mut top_level);
@@ -1196,10 +1464,24 @@ fn module_anchor_names(root: tree_sitter::Node<'_>, source: &str) -> (Vec<String
         let mut inner = statement.walk();
         for child in statement.named_children(&mut inner) {
             let mut nested = Vec::new();
+            let callable = matches!(
+                child.kind(),
+                "function_declaration"
+                    | "generator_function_declaration"
+                    | "function_signature"
+                    | "class_declaration"
+                    | "abstract_class_declaration"
+            );
             names_in_declaration(child, source, &mut nested);
+            if let Some((name, _)) = named_value_binding(child, source) {
+                push_unique(&mut nested, name);
+            }
             for name in nested {
                 push_unique(&mut top_level, name.clone());
-                push_unique(&mut exported, name);
+                push_unique(&mut exported, name.clone());
+                if callable || named_value_binding(child, source).is_some() {
+                    push_unique(&mut exported_callables, name);
+                }
             }
             if child.kind() == "export_clause" {
                 let mut clause = child.walk();
@@ -1219,7 +1501,53 @@ fn module_anchor_names(root: tree_sitter::Node<'_>, source: &str) -> (Vec<String
             }
         }
     }
-    (top_level, exported)
+    (top_level, exported, exported_callables)
+}
+
+fn named_value_binding(node: tree_sitter::Node<'_>, source: &str) -> Option<(String, bool)> {
+    match node.kind() {
+        "function_expression" | "generator_function" | "class" => {
+            binding_name(node, source).map(|name| (name, true))
+        }
+        _ => None,
+    }
+}
+
+fn is_default_export(statement: tree_sitter::Node<'_>, source: &str) -> bool {
+    if statement.kind() != "export_statement" {
+        return false;
+    }
+    let text = node_text(statement, source).trim_start();
+    if text.starts_with("export default") {
+        return true;
+    }
+    let mut cursor = statement.walk();
+    for child in statement.named_children(&mut cursor) {
+        if child.kind() != "export_clause" {
+            continue;
+        }
+        let mut clause = child.walk();
+        for specifier in child.named_children(&mut clause) {
+            if specifier.kind() == "export_specifier"
+                && specifier
+                    .child_by_field_name("alias")
+                    .is_some_and(|alias| node_text(alias, source) == "default")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn module_has_default_export(root: tree_sitter::Node<'_>, source: &str) -> bool {
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        if is_default_export(statement, source) {
+            return true;
+        }
+    }
+    false
 }
 
 fn choose_module_anchor(
@@ -1227,15 +1555,19 @@ fn choose_module_anchor(
     source: &str,
     stem: &str,
 ) -> Option<(String, &'static str)> {
-    let (top_level, exported) = module_anchor_names(root, source);
+    let (top_level, exported, exported_callables) = module_anchor_names(root, source);
     if top_level.iter().any(|name| name == stem) {
         return Some((stem.to_string(), "stem"));
     }
-    if let Some(name) = exported
-        .iter()
-        .find(|name| top_level.iter().any(|declared| declared == *name))
-    {
+    let declared = |name: &String| top_level.iter().any(|candidate| candidate == name);
+    if let Some(name) = exported_callables.iter().find(|name| declared(name)) {
         return Some((name.clone(), "export"));
+    }
+    if let Some(name) = exported.iter().find(|name| declared(name)) {
+        return Some((name.clone(), "export"));
+    }
+    if module_has_default_export(root, source) {
+        return Some(("default".to_string(), "default"));
     }
     top_level.first().cloned().map(|name| (name, "declaration"))
 }
@@ -1262,6 +1594,237 @@ fn spec_class(spec: &str) -> SpecClass {
 enum ImportDisposition {
     Edge(String),
     Gap(&'static str),
+    /// A bare specifier that is not mapped into this tree. Package imports
+    /// stay in this state: no edge and no gap.
+    Ignore,
+}
+
+#[derive(Default)]
+struct ModuleAlias {
+    /// Directory, relative to the scan root, that `baseUrl` names.
+    /// Empty means the scan root. `None` means the config has no baseUrl.
+    base_url: Option<PathBuf>,
+    patterns: Vec<PathPattern>,
+}
+
+struct PathPattern {
+    prefix: String,
+    suffix: String,
+    wildcard: bool,
+    replacements: Vec<String>,
+}
+
+fn strip_json_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                out.push(c);
+                while let Some(inner) = chars.next() {
+                    out.push(inner);
+                    if inner == '\\' {
+                        if let Some(escaped) = chars.next() {
+                            out.push(escaped);
+                        }
+                    } else if inner == '"' {
+                        break;
+                    }
+                }
+            }
+            '/' => match chars.peek() {
+                Some('/') => {
+                    chars.next();
+                    for skipped in chars.by_ref() {
+                        if skipped == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                }
+                Some('*') => {
+                    chars.next();
+                    let mut previous = '\0';
+                    for skipped in chars.by_ref() {
+                        if previous == '*' && skipped == '/' {
+                            break;
+                        }
+                        previous = skipped;
+                    }
+                }
+                _ => out.push(c),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn strip_trailing_commas(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ',' {
+            let mut look = chars.clone();
+            while look.peek().is_some_and(|next| next.is_whitespace()) {
+                look.next();
+            }
+            if look.peek().is_some_and(|next| matches!(next, '}' | ']')) {
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn config_base_path(base_url: &str) -> Option<PathBuf> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == "./" {
+        return Some(PathBuf::new());
+    }
+    if trimmed.starts_with('/') || trimmed.contains(':') || trimmed.contains('\\') {
+        return None;
+    }
+    normalize(Path::new(""), trimmed)
+}
+
+fn load_module_alias(root: &Path, warnings: &mut Vec<String>) -> ModuleAlias {
+    for name in ["tsconfig.json", "jsconfig.json"] {
+        let path = root.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                warnings.push(format!("scan: skipped {name}: symlink"));
+                return ModuleAlias::default();
+            }
+            Ok(metadata) if metadata.is_file() && metadata.len() > 1024 * 1024 => {
+                warnings.push(format!("scan: skipped {name}: larger than 1 MiB"));
+                return ModuleAlias::default();
+            }
+            Ok(metadata) if metadata.is_file() => {
+                return read_module_alias(&path, name, warnings);
+            }
+            Ok(_) => return ModuleAlias::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                warnings.push(format!("scan: skipped {name}: {error}"));
+                return ModuleAlias::default();
+            }
+        }
+    }
+    ModuleAlias::default()
+}
+
+fn read_module_alias(path: &Path, name: &str, warnings: &mut Vec<String>) -> ModuleAlias {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => {
+            warnings.push(format!("scan: skipped {name}: {error}"));
+            return ModuleAlias::default();
+        }
+    };
+    let json_text = strip_trailing_commas(&strip_json_comments(&text));
+    let value: Value = match serde_json::from_str(&json_text) {
+        Ok(value) => value,
+        Err(error) => {
+            warnings.push(format!("scan: skipped {name}: {error}"));
+            return ModuleAlias::default();
+        }
+    };
+    let Some(options) = value
+        .get("compilerOptions")
+        .filter(|options| options.is_object())
+    else {
+        return ModuleAlias::default();
+    };
+    let base_url = match options.get("baseUrl").and_then(Value::as_str) {
+        Some(base_url) => match config_base_path(base_url) {
+            Some(path) => Some(path),
+            None => {
+                warnings.push(format!(
+                    "scan: ignored {name} baseUrl: escapes the selected root or is absolute"
+                ));
+                None
+            }
+        },
+        None => None,
+    };
+    let mut patterns = Vec::new();
+    if let Some(paths) = options.get("paths").and_then(Value::as_object) {
+        for (pattern, targets) in paths {
+            if pattern.matches('*').count() > 1 {
+                warnings.push(format!(
+                    "scan: ignored {name} path pattern with more than one *"
+                ));
+                continue;
+            }
+            let wildcard = pattern.contains('*');
+            let (prefix, suffix) = if wildcard {
+                pattern.split_once('*').unwrap_or((pattern.as_str(), ""))
+            } else {
+                (pattern.as_str(), "")
+            };
+            let Some(targets) = targets.as_array() else {
+                continue;
+            };
+            let replacements: Vec<String> = targets
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .filter(|target| !target.is_empty() && target.chars().count() <= 300)
+                .collect();
+            if replacements.is_empty() {
+                continue;
+            }
+            patterns.push(PathPattern {
+                prefix: prefix.to_string(),
+                suffix: suffix.to_string(),
+                wildcard,
+                replacements,
+            });
+        }
+    }
+    patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.prefix.len()));
+    ModuleAlias { base_url, patterns }
+}
+
+fn alias_capture<'a>(pattern: &PathPattern, spec: &'a str) -> Option<&'a str> {
+    if !pattern.wildcard {
+        return (spec == pattern.prefix).then_some("");
+    }
+    let rest = spec.strip_prefix(&pattern.prefix)?;
+    rest.strip_suffix(&pattern.suffix)
+}
+
+enum AliasTarget {
+    Inside(PathBuf),
+    Escaped,
+}
+
+fn alias_targets(alias: &ModuleAlias, spec: &str) -> Option<Vec<AliasTarget>> {
+    let pattern = alias
+        .patterns
+        .iter()
+        .find(|pattern| alias_capture(pattern, spec).is_some())?;
+    let capture = alias_capture(pattern, spec)?;
+    let base = alias.base_url.clone().unwrap_or_default();
+    Some(
+        pattern
+            .replacements
+            .iter()
+            .map(|replacement| {
+                let replaced = if pattern.wildcard {
+                    replacement.replacen('*', capture, 1)
+                } else {
+                    replacement.clone()
+                };
+                match normalize(&base, &replaced) {
+                    Some(path) => AliasTarget::Inside(path),
+                    None => AliasTarget::Escaped,
+                }
+            })
+            .collect(),
+    )
 }
 
 fn dispose_import(
@@ -1270,7 +1833,11 @@ fn dispose_import(
     dropped: &std::collections::HashSet<String>,
     from_dir: &Path,
     spec: &str,
+    alias: &ModuleAlias,
 ) -> ImportDisposition {
+    if matches!(spec_class(spec), SpecClass::Bare) {
+        return dispose_bare(root, relatives, dropped, spec, alias);
+    }
     if spec.contains('?') || spec.contains('#') {
         return ImportDisposition::Gap("unresolved");
     }
@@ -1294,6 +1861,69 @@ fn dispose_import(
             None => ImportDisposition::Gap("non-module"),
         },
         None => ImportDisposition::Gap("unresolved"),
+    }
+}
+
+fn dispose_bare(
+    root: &Path,
+    relatives: &BTreeMap<PathBuf, (String, String)>,
+    dropped: &std::collections::HashSet<String>,
+    spec: &str,
+    alias: &ModuleAlias,
+) -> ImportDisposition {
+    if spec.contains('?') || spec.contains('#') {
+        return ImportDisposition::Ignore;
+    }
+    if let Some(targets) = alias_targets(alias, spec) {
+        return disposition_for_targets(root, relatives, dropped, &targets);
+    }
+    if let Some(base) = &alias.base_url {
+        if let Some(candidate) = normalize(base, spec) {
+            return match resolve_file(root, &candidate) {
+                Some(resolved) => match relatives.get(&resolved) {
+                    Some((to_relative, _)) if dropped.contains(to_relative) => {
+                        ImportDisposition::Gap("dropped")
+                    }
+                    Some((to_relative, _)) => ImportDisposition::Edge(to_relative.clone()),
+                    None => ImportDisposition::Gap("non-module"),
+                },
+                None => ImportDisposition::Ignore,
+            };
+        }
+    }
+    ImportDisposition::Ignore
+}
+
+fn disposition_for_targets(
+    root: &Path,
+    relatives: &BTreeMap<PathBuf, (String, String)>,
+    dropped: &std::collections::HashSet<String>,
+    targets: &[AliasTarget],
+) -> ImportDisposition {
+    let mut saw_non_module = false;
+    let mut saw_dropped = false;
+    let mut saw_escaped = false;
+    for target in targets {
+        let AliasTarget::Inside(candidate) = target else {
+            saw_escaped = true;
+            continue;
+        };
+        if let Some(resolved) = resolve_file(root, candidate) {
+            match relatives.get(&resolved) {
+                Some((to_relative, _)) if dropped.contains(to_relative) => saw_dropped = true,
+                Some((to_relative, _)) => return ImportDisposition::Edge(to_relative.clone()),
+                None => saw_non_module = true,
+            }
+        }
+    }
+    if saw_non_module {
+        ImportDisposition::Gap("non-module")
+    } else if saw_dropped {
+        ImportDisposition::Gap("dropped")
+    } else if saw_escaped {
+        ImportDisposition::Gap("escaped")
+    } else {
+        ImportDisposition::Gap("unresolved")
     }
 }
 
@@ -1584,18 +2214,32 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
         } else {
             "absent"
         };
-        if let Some((symbol, _)) = &anchor {
-            node["codeLinks"] = json!([{
-                "path": link_path,
-                "symbol": symbol,
-                "language": language,
-                "revision": snapshot_id,
-            }]);
+        // A declaration fallback is a real name and a weak module anchor.
+        // Keep the basis visible and omit codeLinks so validate cannot
+        // report that name as a resolved module entry.
+        if let Some((symbol, basis)) = &anchor {
+            if *basis != "declaration" {
+                node["codeLinks"] = json!([{
+                    "path": link_path,
+                    "symbol": symbol,
+                    "language": language,
+                    "revision": snapshot_id,
+                }]);
+            }
         }
         let mut plugin_data = serde_json::Map::new();
         plugin_data.insert("scan.extractor".into(), json!("typescript-parser-v2"));
         plugin_data.insert("scan.symbolbasis".into(), json!(symbol_basis));
-        if parse_partial {
+        if let Some(parsed) = parsed.as_ref() {
+            if parsed.jsx_text {
+                plugin_data.insert("scan.parse".into(), json!("jsx-text"));
+            } else if parsed.partial {
+                plugin_data.insert("scan.parse".into(), json!("partial"));
+            }
+            if let Some(location) = &parsed.parse_location {
+                plugin_data.insert("scan.parselocation".into(), json!(location));
+            }
+        } else if parse_partial {
             plugin_data.insert("scan.parse".into(), json!("partial"));
         }
         for (key, values, max) in [
@@ -1620,6 +2264,8 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
             skipped.join("; ")
         ));
     }
+
+    let alias = load_module_alias(root, &mut warnings);
 
     let mut page_scripts = Vec::new();
     let index_html = root.join("index.html");
@@ -1685,7 +2331,8 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
     }
     for (from_relative, dir, specs) in sites {
         for spec in specs {
-            match dispose_import(root, &relatives, &dropped, &dir, &spec) {
+            match dispose_import(root, &relatives, &dropped, &dir, &spec, &alias) {
+                ImportDisposition::Ignore => {}
                 ImportDisposition::Edge(to_relative) if to_relative != from_relative => {
                     let key = (from_relative.clone(), to_relative.clone());
                     if seen.insert(key) {
@@ -1789,7 +2436,8 @@ import ('./spaced-paren');
 
     #[test]
     fn parser_imports_skip_magic_comments_before_dynamic_paths() {
-        let specs = import_specifiers(r#"const lazy = import(/* webpackChunkName: "lazy" */ './lazy');"#);
+        let specs =
+            import_specifiers(r#"const lazy = import(/* webpackChunkName: "lazy" */ './lazy');"#);
         assert_eq!(specs, vec!["./lazy"]);
     }
 
@@ -1801,17 +2449,20 @@ import ('./spaced-paren');
 
     #[test]
     fn parser_imports_include_substitution_free_template_paths() {
-        let specs = import_specifiers(r##"
+        let specs = import_specifiers(
+            r##"
 const lazy = import(`./lazy`);
 const req = require(`../req`);
 const dynamic = import(`./${name}`);
-"##);
+"##,
+        );
         assert_eq!(specs, vec!["./lazy", "../req"]);
     }
 
     #[test]
     fn parser_imports_ignore_comments_regex_division_and_urls() {
-        let specs = import_specifiers(r#"
+        let specs = import_specifiers(
+            r#"
 import alpha from './alpha';
 export { omega } from './omega';
 const gamma = require('./gamma');
@@ -1821,16 +2472,27 @@ const delta = import('./delta');
 const pattern = /import\('\.\/regex-hidden'\)/;
 const ratio = width / 2;
 const url = 'https://example.test/x';
-"#);
+"#,
+        );
         assert_eq!(specs, vec!["./alpha", "./omega", "./gamma", "./delta"]);
     }
 
     #[test]
     fn resolves_parent_segments_lexically() {
         let base = Path::new("src/feature");
-        assert_eq!(normalize(base, "./a.ts"), Some(PathBuf::from("src/feature/a.ts")));
-        assert_eq!(normalize(base, "../shared/b.ts"), Some(PathBuf::from("src/shared/b.ts")));
-        assert_eq!(normalize(Path::new(""), "../outside.ts"), None, "escaping the tree yields no link");
+        assert_eq!(
+            normalize(base, "./a.ts"),
+            Some(PathBuf::from("src/feature/a.ts"))
+        );
+        assert_eq!(
+            normalize(base, "../shared/b.ts"),
+            Some(PathBuf::from("src/shared/b.ts"))
+        );
+        assert_eq!(
+            normalize(Path::new(""), "../outside.ts"),
+            None,
+            "escaping the tree yields no link"
+        );
     }
 
     #[test]
@@ -1838,25 +2500,47 @@ const url = 'https://example.test/x';
         let root = std::env::temp_dir().join(format!("pt-scan-long-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("valid.ts"), "export const valid = true;\n").unwrap();
-        std::fs::write(root.join(format!("{}.ts", "very-long-name-".repeat(12))), "export const skipped = true;\n").unwrap();
+        std::fs::write(
+            root.join(format!("{}.ts", "very-long-name-".repeat(12))),
+            "export const skipped = true;\n",
+        )
+        .unwrap();
         let result = scan(&root, "scan");
         std::fs::remove_dir_all(&root).ok();
         let bundle = result.expect("valid modules still scan when another module is skipped");
-        assert!(bundle["versions"][0]["nodes"].as_array().unwrap().iter().any(|node| node["id"] == "module:valid.ts"));
+        assert!(bundle["versions"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["id"] == "module:valid.ts"));
     }
 
     #[test]
     fn scan_with_warnings_returns_skip_warnings_without_printing() {
         let root = std::env::temp_dir().join(format!("pt-scan-warning-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("valid.ts"), "export const valid = true;
-").unwrap();
-        std::fs::write(root.join(format!("{}.ts", "very-long-name-".repeat(12))), "export const skipped = true;
-").unwrap();
+        std::fs::write(
+            root.join("valid.ts"),
+            "export const valid = true;
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(format!("{}.ts", "very-long-name-".repeat(12))),
+            "export const skipped = true;
+",
+        )
+        .unwrap();
         let result = scan_with_warnings(&root, "scan");
         std::fs::remove_dir_all(&root).ok();
         let (_, warnings) = result.expect("valid modules still scan");
-        assert!(warnings.iter().any(|warning| warning.starts_with("scan: skipped ") && warning.contains("node id would exceed")), "{warnings:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.starts_with("scan: skipped ")
+                    && warning.contains("node id would exceed")),
+            "{warnings:?}"
+        );
     }
 
     #[test]
@@ -1906,11 +2590,18 @@ const url = 'https://example.test/x';
     fn typescript_files_use_typescript_grammar_for_angle_assertions() {
         let root = std::env::temp_dir().join(format!("pt-scan-ts-grammar-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("assertion.ts"), "declare const input: unknown;\nconst value = <string>input;\n").unwrap();
+        std::fs::write(
+            root.join("assertion.ts"),
+            "declare const input: unknown;\nconst value = <string>input;\n",
+        )
+        .unwrap();
         let result = scan(&root, "scan");
         std::fs::remove_dir_all(&root).ok();
         let bundle = result.expect("TypeScript angle assertion scans");
-        let node = bundle["versions"][0]["nodes"].as_array().unwrap().iter()
+        let node = bundle["versions"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
             .find(|node| node["id"] == "module:assertion.ts")
             .expect("assertion node");
         assert!(node["pluginData"].get("scan.parse").is_none(), "{node:?}");
@@ -1988,6 +2679,291 @@ const url = 'https://example.test/x';
         assert_eq!(
             choose_module_anchor(parsed.tree.root_node(), alias, "app").unwrap(),
             ("main".to_string(), "export")
+        );
+        let preferred = "export const secretName = 1;\nexport function open() {}\n";
+        let parsed = parse_source(preferred, false).unwrap();
+        assert_eq!(
+            choose_module_anchor(parsed.tree.root_node(), preferred, "widget").unwrap(),
+            ("open".to_string(), "export")
+        );
+        let unexported = "const secretName = 1;\nexport function open() {}\n";
+        let parsed = parse_source(unexported, false).unwrap();
+        assert_eq!(
+            choose_module_anchor(parsed.tree.root_node(), unexported, "widget").unwrap(),
+            ("open".to_string(), "export")
+        );
+        let named_default = "export default function App() {}\n";
+        let parsed = parse_source(named_default, false).unwrap();
+        assert_eq!(
+            choose_module_anchor(parsed.tree.root_node(), named_default, "widget").unwrap(),
+            ("App".to_string(), "export")
+        );
+        assert_eq!(
+            lookup_source_symbol(named_default, "widget.ts", "default", Some("typescript")),
+            SourceSymbolLookup::Found
+        );
+        assert_eq!(
+            lookup_source_symbol(named_default, "widget.ts", "App", Some("typescript")),
+            SourceSymbolLookup::Found
+        );
+        let anonymous = "export default defineConfig()\n";
+        let parsed = parse_source(anonymous, false).unwrap();
+        assert_eq!(
+            choose_module_anchor(parsed.tree.root_node(), anonymous, "vite.config").unwrap(),
+            ("default".to_string(), "default")
+        );
+        let no_default = "console.log(1)\n";
+        assert_eq!(
+            lookup_source_symbol(no_default, "main.ts", "default", Some("typescript")),
+            SourceSymbolLookup::NotFound
+        );
+    }
+
+    #[test]
+    fn jsx_text_ampersand_keeps_the_declared_anchor_and_a_broken_export_does_not() {
+        let root = std::env::temp_dir().join(format!("pt-scan-jsx-amp-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let jsx = "import './kept';\nexport function View(){ return <p>& title</p>; }\n";
+        let mid = "export function Panel(){ return <p>AI PIPELINE & URBAN</p>; }\n";
+        let broken = "import './kept';\nexport function (\n";
+        std::fs::write(root.join("View.tsx"), jsx).unwrap();
+        std::fs::write(root.join("Panel.tsx"), mid).unwrap();
+        std::fs::write(root.join("broken.ts"), broken).unwrap();
+        std::fs::write(root.join("kept.ts"), "export const kept = 1;\n").unwrap();
+        let result = scan(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let bundle = result.expect("jsx text and a broken export still scan");
+        crate::validate(serde_json::to_string(&bundle).unwrap().as_bytes())
+            .expect("bundle validates");
+        let nodes = bundle["versions"][0]["nodes"].as_array().unwrap();
+        let view = nodes
+            .iter()
+            .find(|node| node["id"] == "module:View.tsx")
+            .unwrap();
+        let amp = jsx.find('&').unwrap();
+        let line = jsx[..amp].bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let column = jsx[..amp].chars().rev().take_while(|c| *c != '\n').count() + 1;
+        assert_eq!(view["pluginData"]["scan.parse"], "jsx-text");
+        assert_eq!(
+            view["pluginData"]["scan.parselocation"],
+            format!("{line}:{column}")
+        );
+        assert_eq!(view["pluginData"]["scan.symbolbasis"], "stem");
+        assert_eq!(view["codeLinks"][0]["symbol"], "View");
+        assert!(!view["pluginData"]["scan.parselocation"]
+            .as_str()
+            .unwrap()
+            .contains('&'));
+        assert_eq!(
+            lookup_source_symbol(jsx, "View.tsx", "View", Some("typescript")),
+            SourceSymbolLookup::Found
+        );
+        let panel = nodes
+            .iter()
+            .find(|node| node["id"] == "module:Panel.tsx")
+            .unwrap();
+        assert_eq!(panel["pluginData"]["scan.parse"], "jsx-text");
+        assert_eq!(panel["pluginData"]["scan.symbolbasis"], "stem");
+        assert_eq!(panel["codeLinks"][0]["symbol"], "Panel");
+        assert_eq!(
+            lookup_source_symbol(mid, "Panel.tsx", "Panel", Some("typescript")),
+            SourceSymbolLookup::Found
+        );
+        let broken_node = nodes
+            .iter()
+            .find(|node| node["id"] == "module:broken.ts")
+            .unwrap();
+        assert_eq!(broken_node["pluginData"]["scan.parse"], "partial");
+        assert_eq!(broken_node["pluginData"]["scan.symbolbasis"], "unparsed");
+        assert!(broken_node.get("codeLinks").is_none(), "{broken_node:?}");
+        assert!(broken_node["pluginData"]["scan.parselocation"].is_string());
+        assert!(!broken_node["pluginData"]["scan.parselocation"]
+            .as_str()
+            .unwrap()
+            .contains("function"));
+        assert_eq!(
+            lookup_source_symbol(broken, "broken.ts", "View", Some("typescript")),
+            SourceSymbolLookup::Unparseable
+        );
+        let edges = bundle["versions"][0]["edges"].as_array().unwrap();
+        assert!(
+            edges.iter().any(|edge| edge["from"] == "module:View.tsx"
+                && edge["to"] == "module:kept.ts"
+                && edge["inferred"] == true),
+            "{edges:?}"
+        );
+    }
+
+    #[test]
+    fn declaration_fallback_omits_code_links_and_anonymous_default_is_its_own_anchor() {
+        let root = std::env::temp_dir().join(format!("pt-scan-anchors-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("check.ts"), "function assert(){}\n").unwrap();
+        std::fs::write(
+            root.join("widget.ts"),
+            "export const secretName = 1;\nexport function open() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("vite.config.ts"),
+            "export default defineConfig()\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("main.tsx"), "import App from './widget';\ncreateRoot(document.getElementById('root')).render(App)\n").unwrap();
+        let result = scan(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let bundle = result.expect("anchor fixture scans");
+        let nodes = bundle["versions"][0]["nodes"].as_array().unwrap();
+        let helper = nodes
+            .iter()
+            .find(|node| node["id"] == "module:check.ts")
+            .unwrap();
+        assert_eq!(helper["pluginData"]["scan.symbolbasis"], "declaration");
+        assert!(helper.get("codeLinks").is_none(), "{helper:?}");
+        let widget = nodes
+            .iter()
+            .find(|node| node["id"] == "module:widget.ts")
+            .unwrap();
+        assert_eq!(widget["pluginData"]["scan.symbolbasis"], "export");
+        assert_eq!(widget["codeLinks"][0]["symbol"], "open");
+        let config = nodes
+            .iter()
+            .find(|node| node["id"] == "module:vite.config.ts")
+            .unwrap();
+        assert_eq!(config["pluginData"]["scan.symbolbasis"], "default");
+        assert_eq!(config["codeLinks"][0]["symbol"], "default");
+        assert_eq!(
+            lookup_source_symbol(
+                "export default defineConfig()\n",
+                "vite.config.ts",
+                "default",
+                Some("typescript")
+            ),
+            SourceSymbolLookup::Found
+        );
+        let main = nodes
+            .iter()
+            .find(|node| node["id"] == "module:main.tsx")
+            .unwrap();
+        assert_eq!(main["pluginData"]["scan.symbolbasis"], "absent");
+        assert!(main.get("codeLinks").is_none(), "{main:?}");
+        assert_eq!(
+            lookup_source_symbol(
+                "import App from './widget';\ncreateRoot(document.getElementById('root')).render(App)\n",
+                "main.tsx",
+                "default",
+                Some("tsx"),
+            ),
+            SourceSymbolLookup::NotFound
+        );
+    }
+
+    #[test]
+    fn root_tsconfig_aliases_stay_unconfirmed_and_packages_stay_absent() {
+        let root = std::env::temp_dir().join(format!("pt-scan-alias-{}", std::process::id()));
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            "{\n  // synthetic\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": {\n      \"@/*\": [\"./*\"],\n    },\n  },\n}\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("b.ts"), "export const b = 1;\n").unwrap();
+        std::fs::write(
+            src.join("a.ts"),
+            "import panel from '@/src/b';\nimport react from 'react';\nimport missing from '@/missing';\nexport const a = panel;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("entry.ts"),
+            "import value from 'src/b';\nexport const entry = value;\n",
+        )
+        .unwrap();
+        let ok = scan(&root, "scan").expect("alias fixture scans");
+        std::fs::remove_dir_all(&root).ok();
+        let edges = ok["versions"][0]["edges"].as_array().unwrap();
+        let pairs: Vec<_> = edges
+            .iter()
+            .map(|edge| {
+                (
+                    edge["from"].as_str().unwrap(),
+                    edge["to"].as_str().unwrap(),
+                    edge["inferred"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert!(
+            pairs.contains(&("module:src/a.ts", "module:src/b.ts", true)),
+            "{pairs:?}"
+        );
+        assert!(
+            pairs.contains(&("module:entry.ts", "module:src/b.ts", true)),
+            "{pairs:?}"
+        );
+        assert!(pairs.iter().all(|(_, _, inferred)| *inferred));
+        let nodes = ok["versions"][0]["nodes"].as_array().unwrap();
+        let importer = nodes
+            .iter()
+            .find(|node| node["id"] == "module:src/a.ts")
+            .unwrap();
+        assert_eq!(
+            importer["pluginData"]["scan.unresolved"],
+            "@/missing=unresolved"
+        );
+        assert!(!importer["pluginData"]["scan.unresolved"]
+            .as_str()
+            .unwrap()
+            .contains("react"));
+
+        let escaped_root =
+            std::env::temp_dir().join(format!("pt-scan-alias-escape-{}", std::process::id()));
+        std::fs::create_dir_all(&escaped_root).unwrap();
+        std::fs::write(
+            escaped_root.join("tsconfig.json"),
+            "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"../secret/*\"]}}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            escaped_root.join("inside.ts"),
+            "import outside from '@/outside';\nimport react from 'react';\nexport const inside = 1;\n",
+        )
+        .unwrap();
+        let escaped = scan(&escaped_root, "scan").expect("escaped alias scans");
+        std::fs::remove_dir_all(&escaped_root).ok();
+        assert!(escaped["versions"][0]["edges"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let inside = escaped["versions"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "module:inside.ts")
+            .unwrap();
+        assert_eq!(inside["pluginData"]["scan.unresolved"], "@/outside=escaped");
+
+        let bare_root =
+            std::env::temp_dir().join(format!("pt-scan-alias-none-{}", std::process::id()));
+        let bare_src = bare_root.join("src");
+        std::fs::create_dir_all(&bare_src).unwrap();
+        std::fs::write(bare_src.join("b.ts"), "export const b = 1;\n").unwrap();
+        std::fs::write(
+            bare_root.join("a.ts"),
+            "import panel from '@/src/b';\nexport const a = 1;\n",
+        )
+        .unwrap();
+        let bare = scan(&bare_root, "scan").expect("unconfigured alias scans");
+        std::fs::remove_dir_all(&bare_root).ok();
+        assert!(bare["versions"][0]["edges"].as_array().unwrap().is_empty());
+        let bare_node = bare["versions"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "module:a.ts")
+            .unwrap();
+        assert!(
+            bare_node["pluginData"].get("scan.unresolved").is_none(),
+            "{bare_node:?}"
         );
     }
 
@@ -2112,34 +3088,51 @@ const payload = serializeFinding("secretInternalValue");
 "##;
         let facts = structural_facts(text);
         let rendered = format!("{facts:?}");
-        for forbidden in ["sk-live-secret-token", "secretInternalValue", "secretinternal", "live"] {
-            assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
+        for forbidden in [
+            "sk-live-secret-token",
+            "secretInternalValue",
+            "secretinternal",
+            "live",
+        ] {
+            assert!(
+                !rendered.contains(forbidden),
+                "{forbidden} leaked in {rendered}"
+            );
         }
     }
 
     #[test]
     fn parser_jsx_control_extraction_does_not_treat_capitalized_components_as_dom_controls() {
-        let facts = structural_facts(r#"const view = <><Select name="run"/><select name="real"/></>;"#);
+        let facts =
+            structural_facts(r#"const view = <><Select name="run"/><select name="real"/></>;"#);
         assert!(!facts.controls.contains("select:run"), "{facts:?}");
         assert!(facts.controls.contains("select:real"), "{facts:?}");
     }
 
     #[test]
     fn parser_jsx_static_expression_attributes_keep_hidden_input_exclusion() {
-        let facts = structural_facts(r#"const view = <><input type={"hidden"} name="run"/><input type={"text"} name={"ready"}/></>;"#);
+        let facts = structural_facts(
+            r#"const view = <><input type={"hidden"} name="run"/><input type={"text"} name={"ready"}/></>;"#,
+        );
         assert!(!facts.controls.contains("input:run"), "{facts:?}");
         assert!(facts.controls.contains("input:ready"), "{facts:?}");
     }
 
     #[test]
     fn parser_named_control_events_reject_control_characters() {
-        let facts = structural_facts("const field = form.elements.namedItem('run\tbad');\nfield.onchange = () => {};\n");
-        assert!(!facts.events.iter().any(|event| event.contains('\t')), "{facts:?}");
+        let facts = structural_facts(
+            "const field = form.elements.namedItem('run\tbad');\nfield.onchange = () => {};\n",
+        );
+        assert!(
+            !facts.events.iter().any(|event| event.contains('\t')),
+            "{facts:?}"
+        );
     }
 
     #[test]
     fn parser_duplicate_local_control_names_do_not_misattribute_handlers() {
-        let facts = structural_facts(r#"
+        let facts = structural_facts(
+            r#"
 function setupFirst() {
   const field = form.elements.namedItem('first');
   field.onchange = () => {};
@@ -2148,7 +3141,8 @@ function setupSecond() {
   const field = form.elements.namedItem('second');
   field.addEventListener('change', save);
 }
-"#);
+"#,
+        );
         assert!(!facts.events.contains("change:first"), "{facts:?}");
         assert!(!facts.events.contains("change:second"), "{facts:?}");
     }
@@ -2162,12 +3156,14 @@ function setupSecond() {
 
     #[test]
     fn parser_jsx_and_dom_events_keep_named_control_association() {
-        let facts = structural_facts(r#"
+        let facts = structural_facts(
+            r#"
 const view = <select name="jsxRun" onChange={save}/>;
 const runField = form.elements.namedItem('run') as HTMLSelectElement;
 runField.onchange = () => {};
 document.querySelector('button')?.addEventListener('click', save);
-"#);
+"#,
+        );
         assert!(facts.events.contains("change:jsxRun"), "{facts:?}");
         assert!(facts.events.contains("change:run"), "{facts:?}");
         assert!(facts.events.contains("click"), "{facts:?}");
@@ -2175,12 +3171,14 @@ document.querySelector('button')?.addEventListener('click', save);
 
     #[test]
     fn parser_serialization_ignores_comments_strings_and_regex_content() {
-        let facts = structural_facts(r#"
+        let facts = structural_facts(
+            r#"
 const pattern = /[a/*]/;
 // function serializeCommented(input) { return input; }
 const note = 'deserializeStringified';
 function serializeFinding(input) { return JSON.stringify(input); }
-"#);
+"#,
+        );
         assert!(facts.serialization.contains("finding"), "{facts:?}");
         assert!(facts.serialization.contains("json"), "{facts:?}");
         assert!(!facts.serialization.contains("commented"), "{facts:?}");
@@ -2189,17 +3187,20 @@ function serializeFinding(input) { return JSON.stringify(input); }
 
     #[test]
     fn parser_visible_text_excludes_plain_function_string_arguments() {
-        let facts = structural_facts(r#"const fixed = replace('<span>Should not count</span>', value);"#);
+        let facts =
+            structural_facts(r#"const fixed = replace('<span>Should not count</span>', value);"#);
         assert!(!facts.visible_tokens.contains("should"), "{facts:?}");
         assert!(!facts.visible_tokens.contains("count"), "{facts:?}");
     }
 
     #[test]
     fn parser_regex_escape_does_not_hide_later_live_controls() {
-        let facts = structural_facts(r#"
+        let facts = structural_facts(
+            r#"
 const pattern = /[a/*]/; const view = `<select name="run"></select>`;
 const jsx = <div>{ready && <span>Original runtime reference</span>}<select name="jsxRun" onChange={save}/></div>;
-"#);
+"#,
+        );
         assert!(facts.controls.contains("select:run"), "{facts:?}");
         assert!(facts.controls.contains("select:jsxRun"), "{facts:?}");
         assert!(facts.visible_tokens.contains("original"), "{facts:?}");
@@ -2207,18 +3208,23 @@ const jsx = <div>{ready && <span>Original runtime reference</span>}<select name=
 
     #[test]
     fn unicode_before_serialization_code_does_not_break_fact_extraction() {
-        let text = format!("{} function serializeFinding(input) {{ return JSON.stringify(input); }}", "İ".repeat(300));
+        let text = format!(
+            "{} function serializeFinding(input) {{ return JSON.stringify(input); }}",
+            "İ".repeat(300)
+        );
         let facts = structural_facts(&text);
         assert!(facts.serialization.contains("finding"));
     }
 
     #[test]
     fn camel_case_named_controls_keep_event_association() {
-        let facts = structural_facts(r#"
+        let facts = structural_facts(
+            r#"
 const markup = `<select name="runId"></select>`;
 const runField = form.elements.namedItem('runId') as HTMLSelectElement;
 runField.onchange = () => {};
-"#);
+"#,
+        );
         assert!(facts.events.contains("change:runId"), "{facts:?}");
     }
 
@@ -2237,33 +3243,42 @@ runField.onchange = () => {};
 
     #[test]
     fn comment_stripping_does_not_erase_regexes_or_visible_urls() {
-        let facts = structural_facts(r#"
+        let facts = structural_facts(
+            r#"
 const pattern = /[/*]/;
 const markup = `<a>https://example.test</a><select name="run"></select>`;
-"#);
+"#,
+        );
         assert!(facts.controls.contains("select:run"), "{facts:?}");
     }
 
     #[test]
     fn structural_facts_ignore_commented_hidden_and_secret_shaped_controls() {
-        let facts = structural_facts(r#"
+        let facts = structural_facts(
+            r#"
 // <input name="apiToken">
 /* <select name="sk-live-secret"></select> */
 const hidden = `<input type="hidden" name="apiToken">`;
 const visible = `<select name="run"></select>`;
-"#);
+"#,
+        );
         assert!(facts.controls.contains("select:run"), "{facts:?}");
         let rendered = format!("{facts:?}");
         for forbidden in ["apiToken", "apitoken", "sk-live-secret"] {
-            assert!(!rendered.contains(forbidden), "{forbidden} leaked in {rendered}");
+            assert!(
+                !rendered.contains(forbidden),
+                "{forbidden} leaked in {rendered}"
+            );
         }
     }
 
     #[test]
     fn control_type_matching_uses_real_attribute_names_and_spacing() {
-        let facts = structural_facts(r#"
+        let facts = structural_facts(
+            r#"
 const markup = `<input data-type="hidden" name="run"><input type = "hidden" name="hiddenrun">`;
-"#);
+"#,
+        );
         assert!(facts.controls.contains("input:run"), "{facts:?}");
         assert!(!facts.controls.contains("input:hiddenrun"), "{facts:?}");
     }
@@ -2276,16 +3291,20 @@ const markup = `<input data-type="hidden" name="run"><input type = "hidden" name
 
     #[test]
     fn inline_handlers_are_extracted_from_later_controls() {
-        let facts = structural_facts(r#"
+        let facts = structural_facts(
+            r#"
 const markup = `<select name="first" onchange="a()"></select><select name = "second" onchange="b()"></select>`;
-"#);
+"#,
+        );
         assert!(facts.events.contains("change:first"), "{facts:?}");
         assert!(facts.events.contains("change:second"), "{facts:?}");
     }
 
     #[test]
     fn visible_text_inside_conditional_markup_is_extracted() {
-        let facts = structural_facts(r#"const view = <div>{ready && <span>Original runtime reference</span>}</div>;"#);
+        let facts = structural_facts(
+            r#"const view = <div>{ready && <span>Original runtime reference</span>}</div>;"#,
+        );
         assert!(facts.visible_tokens.contains("original"), "{facts:?}");
         assert!(facts.visible_tokens.contains("runtime"), "{facts:?}");
     }
@@ -2298,7 +3317,10 @@ const markup = `<select name="first" onchange="a()"></select><select name = "sec
 
     #[test]
     fn structural_fact_values_remain_bounded_single_lines() {
-        let text = format!("<label>{}</label><select name=\"run\"></select>", "visible ".repeat(300));
+        let text = format!(
+            "<label>{}</label><select name=\"run\"></select>",
+            "visible ".repeat(300)
+        );
         let facts = structural_facts(&text);
         for value in [
             bounded_join(&facts.visible_tokens, 360),
@@ -2322,19 +3344,46 @@ type WidgetProps = { ready: boolean };
 interface WidgetState { ready: boolean }
 declare function declaredOnly(): void;
 "#;
-        for symbol in ["route", "helper", "Widget", "WidgetProps", "WidgetState", "declaredOnly"] {
-            assert!(source_declares_symbol(text, "src/gateway.ts", symbol), "{symbol}");
+        for symbol in [
+            "route",
+            "helper",
+            "Widget",
+            "WidgetProps",
+            "WidgetState",
+            "declaredOnly",
+        ] {
+            assert!(
+                source_declares_symbol(text, "src/gateway.ts", symbol),
+                "{symbol}"
+            );
         }
-        assert!(!source_declares_symbol(text, "src/gateway.ts", "commentedOut"));
+        assert!(!source_declares_symbol(
+            text,
+            "src/gateway.ts",
+            "commentedOut"
+        ));
         assert!(!source_declares_symbol(text, "src/gateway.ts", "missing"));
-        assert!(!source_declares_symbol("export const unrelated = true;", "src/gateway.ts", "gateway"));
-        assert!(!source_declares_symbol("export function broken( {", "src/broken.ts", "broken"));
+        assert!(!source_declares_symbol(
+            "export const unrelated = true;",
+            "src/gateway.ts",
+            "gateway"
+        ));
+        assert!(!source_declares_symbol(
+            "export function broken( {",
+            "src/broken.ts",
+            "broken"
+        ));
     }
 
     #[test]
     fn explicit_javascript_language_supports_extensionless_scripts() {
         assert_eq!(
-            lookup_source_symbol("function route() { return true; }", "scripts/gateway", "route", Some("javascript")),
+            lookup_source_symbol(
+                "function route() { return true; }",
+                "scripts/gateway",
+                "route",
+                Some("javascript")
+            ),
             SourceSymbolLookup::Found
         );
     }
