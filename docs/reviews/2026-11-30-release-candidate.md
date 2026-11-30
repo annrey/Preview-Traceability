@@ -2,7 +2,7 @@
 
 **Outcome:** A copied portable package can review a synthetic ready finding, reject a digest mismatch, read the finding back after restart and after the package directory is replaced, and leave an unresolved link unresolved. The browser shows the comparison wording the RPD names. v1.0 stays on hold.
 
-**Pinned inputs:** Preview-Traceability base [`72d74d7`](https://github.com/annrey/Preview-Traceability/commit/72d74d7). Package profile `debug`, version `0.1.0`, Linux x86_64. Synthetic fixtures only: `examples/captured-orders.bundle.json`, `examples/start-control.bundle.json`, `examples/parity.bundle.json`. The Start control fixture gained two synthetic evidence notes so the browser can show a record with no check and an unresolved candidate. No H5GAME files were used.
+**Pinned inputs:** Implementation [`e94345c`](https://github.com/annrey/Preview-Traceability/commit/e94345c4f8d577bbede5763e16bcf8b230b19049) on `cursor/release-candidate-f430`, based on [`72d74d7`](https://github.com/annrey/Preview-Traceability/commit/72d74d7). Package profile `debug`, version `0.1.0`, Linux x86_64. Synthetic fixtures only: `examples/captured-orders.bundle.json`, `examples/start-control.bundle.json`, `examples/parity.bundle.json`. The Start control fixture gained two synthetic evidence notes so the browser can show a record with no check and an unresolved candidate. No H5GAME files were used.
 
 **Allowed side effects:** a second harness, those two fixture notes, path-panel placement when the drawers are open, and readable finding controls. No release tag. No change to confirmation rules.
 
