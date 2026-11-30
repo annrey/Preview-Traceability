@@ -1118,6 +1118,340 @@ fn bounded_join(values: &BTreeSet<String>, max_chars: usize) -> String {
     out
 }
 
+fn bounded_join_in_order(values: &[String], max_chars: usize) -> String {
+    let mut out = String::new();
+    for value in values {
+        let needed = value.chars().count() + usize::from(!out.is_empty());
+        if out.chars().count() + needed > max_chars {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(value);
+    }
+    out
+}
+
+fn anchor_symbol_text(symbol: &str) -> bool {
+    !symbol.trim().is_empty()
+        && symbol.chars().count() <= 100
+        && !symbol
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\''))
+}
+
+fn binding_name(node: tree_sitter::Node<'_>, source: &str) -> Option<String> {
+    let name = node.child_by_field_name("name")?;
+    let text = node_text(name, source);
+    anchor_symbol_text(text).then(|| text.to_string())
+}
+
+fn push_unique(names: &mut Vec<String>, name: String) {
+    if !names.iter().any(|existing| existing == &name) {
+        names.push(name);
+    }
+}
+
+fn names_in_declaration(node: tree_sitter::Node<'_>, source: &str, out: &mut Vec<String>) {
+    match node.kind() {
+        "function_declaration"
+        | "generator_function_declaration"
+        | "function_signature"
+        | "class_declaration"
+        | "abstract_class_declaration"
+        | "interface_declaration"
+        | "type_alias_declaration"
+        | "enum_declaration" => {
+            if let Some(name) = binding_name(node, source) {
+                push_unique(out, name);
+            }
+        }
+        "lexical_declaration" | "variable_declaration" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.kind() == "variable_declarator" {
+                    if let Some(name) = binding_name(child, source) {
+                        push_unique(out, name);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Top-level declaration names and the local names an export actually
+/// binds. A method inside a class is not a module anchor: source
+/// resolution would find it, but it is not the module's surface.
+fn module_anchor_names(root: tree_sitter::Node<'_>, source: &str) -> (Vec<String>, Vec<String>) {
+    let mut top_level = Vec::new();
+    let mut exported = Vec::new();
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        names_in_declaration(statement, source, &mut top_level);
+        if statement.kind() != "export_statement" {
+            continue;
+        }
+        let mut inner = statement.walk();
+        for child in statement.named_children(&mut inner) {
+            let mut nested = Vec::new();
+            names_in_declaration(child, source, &mut nested);
+            for name in nested {
+                push_unique(&mut top_level, name.clone());
+                push_unique(&mut exported, name);
+            }
+            if child.kind() == "export_clause" {
+                let mut clause = child.walk();
+                for specifier in child.named_children(&mut clause) {
+                    if specifier.kind() == "export_specifier" {
+                        if let Some(name) = binding_name(specifier, source) {
+                            push_unique(&mut exported, name);
+                        }
+                    }
+                }
+            }
+            if child.kind() == "identifier" {
+                let text = node_text(child, source);
+                if anchor_symbol_text(text) {
+                    push_unique(&mut exported, text.to_string());
+                }
+            }
+        }
+    }
+    (top_level, exported)
+}
+
+fn choose_module_anchor(
+    root: tree_sitter::Node<'_>,
+    source: &str,
+    stem: &str,
+) -> Option<(String, &'static str)> {
+    let (top_level, exported) = module_anchor_names(root, source);
+    if top_level.iter().any(|name| name == stem) {
+        return Some((stem.to_string(), "stem"));
+    }
+    if let Some(name) = exported
+        .iter()
+        .find(|name| top_level.iter().any(|declared| declared == *name))
+    {
+        return Some((name.clone(), "export"));
+    }
+    top_level.first().cloned().map(|name| (name, "declaration"))
+}
+
+enum SpecClass {
+    External,
+    Root,
+    Relative,
+    Bare,
+}
+
+fn spec_class(spec: &str) -> SpecClass {
+    if spec.contains("://") || spec.starts_with("//") {
+        SpecClass::External
+    } else if spec.starts_with('/') {
+        SpecClass::Root
+    } else if spec.starts_with("./") || spec.starts_with("../") {
+        SpecClass::Relative
+    } else {
+        SpecClass::Bare
+    }
+}
+
+enum ImportDisposition {
+    Edge(String),
+    Gap(&'static str),
+}
+
+fn dispose_import(
+    root: &Path,
+    relatives: &BTreeMap<PathBuf, (String, String)>,
+    dropped: &std::collections::HashSet<String>,
+    from_dir: &Path,
+    spec: &str,
+) -> ImportDisposition {
+    if spec.contains('?') || spec.contains('#') {
+        return ImportDisposition::Gap("unresolved");
+    }
+    let candidate = match spec_class(spec) {
+        SpecClass::External => return ImportDisposition::Gap("external"),
+        SpecClass::Root => match normalize(Path::new(""), spec.trim_start_matches('/')) {
+            Some(path) => path,
+            None => return ImportDisposition::Gap("escaped"),
+        },
+        SpecClass::Relative | SpecClass::Bare => match normalize(from_dir, spec) {
+            Some(path) => path,
+            None => return ImportDisposition::Gap("escaped"),
+        },
+    };
+    match resolve_file(root, &candidate) {
+        Some(resolved) => match relatives.get(&resolved) {
+            Some((to_relative, _)) if dropped.contains(to_relative) => {
+                ImportDisposition::Gap("dropped")
+            }
+            Some((to_relative, _)) => ImportDisposition::Edge(to_relative.clone()),
+            None => ImportDisposition::Gap("non-module"),
+        },
+        None => ImportDisposition::Gap("unresolved"),
+    }
+}
+
+fn gap_entry(spec: &str, reason: &str) -> Option<String> {
+    if spec.is_empty() || spec.chars().count() > 180 {
+        return None;
+    }
+    if spec
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, ',' | '=' | '"' | '\''))
+    {
+        return None;
+    }
+    Some(format!("{spec}={reason}"))
+}
+
+fn record_gap(
+    gaps: &mut BTreeMap<String, Vec<String>>,
+    warnings: &mut Vec<String>,
+    from_relative: &str,
+    spec: &str,
+    reason: &'static str,
+) {
+    match gap_entry(spec, reason) {
+        Some(entry) => {
+            let list = gaps.entry(from_relative.to_string()).or_default();
+            if !list.contains(&entry) {
+                list.push(entry);
+            }
+        }
+        None => warnings.push(format!(
+            "scan: {from_relative} import cannot be stored as a scan.unresolved gap ({reason})"
+        )),
+    }
+}
+
+fn starts_with_ignore_ascii(text: &str, prefix: &str) -> bool {
+    let mut chars = text.chars();
+    prefix.chars().all(|expected| {
+        chars
+            .next()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&expected))
+    })
+}
+
+fn html_script_srcs(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < text.len() {
+        if !text.is_char_boundary(index) {
+            index += 1;
+            continue;
+        }
+        let rest = &text[index..];
+        if rest.starts_with("<!--") {
+            match rest[4..].find("-->") {
+                Some(end) => {
+                    index += 4 + end + 3;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let boundary = starts_with_ignore_ascii(rest, "<script")
+            && rest
+                .chars()
+                .nth("<script".chars().count())
+                .is_some_and(|c| c.is_whitespace() || c == '>' || c == '/');
+        if !boundary {
+            index += rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            continue;
+        }
+        let Some(tag_end) = html_tag_end(rest) else {
+            break;
+        };
+        let tag = &rest[..tag_end];
+        if script_tag_is_code(tag) {
+            if let Some(src) = script_src_attribute(tag) {
+                if !out.contains(&src) {
+                    out.push(src);
+                }
+            }
+        }
+        index += tag_end;
+    }
+    out
+}
+
+fn html_tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (offset, c) in tag.char_indices().skip(1) {
+        if let Some(open) = quote {
+            if c == open {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '>' => return Some(offset + c.len_utf8()),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn script_tag_is_code(tag: &str) -> bool {
+    let Some(value) = html_attribute(tag, "type") else {
+        return true;
+    };
+    let value = value.trim();
+    value.is_empty()
+        || value.eq_ignore_ascii_case("module")
+        || value.eq_ignore_ascii_case("text/javascript")
+        || value.eq_ignore_ascii_case("application/javascript")
+}
+
+fn script_src_attribute(tag: &str) -> Option<String> {
+    let value = html_attribute(tag, "src")?;
+    if value.is_empty() || value.chars().count() > 300 {
+        return None;
+    }
+    Some(value)
+}
+
+fn html_attribute(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{name}=");
+    let mut search_from = 0;
+    while let Some(found) = lower[search_from..].find(&needle) {
+        let absolute = search_from + found;
+        let boundary_ok = absolute == 0
+            || lower.as_bytes()[absolute - 1].is_ascii_whitespace()
+            || lower.as_bytes()[absolute - 1] == b'<';
+        if !boundary_ok {
+            search_from = absolute + needle.len();
+            continue;
+        }
+        let value_at = absolute + needle.len();
+        let bytes = tag.as_bytes();
+        if value_at >= bytes.len() {
+            return None;
+        }
+        let quote = bytes[value_at];
+        if quote == b'"' || quote == b'\'' {
+            let rest = &tag[value_at + 1..];
+            let end = rest.find(quote as char)?;
+            return Some(rest[..end].to_string());
+        }
+        let rest = &tag[value_at..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '>')
+            .unwrap_or(rest.len());
+        return Some(rest[..end].to_string());
+    }
+    None
+}
+
 /// Scan `root` and emit a draft bundle as JSON. The snapshot is a single
 /// version whose every edge is `inferred` — nothing here is confirmed
 /// mapping until a reviewer says so.
@@ -1151,7 +1485,9 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
         let mut parts = Vec::new();
         for component in relative_path.components() {
             match component {
-                Component::Normal(part) => parts.push(part.to_str().ok_or("non-UTF-8 path")?.to_string()),
+                Component::Normal(part) => {
+                    parts.push(part.to_str().ok_or("non-UTF-8 path")?.to_string())
+                }
                 Component::CurDir => {}
                 _ => return Err("scanned relative path contains an unsupported component".into()),
             }
@@ -1210,21 +1546,17 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
             "label": stem,
             "kind": kind,
             "description": "Scanned module — unconfirmed draft structure.",
-            "codeLinks": [{
-                "path": link_path,
-                "symbol": stem,
-                "language": language,
-                "revision": snapshot_id,
-            }],
         });
         if stem == "index" && !parent.is_empty() {
             node["contextLabel"] = json!(parent);
         }
-        let text = fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let text =
+            fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
         let parsed = parse_source(&text, uses_tsx_grammar(relative)).ok();
         if parsed.is_none() {
-            warnings.push(format!("scan: no parse tree produced for {relative}; structural facts and imports omitted"));
+            warnings.push(format!(
+                "scan: no parse tree produced for {relative}; structural facts and imports omitted"
+            ));
         }
         let parse_partial = parsed.as_ref().map(|parsed| parsed.partial).unwrap_or(true);
         imports_by_file.insert(
@@ -1238,8 +1570,31 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
             .as_ref()
             .map(|parsed| structural_facts_from_parsed(parsed, &text))
             .unwrap_or_default();
+        let anchor = if parse_partial {
+            None
+        } else {
+            parsed
+                .as_ref()
+                .and_then(|parsed| choose_module_anchor(parsed.tree.root_node(), &text, stem))
+        };
+        let symbol_basis = if parse_partial {
+            "unparsed"
+        } else if let Some((_, basis)) = &anchor {
+            *basis
+        } else {
+            "absent"
+        };
+        if let Some((symbol, _)) = &anchor {
+            node["codeLinks"] = json!([{
+                "path": link_path,
+                "symbol": symbol,
+                "language": language,
+                "revision": snapshot_id,
+            }]);
+        }
         let mut plugin_data = serde_json::Map::new();
         plugin_data.insert("scan.extractor".into(), json!("typescript-parser-v2"));
+        plugin_data.insert("scan.symbolbasis".into(), json!(symbol_basis));
         if parse_partial {
             plugin_data.insert("scan.parse".into(), json!("partial"));
         }
@@ -1250,46 +1605,14 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
             ("scan.serialization", &facts.serialization, 240),
         ] {
             let value = bounded_join(values, max);
-            if !value.is_empty() { plugin_data.insert(key.into(), json!(value)); }
+            if !value.is_empty() {
+                plugin_data.insert(key.into(), json!(value));
+            }
         }
         node["pluginData"] = Value::Object(plugin_data);
         nodes.push(node);
     }
 
-    let mut edges = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (file, (from_relative, _)) in &relatives {
-        if dropped.contains(from_relative) { continue }
-        let imports = imports_by_file.get(file).ok_or_else(|| format!("missing scanned imports for {}", file.display()))?;
-        let dir = Path::new(from_relative).parent().unwrap_or(Path::new(""));
-        for spec in imports {
-            let Some(candidate) = normalize(dir, spec) else {
-                continue;
-            };
-            if let Some(resolved) = resolve_file(root, &candidate) {
-                if let Some((to_relative, _)) = relatives.get(&resolved) {
-                    if to_relative != from_relative
-                        && !dropped.contains(from_relative)
-                        && !dropped.contains(to_relative)
-                    {
-                        let key = (from_relative.clone(), to_relative.clone());
-                        if seen.insert(key) {
-                            edges.push(json!({
-                                "from": module_id(from_relative),
-                                "to": module_id(to_relative),
-                                "type": "dependsOn",
-                                "inferred": true,
-                            }));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    for skip in &skipped {
-        warnings.push(format!("scan: skipped {skip}"));
-    }
     if nodes.is_empty() {
         return Err(format!(
             "every discovered module was skipped ({}); no draft produced: {}",
@@ -1297,15 +1620,133 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
             skipped.join("; ")
         ));
     }
-    Ok((json!({
-        "schemaVersion": crate::CURRENT_BUNDLE_SCHEMA_VERSION,
-        "versions": [{
-            "id": snapshot_id,
-            "label": format!("Scanned draft — all links unconfirmed ({})", root.display()),
-            "nodes": nodes,
-            "edges": edges,
-        }],
-    }), warnings))
+
+    let mut page_scripts = Vec::new();
+    let index_html = root.join("index.html");
+    match fs::symlink_metadata(&index_html) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            warnings.push("scan: skipped index.html: symlink".to_string());
+        }
+        Ok(metadata) if metadata.is_file() && metadata.len() > 1024 * 1024 => {
+            warnings.push("scan: skipped index.html: larger than 1 MiB".to_string());
+        }
+        Ok(metadata) if metadata.is_file() => match fs::read_to_string(&index_html) {
+            Ok(text) => {
+                page_scripts = html_script_srcs(&text);
+                if module_id("index.html").chars().count() <= 128 {
+                    nodes.push(json!({
+                            "id": module_id("index.html"),
+                            "label": "index",
+                            "kind": "component",
+                            "contextLabel": "preview page",
+                            "description": "Scanned preview page — unconfirmed entry scripts, not a confirmed surface.",
+                            "pluginData": {
+                                "scan.extractor": "html-script-v1",
+                                "scan.page": "index.html",
+                                "scan.symbolbasis": "absent",
+                            },
+                        }));
+                } else {
+                    warnings.push(
+                        "scan: skipped index.html: node id would exceed 128 characters".to_string(),
+                    );
+                    page_scripts.clear();
+                }
+            }
+            Err(error) => warnings.push(format!("scan: skipped index.html: {error}")),
+        },
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => warnings.push(format!("scan: skipped index.html: {error}")),
+    }
+
+    let mut edges = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut gaps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut sites = Vec::new();
+    for (file, (from_relative, _)) in &relatives {
+        if dropped.contains(from_relative) {
+            continue;
+        }
+        let imports = imports_by_file
+            .get(file)
+            .ok_or_else(|| format!("missing scanned imports for {}", file.display()))?;
+        let dir = Path::new(from_relative)
+            .parent()
+            .unwrap_or(Path::new(""))
+            .to_path_buf();
+        sites.push((from_relative.clone(), dir, imports.clone()));
+    }
+    if nodes
+        .iter()
+        .any(|node| node["id"] == module_id("index.html"))
+    {
+        sites.push(("index.html".to_string(), PathBuf::new(), page_scripts));
+    }
+    for (from_relative, dir, specs) in sites {
+        for spec in specs {
+            match dispose_import(root, &relatives, &dropped, &dir, &spec) {
+                ImportDisposition::Edge(to_relative) if to_relative != from_relative => {
+                    let key = (from_relative.clone(), to_relative.clone());
+                    if seen.insert(key) {
+                        edges.push(json!({
+                            "from": module_id(&from_relative),
+                            "to": module_id(&to_relative),
+                            "type": "dependsOn",
+                            "inferred": true,
+                        }));
+                    }
+                }
+                ImportDisposition::Edge(_) => {}
+                ImportDisposition::Gap(reason) => {
+                    record_gap(&mut gaps, &mut warnings, &from_relative, &spec, reason);
+                }
+            }
+        }
+    }
+    for node in &mut nodes {
+        let Some(id) = node["id"].as_str() else {
+            continue;
+        };
+        let Some(relative) = id.strip_prefix("module:") else {
+            continue;
+        };
+        let Some(entries) = gaps.get(relative) else {
+            continue;
+        };
+        let stored = bounded_join_in_order(entries, 500);
+        if stored.is_empty() {
+            continue;
+        }
+        if stored.chars().count()
+            < entries
+                .iter()
+                .map(|entry| entry.chars().count())
+                .sum::<usize>()
+                + entries.len().saturating_sub(1)
+        {
+            warnings.push(format!(
+                "scan: unresolved import list truncated for {relative}"
+            ));
+        }
+        node["pluginData"]["scan.unresolved"] = json!(stored);
+    }
+
+    for skip in &skipped {
+        warnings.push(format!("scan: skipped {skip}"));
+    }
+    Ok((
+        json!({
+            "schemaVersion": crate::CURRENT_BUNDLE_SCHEMA_VERSION,
+            "versions": [{
+                "id": snapshot_id,
+                "label": "Scanned draft — all links unconfirmed",
+                "nodes": nodes,
+                "edges": edges,
+            }],
+        }),
+        warnings,
+    ))
 }
 
 #[cfg(test)]
@@ -1422,7 +1863,11 @@ const url = 'https://example.test/x';
     fn scan_marks_parser_v2_and_partial_parse_status() {
         let root = std::env::temp_dir().join(format!("pt-scan-parser-v2-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("valid.ts"), "import './component';\nexport const valid = true;\n").unwrap();
+        std::fs::write(
+            root.join("valid.ts"),
+            "import './component';\nexport const valid = true;\n",
+        )
+        .unwrap();
         std::fs::write(root.join("component.tsx"), "export const view = <div>\n").unwrap();
         let result = scan(&root, "scan");
         std::fs::remove_dir_all(&root).ok();
@@ -1430,12 +1875,31 @@ const url = 'https://example.test/x';
         crate::validate(serde_json::to_string(&bundle).unwrap().as_bytes())
             .expect("parser scan bundle validates");
         let nodes = bundle["versions"][0]["nodes"].as_array().unwrap();
-        assert!(nodes.iter().all(|node| node["pluginData"]["scan.extractor"] == "typescript-parser-v2"), "{nodes:?}");
-        let incomplete = nodes.iter().find(|node| node["id"] == "module:component.tsx").expect("component node");
+        assert!(
+            nodes
+                .iter()
+                .all(|node| node["pluginData"]["scan.extractor"] == "typescript-parser-v2"),
+            "{nodes:?}"
+        );
+        let incomplete = nodes
+            .iter()
+            .find(|node| node["id"] == "module:component.tsx")
+            .expect("component node");
         assert_eq!(incomplete["pluginData"]["scan.parse"], "partial");
-        let valid = nodes.iter().find(|node| node["id"] == "module:valid.ts").expect("valid node");
+        assert_eq!(incomplete["pluginData"]["scan.symbolbasis"], "unparsed");
+        assert!(incomplete.get("codeLinks").is_none(), "{incomplete:?}");
+        let valid = nodes
+            .iter()
+            .find(|node| node["id"] == "module:valid.ts")
+            .expect("valid node");
         assert!(valid["pluginData"].get("scan.parse").is_none(), "{valid:?}");
-        assert!(bundle["versions"][0]["edges"].as_array().unwrap().iter().all(|edge| edge["inferred"] == true));
+        assert_eq!(valid["pluginData"]["scan.symbolbasis"], "stem");
+        assert_eq!(valid["codeLinks"][0]["symbol"], "valid");
+        assert!(bundle["versions"][0]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|edge| edge["inferred"] == true));
     }
 
     #[test]
@@ -1467,6 +1931,151 @@ const url = 'https://example.test/x';
         // that validate rejects it.
         crate::validate(serde_json::to_string(&bundle).unwrap().as_bytes())
             .expect("scanned bundle validates");
+        assert_eq!(
+            bundle["versions"][0]["label"],
+            "Scanned draft — all links unconfirmed"
+        );
+        let app = nodes
+            .iter()
+            .find(|node| node["id"] == "module:src/app.ts")
+            .expect("app");
+        assert_eq!(app["codeLinks"][0]["symbol"], "main");
+        assert_eq!(app["pluginData"]["scan.symbolbasis"], "export");
+        let app_text = std::fs::read_to_string(root.join("src/app.ts")).unwrap();
+        assert_eq!(
+            lookup_source_symbol(&app_text, "src/app.ts", "main", Some("typescript")),
+            SourceSymbolLookup::Found
+        );
+        assert_eq!(
+            lookup_source_symbol(&app_text, "src/app.ts", "app", Some("typescript")),
+            SourceSymbolLookup::NotFound
+        );
+    }
+
+    #[test]
+    fn module_anchor_uses_a_declared_name_not_a_nested_method_or_export_alias() {
+        let exported_text = "export function main(){ return 1 }\n";
+        let exported = parse_source(exported_text, false).unwrap();
+        assert_eq!(
+            choose_module_anchor(exported.tree.root_node(), exported_text, "app").unwrap(),
+            ("main".to_string(), "export")
+        );
+        let stem = "export const app = 1;\nexport function other(){}\n";
+        let parsed = parse_source(stem, false).unwrap();
+        assert_eq!(
+            choose_module_anchor(parsed.tree.root_node(), stem, "app")
+                .unwrap()
+                .1,
+            "stem"
+        );
+        let local = "function helper(){}\n";
+        let parsed = parse_source(local, false).unwrap();
+        assert_eq!(
+            choose_module_anchor(parsed.tree.root_node(), local, "app").unwrap(),
+            ("helper".to_string(), "declaration")
+        );
+        let none = "console.log(1)\n";
+        let parsed = parse_source(none, false).unwrap();
+        assert!(choose_module_anchor(parsed.tree.root_node(), none, "app").is_none());
+        let method = "export class City { app(){} }\n";
+        let parsed = parse_source(method, false).unwrap();
+        assert_eq!(
+            choose_module_anchor(parsed.tree.root_node(), method, "app").unwrap(),
+            ("City".to_string(), "export")
+        );
+        let alias = "function main(){}\nexport { main as app }\n";
+        let parsed = parse_source(alias, false).unwrap();
+        assert_eq!(
+            choose_module_anchor(parsed.tree.root_node(), alias, "app").unwrap(),
+            ("main".to_string(), "export")
+        );
+    }
+
+    #[test]
+    fn unresolved_imports_stay_gaps_and_the_preview_page_links_only_resolved_scripts() {
+        let root = std::env::temp_dir().join(format!("pt-scan-gaps-{}", std::process::id()));
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("index.css"), ".panel{color:black}\n").unwrap();
+        std::fs::write(src.join("helper.ts"), "export const helper = 1;\n").unwrap();
+        std::fs::write(
+            src.join("App.tsx"),
+            "export function App(){ return null }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("main.tsx"),
+            "import App from './App';\nimport './index.css';\nimport './missing-panel';\nimport helper from './helper?raw';\nexport function mount(){ return App }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("index.html"),
+            "<!doctype html><head><title>都市</title></head><body><div id=\"root\"></div>\n<!-- <script type=\"module\" src=\"/src/helper.ts\"></script> -->\n<script type=\"module\" src=\"/src/main.tsx\"></script>\n<script src=\"https://example.test/lib.js\"></script></body>",
+        )
+        .unwrap();
+        let result = scan_with_warnings(&root, "scan");
+        std::fs::remove_dir_all(&root).ok();
+        let (bundle, warnings) = result.expect("gap fixture scans");
+        crate::validate(serde_json::to_string(&bundle).unwrap().as_bytes())
+            .expect("gap bundle validates");
+        assert_eq!(
+            bundle["versions"][0]["label"],
+            "Scanned draft — all links unconfirmed"
+        );
+        assert!(!bundle["versions"][0]["label"]
+            .as_str()
+            .unwrap()
+            .contains(&root.display().to_string()));
+        let nodes = bundle["versions"][0]["nodes"].as_array().unwrap();
+        let edges = bundle["versions"][0]["edges"].as_array().unwrap();
+        let edge_pairs: Vec<_> = edges
+            .iter()
+            .map(|edge| (edge["from"].as_str().unwrap(), edge["to"].as_str().unwrap()))
+            .collect();
+        assert!(
+            edge_pairs.contains(&("module:src/main.tsx", "module:src/App.tsx")),
+            "{edge_pairs:?}"
+        );
+        assert!(
+            edge_pairs.contains(&("module:index.html", "module:src/main.tsx")),
+            "{edge_pairs:?}"
+        );
+        assert!(
+            !edge_pairs
+                .iter()
+                .any(|(_, to)| *to == "module:src/helper.ts"),
+            "{edge_pairs:?}"
+        );
+        assert!(
+            !edge_pairs.iter().any(|(_, to)| to.contains("css")),
+            "{edge_pairs:?}"
+        );
+        let main = nodes
+            .iter()
+            .find(|node| node["id"] == "module:src/main.tsx")
+            .unwrap();
+        assert_eq!(main["codeLinks"][0]["symbol"], "mount");
+        assert_eq!(main["pluginData"]["scan.symbolbasis"], "export");
+        assert_eq!(
+            main["pluginData"]["scan.unresolved"],
+            "./index.css=non-module,./missing-panel=unresolved,./helper?raw=unresolved"
+        );
+        let page = nodes
+            .iter()
+            .find(|node| node["id"] == "module:index.html")
+            .unwrap();
+        assert!(page.get("codeLinks").is_none(), "{page:?}");
+        assert_eq!(page["pluginData"]["scan.page"], "index.html");
+        assert_eq!(
+            page["pluginData"]["scan.unresolved"],
+            "https://example.test/lib.js=external"
+        );
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.contains("index.html")),
+            "{warnings:?}"
+        );
     }
 
     #[test]
