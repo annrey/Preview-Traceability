@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use cap_std::{ambient_authority, fs::Dir as CapDir};
 use axum::{
     body::Bytes,
     extract::State,
@@ -1022,8 +1023,7 @@ fn safe_source_relative_path(relative: &str) -> bool {
 }
 
 fn resolve_source_reference(
-    root: &Path,
-    canonical_root: &Path,
+    source_dir: &CapDir,
     source_revision: Option<&str>,
     link: &CodeLink,
 ) -> (&'static str, Option<String>) {
@@ -1042,24 +1042,27 @@ fn resolve_source_reference(
             Some("path must be a relative source-root path without parent traversal or backslashes".into()),
         );
     }
-    let candidate = root.join(&link.path);
-    let canonical = match fs::canonicalize(&candidate) {
-        Ok(canonical) => canonical,
-        Err(error) => return ("missingSource", Some(format!("source file is unavailable: {error}"))),
+    let mut file = match source_dir.open(&link.path) {
+        Ok(file) => file,
+        Err(error) => {
+            let message = error.to_string();
+            if message.contains("escape") || message.contains("outside") {
+                return (
+                    "invalidReference",
+                    Some("path resolves outside the selected source root".into()),
+                );
+            }
+            return ("missingSource", Some(format!("source file is unavailable: {error}")));
+        }
     };
-    if !canonical.starts_with(canonical_root) {
-        return (
-            "invalidReference",
-            Some("path resolves outside the selected source root".into()),
-        );
-    }
-    if !canonical.is_file() {
-        return ("missingSource", Some("source path is not a file".into()));
-    }
-    let size = match fs::metadata(&canonical) {
-        Ok(metadata) => metadata.len(),
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
         Err(error) => return ("missingSource", Some(format!("source file metadata is unavailable: {error}"))),
     };
+    if !metadata.is_file() {
+        return ("missingSource", Some("source path is not a file".into()));
+    }
+    let size = metadata.len();
     if size > MAX_BUNDLE_BYTES {
         return (
             "missingSource",
@@ -1116,15 +1119,15 @@ fn source_resolution_report(
     let mut references = Vec::new();
     let mut omitted = 0_usize;
 
-    let canonical_root = if let Some(root) = source_root {
+    let source_dir = if let Some(root) = source_root {
         let metadata = fs::metadata(root).map_err(|error| {
             invalid_input(format!("source root {} cannot be read: {error}", root.display()))
         })?;
         if !metadata.is_dir() {
             return Err(invalid_input(format!("source root {} is not a directory", root.display())));
         }
-        Some(fs::canonicalize(root).map_err(|error| {
-            invalid_input(format!("source root {} cannot be canonicalized: {error}", root.display()))
+        Some(CapDir::open_ambient_dir(root, ambient_authority()).map_err(|error| {
+            invalid_input(format!("source root {} cannot be opened as a capability directory: {error}", root.display()))
         })?)
     } else {
         None
@@ -1134,8 +1137,8 @@ fn source_resolution_report(
         for node in &version.nodes {
             for link in node.code_links.as_deref().unwrap_or(&[]) {
                 *counts.get_mut("total").expect("total count exists") += 1;
-                let (status, reason) = if let (Some(root), Some(canonical_root)) = (source_root, canonical_root.as_ref()) {
-                    resolve_source_reference(root, canonical_root, source_revision, link)
+                let (status, reason) = if let Some(source_dir) = source_dir.as_ref() {
+                    resolve_source_reference(source_dir, source_revision, link)
                 } else {
                     ("notChecked", Some("source root not supplied".into()))
                 };
