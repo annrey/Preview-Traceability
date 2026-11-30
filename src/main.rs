@@ -2145,13 +2145,21 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn write_new_file(path: &Path, bytes: &[u8], permissions_from: &Path) -> io::Result<()> {
+fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    #[cfg(unix)]
-    if let Ok(metadata) = fs::metadata(permissions_from) {
-        file.set_permissions(metadata.permissions())?;
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        std::io::Write::write_all(&mut file, bytes)
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(path);
     }
-    std::io::Write::write_all(&mut file, bytes)
+    result
 }
 
 fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -2398,7 +2406,7 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             let output_path = Path::new(&args[2]);
             let bytes = read_bundle_cli(input_path)?;
             let migrated = migrate_bundle_bytes(&bytes).map_err(migrate_cli_error)?;
-            write_new_file(output_path, &migrated, input_path).map_err(|error| {
+            write_new_file(output_path, &migrated).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     cli_error("conflict", format!("output bundle already exists: {}", output_path.display()))
                 } else {
@@ -3530,15 +3538,15 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn migrate_output_preserves_input_permissions() {
+    fn migrate_output_uses_private_permissions() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("pt-migrate-permissions-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let input = dir.join("input.json");
         let output = dir.join("output.json");
         std::fs::write(&input, "{}").unwrap();
-        std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o600)).unwrap();
-        write_new_file(&output, b"{}", &input).unwrap();
+        std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_new_file(&output, b"{}").unwrap();
         assert_eq!(std::fs::metadata(&output).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).ok();
     }
