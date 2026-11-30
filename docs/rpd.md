@@ -10,6 +10,16 @@ Let a reviewer point at something visible in an app, website, game, or prototype
 
 Two questions drive the experience: **What is behind this object?** and **What might this change affect?** The preview is the starting point for a finding. The project map is the starting point for understanding the system.
 
+### Object-centered QA
+
+The artifact is the shared work surface for design, development, QA, and an agent. A field card should let a second reviewer answer three questions: what did the first reviewer point at, what changed, and what evidence shows the result? Open on the artifact and reveal relationships on demand. A queue is another view of those same cards, with no separate issue identity.
+
+An anchor binds the bundle digest, snapshot ID, and stable object ID. Supported targets should grow beyond controls to status or behavior, diagram elements, and game actors or action segments. Supply only the locator a view needs: for example, a frame region, camera, clip and time, or an imported event ID. A location without a stable object may record a visible observation, but it must not silently attach to source. A missing or ambiguous candidate leaves the original intact and requires an explicit choice.
+
+2D is the default for review and tracing. Use 3D where a camera angle, depth, occlusion, placement, or motion changes the judgment. Both views and the offline CLI must agree about the same anchor and evidence state. Show static mappings by default; highlight an observed step only with evidence tied to a specific run. The original observation, a later retest, and an isolated simulation have separate provenance. Bundle integrity, mapping confirmation, and retest outcome are independent.
+
+For the first paired acceptance pass, use the same field-card flow for a synthetic web sidebar's selected-message handoff and a synthetic game landing with a visible foot-ground gap. In the web case, a sidebar → route → storage map is static unless a supplied run records it. In the game case, record the actor, clip and time as supplied, and leave the cause unknown without evidence. Keep private source, screenshots and agent sessions out of fixtures and GitHub.
+
 ## Scope and operating modes
 
 | Mode | Input | Result | Boundary |
@@ -98,6 +108,8 @@ The exact submitted-byte store and synthetic original-run receipt slices are mer
 5. **Qualify the portable release (V5 and final V2 readback).** Install outside the checkout on the promised platform. Repeat author → mark → export → agent review → restart on that build, including the original bundle, receipt and legacy controls. Record the release-candidate revision, install/upgrade/rollback results, and the B1 wording check before signing off v1.0.
 
 A5 hooks remain optional scope, considered only when a specific review cannot be resolved with selected artifacts or simulation.
+
+The [object-centered QA roadmap](canvas-workbench.md#object-centered-qa-roadmap) sequences this capability within the existing V1–V5 gates. It does not widen the mandatory v1.0 scope. The portable-card draft is a proposed V2 slice; synthetic tests do not satisfy V1, V4, or V5.
 
 ## Related documents
 
