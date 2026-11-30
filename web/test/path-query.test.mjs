@@ -69,6 +69,52 @@ test('invalidate drops an in-flight result before it reaches the consumer',async
   assert.equal(applied.length,0);
 });
 
+test('a stale failure after newer success is abort-shaped and does not reach the consumer',async()=>{
+  const applied=[];
+  let rejectFirst,calls=0;
+  const first=new Promise((resolve,reject)=>{rejectFirst=reject;});
+  const query=createPathQuery((snapshot,fromId,toId)=>{
+    calls++;
+    return calls===1?first:Promise.resolve({...result,toId});
+  },r=>applied.push(r));
+  const stale=query.submit(version.id,from,'target:later');
+  const current=query.submit(version.id,from,to);
+  await current;
+  const failure=new Error('old lookup failed');
+  const expectation=assert.rejects(stale,error=>{
+    assert.equal(error.name,'AbortError');
+    assert.equal(error.cause,failure);
+    return true;
+  });
+  rejectFirst(failure);
+  await expectation;
+  assert.deepEqual(applied.map(r=>r.toId),[to]);
+});
+
+test('a stale failure after invalidate is abort-shaped and does not reach the consumer',async()=>{
+  const applied=[];
+  let reject;
+  const deferred=new Promise((resolve,rejectPromise)=>{reject=rejectPromise;});
+  const query=createPathQuery(()=>deferred,r=>applied.push(r));
+  const pending=query.submit(version.id,from,to);
+  query.invalidate();
+  const failure=new Error('obsolete lookup failed');
+  const expectation=assert.rejects(pending,error=>{
+    assert.equal(error.name,'AbortError');
+    assert.equal(error.cause,failure);
+    return true;
+  });
+  reject(failure);
+  await expectation;
+  assert.equal(applied.length,0);
+});
+
+test('a current failure remains the original error',async()=>{
+  const failure=new Error('current lookup failed');
+  const query=createPathQuery(()=>Promise.reject(failure),()=>{});
+  await assert.rejects(query.submit(version.id,from,to),error=>error===failure);
+});
+
 test('a deserialized path matches only the directed declared calls edge',()=>{
   const edges=[{from,to,type:'calls'}, {from,to,type:'calls',inferred:true},
     {from,to,type:'dependsOn'}, {from:to,to:from,type:'calls'}];

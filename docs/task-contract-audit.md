@@ -26,6 +26,8 @@ The core already separates verified bundle identity from the presence of direct 
 
 ### P1 · A suggested import mapping has no readable basis
 
+**Status:** addressed in the current implementation. Import records keep the compatible `objectId` and add optional mapping basis, all matched candidates, conflicts, target membership status (`present`/`missing`/`unverified`) plus the exact target bundle digest and snapshot, and `confirmation: "unconfirmed"`; optional `--bundle`/`--snapshot` validation reports absent objects without promoting them.
+
 **Observed in source:** The adapter picks the first matching sidecar entry by specificity, including record ID and fallbacks such as line number or session ID. It returns an `objectId` or records the item as unmapped, but does not report which key won or whether another candidate disagreed. The import command does not receive a target bundle, so it cannot verify membership in the intended snapshot. [src/adapters.rs:1451–1494](https://github.com/annrey/Preview-Traceability/blob/944178f61fbb3c587fa61f4092e69aee1cf03147/src/adapters.rs#L1451-L1494) · [src/adapters.rs:1581–1635](https://github.com/annrey/Preview-Traceability/blob/944178f61fbb3c587fa61f4092e69aee1cf03147/src/adapters.rs#L1581-L1635)
 
 **Change and acceptance:** Keep import compatible. In the authoring layer, expose the candidate targets, matching basis, target bundle/snapshot and confirmation state. Test a precise record match and a broader fallback pointing to different targets, plus an object ID absent from the chosen snapshot. Do not turn any fallback into a confirmed link silently.
@@ -43,6 +45,8 @@ The core already separates verified bundle identity from the presence of direct 
 **Remaining acceptance:** keep the envelope contract versioned and covered as commands evolve. A readable legacy finding is a result, not an error. Keep structural validation separate from opt-in source resolution and update the decision history with the actual status. Do not block offline access merely because source cannot be checked.
 
 ### P2 · A stale error can get past a latest-request guard
+
+**Status:** addressed in the current implementation. The path-query helper gates failures with the same request identity as successes; superseded or invalidated failures become abort-shaped rejections retaining the original error as `cause`, while current failures pass through unchanged. Browser reproduction remains outside this unit-level regression evidence.
 
 **Observed:** An isolated async check confirmed that the path helper applies the newest success, but an obsolete non-`AbortError` rejection can still reach the caller. The view filters aborted errors and disconnected panels, not the request identity. That suggests a stale error can overwrite current status; browser reproduction was not performed. [web/src/path-query.ts:19–38](https://github.com/annrey/Preview-Traceability/blob/944178f61fbb3c587fa61f4092e69aee1cf03147/web/src/path-query.ts#L19-L38) · [web/src/views/paths.ts:58–69](https://github.com/annrey/Preview-Traceability/blob/944178f61fbb3c587fa61f4092e69aee1cf03147/web/src/views/paths.ts#L58-L69)
 

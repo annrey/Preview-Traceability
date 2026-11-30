@@ -34,6 +34,13 @@ export function createPathQuery(
       return load(snapshot,from,to,request.signal).then(result=>{
         if(id===ticket)apply(result);
         return result;
+      }).catch(error=>{
+        if(id!==ticket){
+          const staleError=new Error('Path query superseded.',{cause:error});
+          staleError.name='AbortError';
+          throw staleError;
+        }
+        throw error;
       });
     },
     invalidate(){ticket++;request?.abort();request=undefined;},

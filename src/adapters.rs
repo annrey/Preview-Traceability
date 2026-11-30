@@ -12,7 +12,7 @@
 //! duplicates.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt,
     fs,
     path::{Path, PathBuf},
@@ -82,6 +82,37 @@ struct ImportRecord {
     artifact: Option<ArtifactRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     object_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mapping: Option<ImportMapping>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MappingMatch {
+    key: String,
+    kind: &'static str,
+    object_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MappingTarget {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bundle_sha256: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportMapping {
+    object_id: String,
+    basis: MappingMatch,
+    candidates: Vec<MappingMatch>,
+    conflicts: Vec<MappingMatch>,
+    target: MappingTarget,
+    confirmation: &'static str,
 }
 
 #[derive(Default, Serialize)]
@@ -1476,6 +1507,47 @@ fn load_sidecar(path: &Path) -> Result<HashMap<String, String>, ImportError> {
 /// session id, and finally the original salted alias — it only
 /// encodes line+item+path, so a shared sidecar's coincidental match
 /// must not outrank keys that name the run or its records.
+fn push_match<'a>(
+    matches: &mut Vec<(&'a str, &'static str, &'a str)>,
+    map: &'a HashMap<String, String>,
+    key: &str,
+    kind: &'static str,
+) {
+    if matches.iter().any(|(existing, _, _)| *existing == key) {
+        return;
+    }
+    if let Some((key, object_id)) = map.get_key_value(key) {
+        matches.push((key.as_str(), kind, object_id.as_str()));
+    }
+}
+
+fn matched_keys<'a>(
+    map: &'a HashMap<String, String>,
+    record_id: &str,
+    native: &NativeIds,
+    unsalted_legacy: Option<&str>,
+    salted_legacy: Option<&str>,
+    line: u64,
+) -> Vec<(&'a str, &'static str, &'a str)> {
+    let mut matches = Vec::new();
+    push_match(&mut matches, map, record_id, "record");
+    for id in native.values() {
+        push_match(&mut matches, map, id, "native");
+    }
+    if let Some(id) = unsalted_legacy {
+        push_match(&mut matches, map, id, "legacy");
+    }
+    push_match(&mut matches, map, &format!("line:{line}"), "line");
+    if let Some(id) = native.session_id.as_deref() {
+        push_match(&mut matches, map, id, "session");
+    }
+    if let Some(id) = salted_legacy {
+        push_match(&mut matches, map, id, "legacy-salted");
+    }
+    matches
+}
+
+#[cfg(test)]
 fn mapped_object<'a>(
     map: &'a HashMap<String, String>,
     record_id: &str,
@@ -1484,13 +1556,9 @@ fn mapped_object<'a>(
     salted_legacy: Option<&str>,
     line: u64,
 ) -> Option<&'a str> {
-    map.get(record_id)
-        .or_else(|| native.values().find_map(|id| map.get(id)))
-        .or_else(|| unsalted_legacy.and_then(|id| map.get(id)))
-        .or_else(|| map.get(&format!("line:{line}")))
-        .or_else(|| native.session_id.as_deref().and_then(|id| map.get(id)))
-        .or_else(|| salted_legacy.and_then(|id| map.get(id)))
-        .map(String::as_str)
+    matched_keys(map, record_id, native, unsalted_legacy, salted_legacy, line)
+        .first()
+        .map(|(_, _, object_id)| *object_id)
 }
 
 /// The raw text retained for hashing is capped so records carved from
@@ -1543,12 +1611,46 @@ fn record_id(format: &str, line: u64, raw: &str, salt: &str) -> String {
     format!("rec:{}", &hex[..16])
 }
 
+pub(super) struct TargetSnapshot {
+    snapshot: String,
+    bundle_sha256: String,
+    object_ids: BTreeSet<String>,
+}
+
+fn load_target_snapshot(path: &Path, snapshot: &str) -> Result<TargetSnapshot, ImportError> {
+    let bytes = crate::read_bundle(path).map_err(|error| fail(error.to_string()))?;
+    let bundle: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| fail(format!("invalid target bundle {}: {e}", path.display())))?;
+    let version = bundle
+        .get("versions")
+        .and_then(Value::as_array)
+        .and_then(|versions| versions.iter().find(|version| version.get("id").and_then(Value::as_str) == Some(snapshot)))
+        .ok_or_else(|| fail(format!("target snapshot {snapshot:?} not found in {}", path.display())))?;
+    let object_ids = version
+        .get("nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|node| node.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let bundle_sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(TargetSnapshot {
+        snapshot: snapshot.to_owned(),
+        bundle_sha256,
+        object_ids,
+    })
+}
+
 /// Import one user-selected file into an evidence record report.
 /// `map_path` is an optional sidecar of record/native/line keys to object ids.
-pub(super) fn import(
+fn import_with_target(
     format_name: &str,
     file: &Path,
     map_path: Option<&Path>,
+    target: Option<&TargetSnapshot>,
 ) -> Result<ImportReport, ImportError> {
     let format = match format_name {
         "codex" => InputFormat::CodexExec,
@@ -1592,10 +1694,53 @@ pub(super) fn import(
             } else {
                 (None, draft.legacy_id.as_deref())
             };
-            let object_id = mapped_object(&map, &id, &draft.native, unsalted, salted, draft.line).map(str::to_owned);
+            let matches = matched_keys(&map, &id, &draft.native, unsalted, salted, draft.line);
+            let object_id = matches.first().map(|(_, _, object_id)| (*object_id).to_owned());
             if object_id.is_none() {
                 unmapped.push(id.clone());
             }
+            let candidates = matches
+                .iter()
+                .map(|(key, kind, object)| MappingMatch {
+                    key: (*key).to_owned(),
+                    kind,
+                    object_id: (*object).to_owned(),
+                })
+                .collect::<Vec<_>>();
+            let mapping = if let Some(winner) = candidates.first().cloned() {
+                let winner_object = winner.object_id.clone();
+                let conflicts = candidates
+                    .iter()
+                    .skip(1)
+                    .filter(|candidate| candidate.object_id != winner.object_id)
+                    .cloned()
+                    .collect();
+                Some(ImportMapping {
+                    object_id: winner_object.clone(),
+                    basis: winner,
+                    conflicts,
+                    candidates,
+                    target: target.map_or(
+                        MappingTarget {
+                            status: "unverified",
+                            snapshot: None,
+                            bundle_sha256: None,
+                        },
+                        |target| MappingTarget {
+                            status: if target.object_ids.contains(&winner_object) {
+                                "present"
+                            } else {
+                                "missing"
+                            },
+                            snapshot: Some(target.snapshot.clone()),
+                            bundle_sha256: Some(target.bundle_sha256.clone()),
+                        },
+                    ),
+                    confirmation: "unconfirmed",
+                })
+            } else {
+                None
+            };
             ImportRecord {
                 id,
                 kind: draft.kind,
@@ -1608,6 +1753,7 @@ pub(super) fn import(
                 },
                 artifact: draft.artifact,
                 object_id,
+                mapping,
             }
         })
         .collect::<Vec<_>>();
@@ -1634,25 +1780,43 @@ pub(super) fn import(
     })
 }
 
+#[cfg(test)]
+pub(super) fn import(
+    format_name: &str,
+    file: &Path,
+    map_path: Option<&Path>,
+) -> Result<ImportReport, ImportError> {
+    import_with_target(format_name, file, map_path, None)
+}
+
 // --- CLI ------------------------------------------------------------------
 
-/// `preview-provenance import <provider> [format] <file> [--map sidecar.json]`
+/// `preview-provenance import <provider> [format] <file> [--map sidecar.json] [--bundle bundle.json --snapshot id]`
 pub(super) fn run(args: &[std::ffi::OsString]) -> Result<ImportReport, ImportError> {
     let mut positional: Vec<String> = Vec::new();
     let mut map_path: Option<PathBuf> = None;
+    let mut bundle_path: Option<PathBuf> = None;
+    let mut snapshot: Option<String> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let arg = arg.to_str().ok_or_else(|| fail("import arguments must be UTF-8"))?;
-        if arg == "--map" {
-            let value = iter
-                .next()
+        let mut value = |flag: &str| {
+            iter.next()
                 .and_then(|v| v.to_str())
-                .ok_or_else(|| fail("--map expects a sidecar JSON path"))?;
-            map_path = Some(PathBuf::from(value));
-        } else {
-            positional.push(arg.to_owned());
+                .map(str::to_owned)
+                .ok_or_else(|| fail(format!("{flag} expects a value")))
+        };
+        match arg {
+            "--map" => map_path = Some(PathBuf::from(value("--map")?)),
+            "--bundle" => bundle_path = Some(PathBuf::from(value("--bundle")?)),
+            "--snapshot" => snapshot = Some(value("--snapshot")?),
+            _ => positional.push(arg.to_owned()),
         }
     }
+    if bundle_path.is_some() != snapshot.is_some() {
+        return Err(fail("--bundle and --snapshot must be supplied together"));
+    }
+    let usage = "usage: import codex <run.jsonl> | import opencode export <session.json> | import opencode run <run.jsonl> | import claudecode <transcript.jsonl> | import devin <session.json|session.jsonl> [--map sidecar.json] [--bundle bundle.json --snapshot id]";
     let (format, file) = match positional.as_slice() {
         [provider, file] if provider == "codex" => ("codex", file.as_str()),
         [provider, file] if provider == "claudecode" => ("claudecode", file.as_str()),
@@ -1660,13 +1824,13 @@ pub(super) fn run(args: &[std::ffi::OsString]) -> Result<ImportReport, ImportErr
         [provider, format, file] if provider == "opencode" && (format == "export" || format == "run") => {
             (if format == "export" { "opencode-export" } else { "opencode-run" }, file.as_str())
         }
-        _ => {
-            return Err(fail(
-                "usage: import codex <run.jsonl> | import opencode export <session.json> | import opencode run <run.jsonl> | import claudecode <transcript.jsonl> | import devin <session.json|session.jsonl> [--map sidecar.json]",
-            ))
-        }
+        _ => return Err(fail(usage)),
     };
-    import(format, Path::new(file), map_path.as_deref())
+    let target = match (bundle_path, snapshot) {
+        (Some(path), Some(snapshot)) => Some(load_target_snapshot(&path, &snapshot)?),
+        _ => None,
+    };
+    import_with_target(format, Path::new(file), map_path.as_deref(), target.as_ref())
 }
 
 #[cfg(test)]
@@ -1746,6 +1910,123 @@ mod tests {
         assert_eq!(linked.len(), 2);
         assert!(linked.iter().all(|r| r.object_id.as_deref() == Some("target:orders")));
         assert_eq!(report.unmapped.len(), report.records.len() - 2);
+    }
+
+    #[test]
+    fn mapping_basis_reports_precise_winner_and_conflicting_fallback() {
+        let initial = report("codex", "codex-exec.jsonl", None);
+        let original = initial.records.first().unwrap();
+        let sidecar = std::env::temp_dir().join(format!(
+            "preview-traceability-map-{}-{}.json",
+            std::process::id(),
+            original.id.strip_prefix("rec:").unwrap()
+        ));
+        fs::write(
+            &sidecar,
+            format!(
+                r#"{{"schemaVersion":1,"map":{{"{}":"target:review-draft","line:{}":"service:review-draft"}}}}"#,
+                original.id, original.source.line
+            ),
+        )
+        .unwrap();
+        let mapped = import("codex", &fixture("codex-exec.jsonl"), Some(&sidecar)).unwrap();
+        let record = mapped.records.iter().find(|r| r.id == original.id).unwrap();
+        assert_eq!(record.object_id.as_deref(), Some("target:review-draft"));
+        let mapping = record.mapping.as_ref().expect("matched record exposes mapping metadata");
+        assert_eq!(mapping.object_id, "target:review-draft");
+        assert_eq!(mapping.basis.key, original.id);
+        assert_eq!(mapping.basis.kind, "record");
+        assert_eq!(mapping.candidates.len(), 2);
+        assert_eq!(mapping.candidates[1].kind, "line");
+        assert_eq!(mapping.candidates[1].object_id, "service:review-draft");
+        assert_eq!(mapping.conflicts.len(), 1);
+        assert_eq!(mapping.conflicts[0].object_id, "service:review-draft");
+        assert_eq!(mapping.confirmation, "unconfirmed");
+        assert_eq!(mapping.target.status, "unverified");
+        assert!(mapping.target.snapshot.is_none());
+        let _ = fs::remove_file(&sidecar);
+
+        let json = serde_json::to_string(&record).unwrap();
+        assert!(json.contains("\"objectId\":\"target:review-draft\""));
+        let unmapped = initial.records.iter().find(|r| r.id != original.id).unwrap();
+        assert!(!serde_json::to_string(unmapped).unwrap().contains("\"mapping\""));
+    }
+
+    #[test]
+    fn target_snapshot_reports_present_missing_and_unconfirmed() {
+        let initial = report("codex", "codex-exec.jsonl", None);
+        let original = initial.records.first().unwrap();
+        let write_sidecar = |object: &str| {
+            let sidecar = std::env::temp_dir().join(format!(
+                "preview-traceability-target-{}-{}.json",
+                std::process::id(),
+                object.replace(':', "-")
+            ));
+            fs::write(
+                &sidecar,
+                format!(
+                    r#"{{"schemaVersion":1,"map":{{"{}":"{object}"}}}}"#,
+                    original.id
+                ),
+            )
+            .unwrap();
+            sidecar
+        };
+        let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/captured-orders.bundle.json");
+        let target = load_target_snapshot(&bundle, "captured-orders-v1").unwrap();
+
+        let present_sidecar = write_sidecar("target:review-draft");
+        let present = import_with_target(
+            "codex",
+            &fixture("codex-exec.jsonl"),
+            Some(&present_sidecar),
+            Some(&target),
+        )
+        .unwrap();
+        let mapping = present.records[0].mapping.as_ref().unwrap();
+        assert_eq!(mapping.target.status, "present");
+        assert_eq!(mapping.target.snapshot.as_deref(), Some("captured-orders-v1"));
+        assert_eq!(mapping.target.bundle_sha256.as_deref().map(str::len), Some(64));
+        assert_eq!(mapping.confirmation, "unconfirmed");
+
+        let missing_sidecar = write_sidecar("target:missing");
+        let missing = import_with_target(
+            "codex",
+            &fixture("codex-exec.jsonl"),
+            Some(&missing_sidecar),
+            Some(&target),
+        )
+        .unwrap();
+        let mapping = missing.records[0].mapping.as_ref().unwrap();
+        assert_eq!(mapping.object_id, "target:missing");
+        assert_eq!(mapping.target.status, "missing");
+        assert_eq!(mapping.confirmation, "unconfirmed");
+        assert!(load_target_snapshot(&bundle, "missing-snapshot").is_err());
+        let _ = fs::remove_file(present_sidecar);
+        let _ = fs::remove_file(missing_sidecar);
+    }
+
+    #[test]
+    fn target_snapshot_cli_flags_are_required_as_a_pair() {
+        let file = fixture("codex-exec.jsonl");
+        let args = |tail: &[&str]| {
+            let mut out = vec![
+                std::ffi::OsString::from("codex"),
+                std::ffi::OsString::from(&file),
+            ];
+            out.extend(tail.iter().map(std::ffi::OsString::from));
+            out
+        };
+        let error = match run(&args(&["--bundle", "examples/captured-orders.bundle.json"])) {
+            Ok(_) => panic!("bundle without snapshot must fail"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("--bundle and --snapshot must be supplied together"));
+        let error = match run(&args(&["--snapshot", "captured-orders-v1"])) {
+            Ok(_) => panic!("snapshot without bundle must fail"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("--bundle and --snapshot must be supplied together"));
     }
 
     #[test]

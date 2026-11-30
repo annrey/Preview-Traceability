@@ -2,7 +2,7 @@
 // Contract test for the versioned CLI output envelope. Fixtures are synthetic.
 import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -101,6 +101,105 @@ function finding(objectId, bundleDigest = digest) {
 {
   assert.equal(failure(['import', 'codex', join(tmpdir(), 'missing-import.jsonl')], 'input_unreadable').command, 'import');
   assert.equal(failure(['import'], 'invalid_usage').command, 'import');
+  const incompletePair = failure(['import', 'codex', 'examples/adapters/codex-exec.jsonl', '--bundle', 'examples/captured-orders.bundle.json'], 'invalid_usage');
+  assert.equal(incompletePair.command, 'import');
+  assert.match(incompletePair.error.message, /--bundle bundle\.json --snapshot id/);
+  assert.equal(
+    failure(['import', 'codex', 'examples/adapters/codex-exec.jsonl', '--snapshot', 'captured-orders-v1'], 'invalid_usage').command,
+    'import',
+  );
+}
+
+{
+  const input = 'examples/adapters/codex-exec.jsonl';
+  const unmapped = envelope(['import', 'codex', input]).result;
+  const original = unmapped.records[0];
+  const dir = mkdtempSync(join(tmpdir(), 'pt-cli-import-target-'));
+  const sidecar = join(dir, 'map.json');
+  writeFileSync(sidecar, JSON.stringify({
+    schemaVersion: 1,
+    map: {
+      [original.id]: 'target:review-draft',
+      [`line:${original.source.line}`]: 'service:review-draft',
+    },
+  }));
+  const out = envelope([
+    'import', 'codex', input,
+    '--map', sidecar,
+    '--bundle', 'examples/captured-orders.bundle.json',
+    '--snapshot', 'captured-orders-v1',
+  ]).result;
+  const record = out.records.find(item => item.id === original.id);
+  assert.equal(record.objectId, 'target:review-draft');
+  assert.equal(record.mapping.basis.kind, 'record');
+  assert.deepEqual(record.mapping.candidates.map(candidate => candidate.kind), ['record', 'line']);
+  assert.deepEqual(record.mapping.conflicts.map(candidate => candidate.objectId), ['service:review-draft']);
+  assert.equal(record.mapping.target.status, 'present');
+  assert.equal(record.mapping.target.snapshot, 'captured-orders-v1');
+  assert.equal(record.mapping.target.bundleSha256, createHash('sha256').update(readFileSync('examples/captured-orders.bundle.json')).digest('hex'));
+  assert.equal(record.mapping.confirmation, 'unconfirmed');
+
+  writeFileSync(sidecar, JSON.stringify({ schemaVersion: 1, map: { [original.id]: 'target:missing' } }));
+  const missing = envelope([
+    'import', 'codex', input,
+    '--map', sidecar,
+    '--bundle', 'examples/captured-orders.bundle.json',
+    '--snapshot', 'captured-orders-v1',
+  ]).result.records.find(item => item.id === original.id);
+  assert.equal(missing.objectId, 'target:missing');
+  assert.equal(missing.mapping.target.status, 'missing');
+  assert.equal(missing.mapping.confirmation, 'unconfirmed');
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', 'examples/captured-orders.bundle.json',
+      '--snapshot', 'missing-snapshot',
+    ], 'invalid_input').command,
+    'import',
+  );
+
+  const trickyMissingSnapshot = 'missing over the 64-byte limit';
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', 'examples/captured-orders.bundle.json',
+      '--snapshot', trickyMissingSnapshot,
+    ], 'invalid_input').command,
+    'import',
+  );
+  const trickyInvalidTarget = join(dir, 'invalid over the 64-byte limit.bundle.json');
+  writeFileSync(trickyInvalidTarget, '{"schemaVersion":1,"versions":[]}');
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', trickyInvalidTarget,
+      '--snapshot', 'captured-orders-v1',
+    ], 'invalid_bundle').command,
+    'import',
+  );
+
+  const invalidTarget = join(dir, 'invalid-target.bundle.json');
+  writeFileSync(invalidTarget, '{"schemaVersion":1,"versions":[]}');
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', invalidTarget,
+      '--snapshot', 'captured-orders-v1',
+    ], 'invalid_bundle').command,
+    'import',
+  );
+
+  const oversized = join(dir, 'oversized.bundle.json');
+  writeFileSync(oversized, '');
+  truncateSync(oversized, 256 * 1024 * 1024 + 1);
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', oversized,
+      '--snapshot', 'captured-orders-v1',
+    ], 'input_too_large').command,
+    'import',
+  );
 }
 
 {
@@ -131,4 +230,4 @@ function finding(objectId, bundleDigest = digest) {
   assert.match(legacy.stderr, /scan: skipped /);
 }
 
-console.log('cli output envelope: success, failure, legacy escape, and scan warnings match the contract.');
+console.log('cli output envelope: success, failure, legacy escape, import mapping targets, and scan warnings match the contract.');

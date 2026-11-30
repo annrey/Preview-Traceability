@@ -110,7 +110,7 @@ const USAGE: &str = "Usage:
   preview-provenance import opencode run <run.jsonl>
   preview-provenance import claudecode <transcript.jsonl>
   preview-provenance import devin <session.json|session.jsonl>
-      [--map sidecar.json]
+      [--map sidecar.json] [--bundle bundle.json --snapshot id]
   preview-provenance scan <source-dir> [snapshot-id]
   preview-provenance cache-candidate-model [--cache-dir <dir>]
   preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
@@ -268,10 +268,19 @@ fn classified_operation_error(error: impl fmt::Display) -> CliError {
 
 fn import_cli_error(error: impl fmt::Display) -> CliError {
     let message = error.to_string();
-    if message.starts_with("usage: import") || message.starts_with("--map expects") {
+    if message.starts_with("usage: import")
+        || message.starts_with("--map expects")
+        || message.starts_with("--bundle expects")
+        || message.starts_with("--snapshot expects")
+        || message.starts_with("--bundle and --snapshot must be supplied together")
+    {
         usage_error()
     } else if message.starts_with("could not read ") {
         input_unreadable(message)
+    } else if message.starts_with("bundle ") && message.contains("-byte limit") {
+        cli_error("input_too_large", message)
+    } else if message.starts_with("invalid bundle ") {
+        invalid_bundle(message)
     } else {
         invalid_input(message)
     }
