@@ -1,3 +1,4 @@
+import { decideCompareBase, type CompareBaseDecision } from '../compare';
 import { nodeColor } from '../graph';
 import { detailMarkup, detailView, esc, linksMarkup } from '../inspector';
 import { state } from '../state';
@@ -69,6 +70,20 @@ export function inspectLogic() {
   document.querySelector<HTMLSelectElement>('#graph-filter')?.focus();
 }
 
+function comparisonApplies(decision: CompareBaseDecision): boolean {
+  switch (decision.result) {
+    case 'applies':
+      return true;
+    case 'clearedForDifferentObject':
+    case 'inactive':
+      return false;
+    default: {
+      const unexpected: never = decision;
+      throw new Error(`Unexpected compare decision: ${JSON.stringify(unexpected)}`);
+    }
+  }
+}
+
 export function renderDetail() {
   const view = detailView(state.version, state.selected);
   if (!view) {
@@ -86,20 +101,30 @@ export function renderDetail() {
   inspectorHeader.innerHTML = `<span class="eyebrow"><i class="dot" style="background:${nodeColor(view.node)}"></i>${esc(view.node.kind)} · ${esc(state.version.label)}</span><h2>${esc(view.caption)}</h2><code>${esc(view.node.id)}</code>`;
 
   // Cross-revision comparison is display-only: it never moves the selection
-  // or switches the snapshot. The base picker lists every other snapshot;
-  // a base that names the current snapshot resets to off.
+  // or switches the snapshot. The base belongs to the object it was chosen
+  // for. Another object, or a base that is no longer a different snapshot,
+  // shows that object's own record.
   const others = state.bundle.versions.filter(v => v.id !== state.version.id);
-  if (!others.some(v => v.id === state.compareBase)) state.compareBase = '';
-  const control = others.length ? `<div class="compare-control"><label>Compare with <select id="compare-base" aria-label="Compare with snapshot">
+  const decision = decideCompareBase({
+    compareBase: state.compareBase,
+    boundObjectId: state.compareBaseObjectId,
+    selectedObjectId: state.selected,
+    otherSnapshotIds: others.map(v => v.id),
+  });
+  state.compareBase = decision.compareBase;
+  state.compareBaseObjectId = decision.boundObjectId;
+  const showComparison = comparisonApplies(decision);
+  const control = others.length ? `<div class="compare-control"><label>Compare ${esc(view.caption)} with <select id="compare-base" aria-label="Compare this object with a snapshot">
     <option value="">No comparison</option>
     ${others.map(v => `<option value="${esc(v.id)}" ${v.id === state.compareBase ? 'selected' : ''}>${esc(v.id)} · ${esc(v.label)}</option>`).join('')}
   </select></label></div>` : '';
-  detail.innerHTML = control + (state.compareBase
+  detail.innerHTML = control + (showComparison
     ? compareMarkup(state.bundle.versions, state.compareBase, state.version.id, state.selected)
     : detailMarkup(view, nodeButton, pinned));
   const compareBaseSelect = detail.querySelector<HTMLSelectElement>('#compare-base');
   if (compareBaseSelect) compareBaseSelect.onchange = () => {
     state.compareBase = compareBaseSelect.value;
+    state.compareBaseObjectId = state.selected;
     renderDetail();
     detail.querySelector<HTMLSelectElement>('#compare-base')?.focus();
   };

@@ -168,3 +168,26 @@ export function counterpartIn(versions: Version[], nodeId: string, versionId: st
   return { node: version.nodes.find(n => n.id === nodeId), version };
 }
 
+export type CompareBaseDecision =
+  | { result: 'applies'; compareBase: string; boundObjectId: string }
+  | { result: 'clearedForDifferentObject'; compareBase: ''; boundObjectId: string }
+  | { result: 'inactive'; compareBase: ''; boundObjectId: string };
+
+// The inspector compare control is about one object. A base chosen for
+// that object must not stay selected after the reviewer picks another
+// object, even when the new object id is the previous snapshot id.
+export function decideCompareBase(input: {
+  compareBase: string;
+  boundObjectId: string;
+  selectedObjectId: string;
+  otherSnapshotIds: readonly string[];
+}): CompareBaseDecision {
+  if (input.boundObjectId !== input.selectedObjectId) {
+    return { result: 'clearedForDifferentObject', compareBase: '', boundObjectId: input.selectedObjectId };
+  }
+  if (input.compareBase !== '' && input.otherSnapshotIds.includes(input.compareBase)) {
+    return { result: 'applies', compareBase: input.compareBase, boundObjectId: input.selectedObjectId };
+  }
+  return { result: 'inactive', compareBase: '', boundObjectId: input.selectedObjectId };
+}
+
