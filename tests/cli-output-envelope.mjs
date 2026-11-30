@@ -12,10 +12,11 @@ const bundlePath = 'examples/parity.bundle.json';
 const digest = createHash('sha256').update(readFileSync(bundlePath)).digest('hex');
 
 function run(args) {
-  return spawnSync(binary, args, { encoding: 'utf8' });
+  return spawnSync(binary, args, { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' });
 }
 function envelope(args) {
   const proc = run(args);
+  assert.ifError(proc.error);
   assert.equal(proc.status, 0, proc.stderr || proc.stdout);
   const parsed = JSON.parse(proc.stdout);
   assert.equal(parsed.schemaVersion, 1);
@@ -25,6 +26,7 @@ function envelope(args) {
 }
 function failure(args, code) {
   const proc = run(args);
+  assert.ifError(proc.error);
   assert.notEqual(proc.status, 0, 'command must fail');
   const parsed = JSON.parse(proc.stdout);
   assert.equal(parsed.schemaVersion, 1);
