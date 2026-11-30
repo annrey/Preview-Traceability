@@ -273,6 +273,8 @@ fn migrate_cli_error(error: impl fmt::Display) -> CliError {
         invalid_bundle(message)
     } else if message.starts_with("bundle schemaVersion is already semver") {
         invalid_input(message)
+    } else if message.contains("readable ceiling") {
+        cli_error("input_too_large", message)
     } else {
         operation_failed(message)
     }
@@ -933,6 +935,18 @@ fn root_schema_version_value_span(bytes: &[u8]) -> Result<(usize, usize), String
     }
 }
 
+fn ensure_migrated_size_readable(input_len: usize) -> Result<(), String> {
+    let replacement_len = CURRENT_BUNDLE_SCHEMA_VERSION.len() + 2;
+    let output_len = input_len + replacement_len - 1;
+    if output_len as u64 > MAX_BUNDLE_BYTES {
+        return Err(format!(
+            "migrated bundle would exceed the {} MiB readable ceiling; nothing was written",
+            MAX_BUNDLE_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
 fn migrate_bundle_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     findings::reject_duplicate_object_keys(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
     validate(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
@@ -944,6 +958,7 @@ fn migrate_bundle_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
         }
         return Err("invalid bundle: unsupported schemaVersion".into());
     }
+    ensure_migrated_size_readable(bytes.len())?;
     let (start, end) = root_schema_version_value_span(bytes)?;
     let replacement = format!("\"{CURRENT_BUNDLE_SCHEMA_VERSION}\"");
     let mut migrated = Vec::with_capacity(bytes.len() + replacement.len());
@@ -2974,7 +2989,7 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::{
-        cli_success, envelope_error, envelope_success, inspect, migrate_bundle_bytes, parse_output_format, read_bundle, review, write_new_file,
+        cli_success, ensure_migrated_size_readable, envelope_error, envelope_success, inspect, migrate_bundle_bytes, parse_output_format, read_bundle, review, write_new_file,
         review_with_reproduction, select_bundle, sha256_hex, validate, BundleSelectionError, CliOutputFormat,
         ReviewError, SchemaCompatibility, MAX_BUNDLE_BYTES,
     };
@@ -3491,6 +3506,12 @@ mod tests {
         let migrated = migrate_bundle_bytes(input.as_bytes()).unwrap();
         let migrated_text = String::from_utf8(migrated).unwrap();
         assert_eq!(migrated_text.matches(precise).count(), 2, "{migrated_text}");
+    }
+
+    #[test]
+    fn migrate_bundle_rejects_output_over_the_readable_ceiling() {
+        assert!(ensure_migrated_size_readable(MAX_BUNDLE_BYTES as usize).is_err());
+        assert!(ensure_migrated_size_readable(MAX_BUNDLE_BYTES as usize - 6).is_ok());
     }
 
     #[test]
