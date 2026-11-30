@@ -159,6 +159,17 @@ function finding(objectId, bundleDigest = digest) {
     'import',
   );
 
+  const invalidTarget = join(dir, 'invalid-target.bundle.json');
+  writeFileSync(invalidTarget, '{"schemaVersion":1,"versions":[]}');
+  assert.equal(
+    failure([
+      'import', 'codex', input,
+      '--bundle', invalidTarget,
+      '--snapshot', 'captured-orders-v1',
+    ], 'invalid_bundle').command,
+    'import',
+  );
+
   const oversized = join(dir, 'oversized.bundle.json');
   writeFileSync(oversized, '');
   truncateSync(oversized, 256 * 1024 * 1024 + 1);

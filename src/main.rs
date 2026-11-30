@@ -279,6 +279,8 @@ fn import_cli_error(error: impl fmt::Display) -> CliError {
         input_unreadable(message)
     } else if message.contains("over the ") && message.contains("-byte limit") {
         cli_error("input_too_large", message)
+    } else if message.starts_with("invalid bundle ") {
+        invalid_bundle(message)
     } else {
         invalid_input(message)
     }

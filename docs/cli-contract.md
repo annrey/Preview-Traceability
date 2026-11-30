@@ -17,7 +17,7 @@ The `preview-provenance` batch commands print exactly one JSON document to stdou
 
 Query commands keep their existing result document inside `result`; HTTP parity compares the HTTP JSON with that unwrapped value. `serve` startup prints a success envelope whose result contains `status`, `url`, `mode`, and `bundleSha256`, then keeps serving.
 
-`import` keeps the compatibility `objectId` for the winning sidecar match and may add `record.mapping` with `basis`, ordered `candidates`, non-winning `conflicts`, `target`, and `confirmation`. Sidecar-derived mappings are always `confirmation: "unconfirmed"`; `target.status` is `unverified` unless optional paired `--bundle`/`--snapshot` arguments validate membership in that snapshot as `present` or `missing`, with `target.bundleSha256` identifying the exact bytes checked. A missing target snapshot is `invalid_input`; an oversized target bundle is `input_too_large`.
+`import` keeps the compatibility `objectId` for the winning sidecar match and may add `record.mapping` with `basis`, ordered `candidates`, non-winning `conflicts`, `target`, and `confirmation`. Sidecar-derived mappings are always `confirmation: "unconfirmed"`; `target.status` is `unverified` unless optional paired `--bundle`/`--snapshot` arguments validate membership in that snapshot as `present` or `missing`, with `target.bundleSha256` identifying the exact bytes checked. A malformed target bundle is `invalid_bundle`, a missing target snapshot is `invalid_input`, and an oversized target bundle is `input_too_large`.
 
 ## Failure
 
