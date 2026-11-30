@@ -100,6 +100,7 @@ mod scan;
 
 const USAGE: &str = "Usage:
   preview-provenance validate <bundle.json>
+  preview-provenance migrate <input-bundle.json> <output-bundle.json>
   preview-provenance inspect <bundle.json> <version-id> <object-id>
   preview-provenance index <bundle.json> <snapshot-id> [query]
   preview-provenance impact <bundle.json> <snapshot-id> <object-id>
@@ -266,6 +267,19 @@ fn classified_operation_error(error: impl fmt::Display) -> CliError {
     cli_error(code, message)
 }
 
+fn migrate_cli_error(error: impl fmt::Display) -> CliError {
+    let message = error.to_string();
+    if message.starts_with("invalid bundle") {
+        invalid_bundle(message)
+    } else if message.starts_with("bundle schemaVersion is already semver") {
+        invalid_input(message)
+    } else if message.contains("readable ceiling") {
+        cli_error("input_too_large", message)
+    } else {
+        operation_failed(message)
+    }
+}
+
 fn import_cli_error(error: impl fmt::Display) -> CliError {
     let message = error.to_string();
     if message.starts_with("usage: import")
@@ -393,8 +407,103 @@ fn parse_output_format(args: &[std::ffi::OsString]) -> Result<(CliOutputFormat, 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Bundle {
-    schema_version: u64,
+    schema_version: Value,
     versions: Vec<Version>,
+}
+
+pub(crate) const CURRENT_BUNDLE_SCHEMA_VERSION: &str = "1.0.0";
+
+#[derive(Clone, Copy, Debug)]
+enum SchemaCompatibility {
+    LegacyV1,
+    Current,
+    CompatibleNewer,
+}
+
+impl SchemaCompatibility {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::LegacyV1 => "legacy-v1",
+            Self::Current => "current",
+            Self::CompatibleNewer => "compatible-newer",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SchemaAssessment {
+    input_version: String,
+    compatibility: SchemaCompatibility,
+}
+
+fn parse_release_semver(text: &str) -> Result<(u64, u64, u64), String> {
+    let (core, build) = match text.split_once('+') {
+        Some((core, build)) => (core, Some(build)),
+        None => (text, None),
+    };
+    if core.contains('-') {
+        return Err(format!("unsupported pre-release schemaVersion {text}"));
+    }
+    if let Some(build) = build {
+        let valid_build = !build.is_empty()
+            && build.split('.').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            });
+        if !valid_build {
+            return Err(format!("malformed schemaVersion {text}"));
+        }
+    }
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return Err(format!("malformed schemaVersion {text}"));
+    }
+    let mut numbers = [0_u64; 3];
+    for (index, part) in parts.iter().enumerate() {
+        if part.is_empty()
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return Err(format!("malformed schemaVersion {text}"));
+        }
+        numbers[index] = part.parse::<u64>().map_err(|_| format!("malformed schemaVersion {text}"))?;
+    }
+    Ok((numbers[0], numbers[1], numbers[2]))
+}
+
+fn assess_schema_version(schema_version: &Value) -> Result<SchemaAssessment, String> {
+    if let Some(integer) = schema_version.as_u64() {
+        let input_version = integer.to_string();
+        if integer == 1 {
+            return Ok(SchemaAssessment {
+                input_version,
+                compatibility: SchemaCompatibility::LegacyV1,
+            });
+        }
+        return Err(format!(
+            "unsupported schemaVersion {integer}; expected legacy integer 1 or release semver {CURRENT_BUNDLE_SCHEMA_VERSION}"
+        ));
+    }
+    let Some(text) = schema_version.as_str() else {
+        return Err("schemaVersion must be legacy integer 1 or a release semver string".into());
+    };
+    let input_version = text.to_owned();
+    let (major, minor, patch) = parse_release_semver(text)?;
+    if major != 1 {
+        return Err(format!(
+            "unsupported schemaVersion {text}; major {major} is not compatible with major 1"
+        ));
+    }
+    let current = parse_release_semver(CURRENT_BUNDLE_SCHEMA_VERSION).expect("current schema version is valid");
+    let compatibility = if (major, minor, patch) == current {
+        SchemaCompatibility::Current
+    } else {
+        SchemaCompatibility::CompatibleNewer
+    };
+    Ok(SchemaAssessment {
+        input_version,
+        compatibility,
+    })
 }
 
 #[derive(Deserialize, Serialize)]
@@ -762,14 +871,107 @@ impl Relation {
     }
 }
 
-fn validate(bytes: &[u8]) -> Result<(), String> {
-    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if bundle.schema_version != 1 {
+fn skip_json_whitespace(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && matches!(bytes[index], b' ' | b'\n' | b'\r' | b'\t') {
+        index += 1;
+    }
+    index
+}
+
+fn json_string_end(bytes: &[u8], start: usize) -> Result<usize, String> {
+    if bytes.get(start) != Some(&b'"') {
+        return Err("invalid bundle: expected object key".into());
+    }
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'"' => return Ok(index),
+            _ => index += 1,
+        }
+    }
+    Err("invalid bundle: unterminated object key".into())
+}
+
+fn json_value_end(bytes: &[u8], start: usize) -> Result<usize, String> {
+    let mut stream = serde_json::Deserializer::from_slice(&bytes[start..]).into_iter::<Value>();
+    match stream.next() {
+        Some(Ok(_)) => Ok(start + stream.byte_offset()),
+        Some(Err(error)) => Err(format!("invalid bundle: {error}")),
+        None => Err("invalid bundle: missing value".into()),
+    }
+}
+
+fn root_schema_version_value_span(bytes: &[u8]) -> Result<(usize, usize), String> {
+    let mut index = skip_json_whitespace(bytes, 0);
+    if bytes.get(index) != Some(&b'{') {
+        return Err("invalid bundle: root must be an object".into());
+    }
+    index += 1;
+    loop {
+        index = skip_json_whitespace(bytes, index);
+        if bytes.get(index) == Some(&b'}') {
+            return Err("invalid bundle: missing schemaVersion".into());
+        }
+        let key_start = index;
+        let key_end = json_string_end(bytes, key_start)?;
+        let key: String = serde_json::from_slice(&bytes[key_start..=key_end])
+            .map_err(|error| format!("invalid bundle object key: {error}"))?;
+        index = skip_json_whitespace(bytes, key_end + 1);
+        if bytes.get(index) != Some(&b':') {
+            return Err("invalid bundle: expected object colon".into());
+        }
+        let value_start = skip_json_whitespace(bytes, index + 1);
+        let value_end = json_value_end(bytes, value_start)?;
+        if key == "schemaVersion" {
+            return Ok((value_start, value_end));
+        }
+        index = skip_json_whitespace(bytes, value_end);
+        match bytes.get(index) {
+            Some(b',') => index += 1,
+            Some(b'}') => return Err("invalid bundle: missing schemaVersion".into()),
+            _ => return Err("invalid bundle: expected object separator".into()),
+        }
+    }
+}
+
+fn ensure_migrated_size_readable(input_len: usize) -> Result<(), String> {
+    let replacement_len = CURRENT_BUNDLE_SCHEMA_VERSION.len() + 2;
+    let output_len = input_len + replacement_len - 1;
+    if output_len as u64 > MAX_BUNDLE_BYTES {
         return Err(format!(
-            "unsupported schemaVersion {}; expected 1",
-            bundle.schema_version
+            "migrated bundle would exceed the {} MiB readable ceiling; nothing was written",
+            MAX_BUNDLE_BYTES / (1024 * 1024)
         ));
     }
+    Ok(())
+}
+
+fn migrate_bundle_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    findings::reject_duplicate_object_keys(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    validate(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    let schema_version: Value = serde_json::from_slice(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    let schema_version = schema_version.get("schemaVersion").cloned().ok_or("invalid bundle: missing schemaVersion")?;
+    if schema_version.as_u64() != Some(1) {
+        if schema_version.is_string() {
+            return Err("bundle schemaVersion is already semver; migration is only needed for legacy integer 1".into());
+        }
+        return Err("invalid bundle: unsupported schemaVersion".into());
+    }
+    ensure_migrated_size_readable(bytes.len())?;
+    let (start, end) = root_schema_version_value_span(bytes)?;
+    let replacement = format!("\"{CURRENT_BUNDLE_SCHEMA_VERSION}\"");
+    let mut migrated = Vec::with_capacity(bytes.len() + replacement.len());
+    migrated.extend_from_slice(&bytes[..start]);
+    migrated.extend_from_slice(replacement.as_bytes());
+    migrated.extend_from_slice(&bytes[end..]);
+    validate(&migrated).map_err(|error| format!("migration produced an invalid bundle: {error}"))?;
+    Ok(migrated)
+}
+
+fn validate(bytes: &[u8]) -> Result<SchemaAssessment, String> {
+    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let assessment = assess_schema_version(&bundle.schema_version)?;
     if bundle.versions.is_empty() {
         return Err("bundle must contain at least one version".into());
     }
@@ -799,7 +1001,7 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
             validate_edge(&version.id, index, edge, &nodes, &version_ids_all)?;
         }
     }
-    Ok(())
+    Ok(assessment)
 }
 
 /// Map of node id to kind for one version, rejecting blank or
@@ -1943,6 +2145,23 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        std::io::Write::write_all(&mut file, bytes)
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
 fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let tmp = target.with_extension(format!("write-{}-tmp", std::process::id()));
@@ -2182,9 +2401,38 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
 fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError> {
     let command = args.first().and_then(|arg| arg.to_str()).ok_or_else(usage_error)?;
     match command {
+        "migrate" if args.len() == 3 => {
+            let input_path = Path::new(&args[1]);
+            let output_path = Path::new(&args[2]);
+            let bytes = read_bundle_cli(input_path)?;
+            let migrated = migrate_bundle_bytes(&bytes).map_err(migrate_cli_error)?;
+            write_new_file(output_path, &migrated).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    cli_error("conflict", format!("output bundle already exists: {}", output_path.display()))
+                } else {
+                    write_failed(error)
+                }
+            })?;
+            Ok(cli_success("migrate", serde_json::json!({
+                "status":"migrated",
+                "inputPath":input_path.display().to_string(),
+                "outputPath":output_path.display().to_string(),
+                "fromVersion":"1",
+                "toVersion":CURRENT_BUNDLE_SCHEMA_VERSION,
+            }), Some(format!("Migrated bundle schemaVersion 1 -> {CURRENT_BUNDLE_SCHEMA_VERSION}"))))
+        }
         "validate" if args.len() == 2 => {
-            read_bundle_cli(Path::new(&args[1]))?;
-            Ok(cli_success("validate", serde_json::json!({"status":"valid"}), Some("Valid bundle".into())))
+            let bytes = read_bundle_cli(Path::new(&args[1]))?;
+            let assessment = validate(&bytes).map_err(|error| invalid_bundle(format!("invalid bundle: {error}")))?;
+            let result = serde_json::json!({
+                "status":"valid",
+                "schema":{
+                    "inputVersion":assessment.input_version,
+                    "compatibility":assessment.compatibility.as_str(),
+                    "currentVersion":CURRENT_BUNDLE_SCHEMA_VERSION,
+                },
+            });
+            Ok(cli_success("validate", result, Some("Valid bundle".into())))
         }
         "inspect" if args.len() == 4 => {
             let version = args[2].to_str().ok_or("version id must be valid UTF-8")?;
@@ -2354,7 +2602,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some("serve"), [_]) | (None, []) => Some((root.join("examples/demo.bundle.json"), "assembly-demo")),
         (Some("serve"), [_, path]) => Some((PathBuf::from(path), "read-only")),
         (Some(command), _) if command.starts_with('-') => None,
-        (Some("validate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
+        (Some("validate" | "migrate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
         (Some(_), [_]) => args.first().map(|path| (PathBuf::from(path), "read-only")),
         _ => None,
     };
@@ -2749,9 +2997,9 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::{
-        cli_success, envelope_error, envelope_success, inspect, parse_output_format, read_bundle, review,
+        cli_success, ensure_migrated_size_readable, envelope_error, envelope_success, inspect, migrate_bundle_bytes, parse_output_format, read_bundle, review, write_new_file,
         review_with_reproduction, select_bundle, sha256_hex, validate, BundleSelectionError, CliOutputFormat,
-        ReviewError, MAX_BUNDLE_BYTES,
+        ReviewError, SchemaCompatibility, MAX_BUNDLE_BYTES,
     };
 
     #[test]
@@ -3181,6 +3429,129 @@ mod tests {
     }
 
     #[test]
+    fn schema_version_assessment_distinguishes_legacy_current_and_compatible_newer() {
+        let bundle = |schema_version: serde_json::Value| serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": schema_version,
+            "versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]
+        })).unwrap();
+
+        let legacy = validate(&bundle(serde_json::json!(1))).unwrap();
+        assert!(matches!(legacy.compatibility, SchemaCompatibility::LegacyV1));
+        assert_eq!(legacy.input_version, "1");
+
+        let current = validate(&bundle(serde_json::json!("1.0.0"))).unwrap();
+        assert!(matches!(current.compatibility, SchemaCompatibility::Current));
+        assert_eq!(current.input_version, "1.0.0");
+
+        let newer = validate(&bundle(serde_json::json!("1.1.0"))).unwrap();
+        assert!(matches!(newer.compatibility, SchemaCompatibility::CompatibleNewer));
+        assert_eq!(newer.input_version, "1.1.0");
+
+        let build = validate(&bundle(serde_json::json!("1.0.0+build.7"))).unwrap();
+        assert!(matches!(build.compatibility, SchemaCompatibility::Current));
+        assert_eq!(build.input_version, "1.0.0+build.7");
+    }
+
+    #[test]
+    fn schema_version_assessment_rejects_unsupported_and_prerelease_versions() {
+        let bundle = |schema_version: serde_json::Value| serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": schema_version,
+            "versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]
+        })).unwrap();
+
+        for version in [
+            serde_json::json!(2),
+            serde_json::json!("2.0.0"),
+            serde_json::json!("1.0"),
+            serde_json::json!("1.1.0-alpha"),
+        ] {
+            assert!(validate(&bundle(version)).is_err());
+        }
+    }
+
+    #[test]
+    fn schema_version_assessment_tolerates_unknown_additive_fields() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":"1.0.0",
+            "futureRootField":{"nested":true},
+            "versions":[{
+                "id":"v1","label":"Review",
+                "futureVersionField":1,
+                "nodes":[{"id":"c","label":"Component","kind":"component","futureNodeField":"x"}],
+                "edges":[]
+            }]
+        })).unwrap();
+        let assessment = validate(&bytes).unwrap();
+        assert!(matches!(assessment.compatibility, SchemaCompatibility::Current));
+    }
+
+    #[test]
+    fn migrate_bundle_rewrites_legacy_marker_and_preserves_unknown_fields() {
+        let input = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1,
+            "futureRootField":{"kept":true},
+            "versions":[{
+                "id":"v1","label":"Review","futureVersionField":"kept",
+                "nodes":[{"id":"c","label":"Component","kind":"component","futureNodeField":3}],
+                "edges":[{"from":"c","to":"c","type":"dependsOn","futureEdgeField":"kept"}]
+            }]
+        })).unwrap();
+        let migrated = migrate_bundle_bytes(&input).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&migrated).unwrap();
+        assert_eq!(value["schemaVersion"], serde_json::json!("1.0.0"));
+        assert_eq!(value["futureRootField"], serde_json::json!({"kept":true}));
+        assert_eq!(value["versions"][0]["futureVersionField"], serde_json::json!("kept"));
+        assert_eq!(value["versions"][0]["nodes"][0]["futureNodeField"], serde_json::json!(3));
+        assert_eq!(value["versions"][0]["edges"][0]["futureEdgeField"], serde_json::json!("kept"));
+    }
+
+    #[test]
+    fn migrate_bundle_preserves_exact_numeric_lexemes() {
+        let precise = "1.23456789012345678901234567890123456789";
+        let input = format!(
+            r#"{{"schemaVersion":1,"precision":{precise},"versions":[{{"id":"v1","label":"Review","nodes":[{{"id":"c","label":"Component","kind":"component","precision":{precise}}}],"edges":[]}}]}}"#
+        );
+        let migrated = migrate_bundle_bytes(input.as_bytes()).unwrap();
+        let migrated_text = String::from_utf8(migrated).unwrap();
+        assert_eq!(migrated_text.matches(precise).count(), 2, "{migrated_text}");
+    }
+
+    #[test]
+    fn migrate_bundle_rejects_output_over_the_readable_ceiling() {
+        assert!(ensure_migrated_size_readable(MAX_BUNDLE_BYTES as usize).is_err());
+        assert!(ensure_migrated_size_readable(MAX_BUNDLE_BYTES as usize - 6).is_ok());
+    }
+
+    #[test]
+    fn migrate_bundle_rejects_duplicate_keys_and_already_semver_inputs() {
+        let duplicate = br#"{"schemaVersion":1,"schemaVersion":1,"versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]}"#;
+        let error = migrate_bundle_bytes(duplicate).unwrap_err();
+        assert!(error.contains("duplicate object key"), "{error}");
+
+        let already = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":"1.0.0",
+            "versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]
+        })).unwrap();
+        let error = migrate_bundle_bytes(&already).unwrap_err();
+        assert!(error.contains("already semver"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migrate_output_uses_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pt-migrate-permissions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("input.json");
+        let output = dir.join("output.json");
+        std::fs::write(&input, "{}").unwrap();
+        std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_new_file(&output, b"{}").unwrap();
+        assert_eq!(std::fs::metadata(&output).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn review_binds_finding_to_the_exported_bundle_bytes() {
         let bundle_json = serde_json::json!({"schemaVersion":1,"versions":[{
             "id":"v1","label":"Review","nodes":[
@@ -3318,7 +3689,7 @@ mod tests {
             ("action", "session", "recordedIn"),
             ("action", "agent", "performedBy"),
         ] {
-            assert_eq!(validate(&bundle(from, to, relation)), Ok(()), "{relation}");
+            assert!(validate(&bundle(from, to, relation)).is_ok(), "{relation}");
         }
         for (from, to, relation) in [
             ("action", "component", "documentedBy"),

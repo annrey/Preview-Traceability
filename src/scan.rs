@@ -1199,7 +1199,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
         ));
     }
     Ok((json!({
-        "schemaVersion": 1,
+        "schemaVersion": crate::CURRENT_BUNDLE_SCHEMA_VERSION,
         "versions": [{
             "id": snapshot_id,
             "label": format!("Scanned draft — all links unconfirmed ({})", root.display()),

@@ -4,7 +4,7 @@ import type { PathResult } from './path-query';
 import type { CameraPreset } from './scene3d';
 
 export type BundleVersion = Version & { capture?: unknown };
-export type Bundle = { schemaVersion: number; versions: BundleVersion[] };
+export type Bundle = { schemaVersion: number | string; versions: BundleVersion[] };
 export type ViewMode = 'space' | 'html' | 'logic' | 'context' | 'flow' | 'project';
 export type InspectorTab = 'overview' | 'links' | 'finding';
 

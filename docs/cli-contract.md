@@ -9,11 +9,20 @@ The `preview-provenance` batch commands print exactly one JSON document to stdou
   "schemaVersion": 1,
   "status": "success",
   "command": "validate",
-  "result": { "status": "valid" }
+  "result": {
+    "status": "valid",
+    "schema": {
+      "inputVersion": "1",
+      "compatibility": "legacy-v1",
+      "currentVersion": "1.0.0"
+    }
+  }
 }
 ```
 
 `warnings` is an optional top-level string array. Scan warnings are structured there in envelope mode and do not appear as human-readable stderr.
+
+`validate` reports bundle schema compatibility in `result.schema`: integer `1` is `legacy-v1`, canonical `"1.0.0"` is `current`, and a later stable major-1 release is `compatible-newer`. `scan` writes canonical `"schemaVersion": "1.0.0"`. `migrate <input-bundle> <output-bundle>` converts a legacy integer-`1` bundle to canonical semver without semantic changes by replacing only the version-marker bytes, preserving additive fields, unrelated formatting, and high-precision numeric lexemes. New output files are private (0600 on Unix), cannot overwrite existing files, and are removed if a write error occurs. The command fails with `invalid_input` for already-semver input, `invalid_bundle` for unsupported or malformed schema/input, `input_too_large` when the migrated bytes would cross the readable ceiling, and `conflict` when the output already exists.
 
 Query commands keep their existing result document inside `result`; HTTP parity compares the HTTP JSON with that unwrapped value. `serve` startup prints a success envelope whose result contains `status`, `url`, `mode`, and `bundleSha256`, then keeps serving.
 

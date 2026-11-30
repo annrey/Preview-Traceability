@@ -1,4 +1,5 @@
 import './style.css';
+import { compatibleBundleSchemaVersion } from './bundle-schema';
 import { bundleSha256Hex } from './finding';
 import { esc } from './inspector';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
@@ -102,8 +103,8 @@ async function init() {
     }
 
     const loaded: Bundle = JSON.parse(text);
-    if (loaded?.schemaVersion !== 1 || !Array.isArray(loaded.versions) || !loaded.versions.length) {
-      throw new Error('Expected schemaVersion 1 with nonempty versions');
+    if (!compatibleBundleSchemaVersion(loaded?.schemaVersion) || !Array.isArray(loaded.versions) || !loaded.versions.length) {
+      throw new Error('Expected legacy schemaVersion 1 or compatible major-one semver with nonempty versions');
     }
     state.bundle = loaded;
     state.previewMode = previewMode;
