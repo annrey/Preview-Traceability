@@ -80,13 +80,12 @@ export function activateCanvas(id?: string, action?: () => void) {
       pins = new Set();
       canvasPins.set(state.version.id, pins);
     }
-    if (pins.has(id)) {
-      pins.delete(id);
-      choose(id, false);
-      renderBottomDock();
-      return;
+    if (pins.has(id)) pins.delete(id);
+    else pins.add(id);
+    if (state.bundleSha256) {
+      ui.pendingMarkedAnchor = { snapshotId: state.version.id, objectId: id, digest: state.bundleSha256 };
+      ui.renderedFindingKey = '';
     }
-    pins.add(id);
   }
   choose(id, true);
   if (intent === 'mark') {

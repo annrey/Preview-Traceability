@@ -100,3 +100,16 @@ export async function parseCard(bytes: string): Promise<PortableCard> {
   await inspectCard(card);
   return card;
 }
+
+// Every matching card is returned; callers must not guess when there are several.
+export async function matchingCards(storage: Storage, findingId: string, digest: string): Promise<string[]> {
+  const ids: string[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (!key?.startsWith(prefix)) continue;
+    const id = key.slice(prefix.length);
+    const card = await loadCard(storage, id);
+    if (card.findingId === findingId && card.original.bundleDigest === digest) ids.push(id);
+  }
+  return ids.sort();
+}

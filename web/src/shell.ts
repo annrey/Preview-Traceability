@@ -16,6 +16,7 @@ export const ui = {
   scene3D: undefined as Scene3DController | undefined,
   runNumber: 0,
   renderedFindingKey: '',
+  pendingMarkedAnchor: undefined as { snapshotId: string; objectId: string; digest: string } | undefined,
   generation: 0,
   projectQuery: '',
   projectRequest: undefined as AbortController | undefined,

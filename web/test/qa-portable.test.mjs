@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { inspectCard, parseCard, saveCard, loadCard, serializeCard } from '../src/qa-portable.ts';
+import { inspectCard, parseCard, saveCard, loadCard, serializeCard, matchingCards } from '../src/qa-portable.ts';
 import { comparePortableMarkup } from '../src/views/compare-panel.ts';
-class Store { map = new Map(); getItem(k){return this.map.get(k) ?? null} setItem(k,v){this.map.set(k,v)} }
+class Store { map = new Map(); get length(){return this.map.size} key(i){return [...this.map.keys()][i] ?? null} getItem(k){return this.map.get(k) ?? null} setItem(k,v){this.map.set(k,v)} }
 for (const name of ['web-selected-message','game-landing']) test(`${name}: portable original, candidate, receipt and readback`, async () => {
  const card = await parseCard(await readFile(new URL(`../../examples/qa-portable/${name}.json`, import.meta.url),'utf8'));
  const original = card.original.bundleJson;
@@ -31,4 +31,12 @@ test('portable import rejects duplicate keys and tampered stored bytes', async (
  const c = await parseCard(raw), s = new Store(), id = await saveCard(s,c);
  s.setItem('preview-qa-card-v1:' + id, serializeCard(c) + ' ');
  await assert.rejects(loadCard(s,id), /ID mismatch/);
+});
+
+test('matching uses both finding ID and original digest and preserves ambiguity', async () => {
+ const c = await parseCard(await readFile(new URL('../../examples/qa-portable/web-selected-message.json', import.meta.url),'utf8'));
+ const s = new Store(); const a = await saveCard(s,c); const b = await saveCard(s,{...c,receipt:{...c.receipt,id:'another-receipt'}});
+ assert.deepEqual(await matchingCards(s,c.findingId,c.original.bundleDigest),[a,b].sort());
+ assert.deepEqual(await matchingCards(s,c.findingId,c.candidate.bundleDigest),[]);
+ assert.deepEqual(await matchingCards(s,'0'.repeat(64),c.original.bundleDigest),[]);
 });

@@ -3,7 +3,7 @@ import { type FindingAnchor, type FindingInput, createFinding, serializeFinding 
 import { listFindings, loadFinding, saveFinding, type LaterReproduction, type SavedFinding } from '../finding-store';
 import { nodeCaption } from '../graph';
 import { bundleSha256Hex } from '../finding';
-import { inspectCard, loadCard, parseCard, saveCard, serializeCard, MAX_CARD_BYTES, type PortableCard } from '../qa-portable';
+import { inspectCard, loadCard, matchingCards, parseCard, saveCard, serializeCard, MAX_CARD_BYTES, type PortableCard } from '../qa-portable';
 import { comparePortableMarkup } from './compare-panel';
 import { appendEvent, queueState, readEvents, type QaEvent } from '../qa-events';
 import { esc } from '../inspector';
@@ -87,7 +87,7 @@ export function renderFinding() {
       <section class="portable-reader" aria-label="Open portable QA card">
         <h4>Open portable QA card</h4><label>Import card JSON <input type="file" class="reader-file" accept="application/json,.json"></label>
         <label>Card ID <input class="reader-id" maxlength="64"></label><button type="button" class="reader-open">Open by ID</button>
-        <button type="button" class="reader-export" disabled>Download card JSON</button><div class="reader-result" role="status"></div>
+        <button type="button" class="reader-restore" disabled>Open original context (review only)</button><button type="button" class="reader-export" disabled>Download card JSON (includes both complete bundles)</button><div class="reader-result" role="status"></div>
       </section>
       <section class="saved-findings" aria-label="Saved findings"></section>
       <p class="finding-status" role="status" aria-live="polite"></p>
@@ -183,10 +183,11 @@ export function renderFinding() {
   const readerId = reader.querySelector<HTMLInputElement>('.reader-id')!;
   const readerResult = reader.querySelector<HTMLElement>('.reader-result')!;
   const readerExport = reader.querySelector<HTMLButtonElement>('.reader-export')!;
+  const readerRestore = reader.querySelector<HTMLButtonElement>('.reader-restore')!;
   let readerCard: PortableCard | undefined;
   const displayReader = async (card: PortableCard, id: string) => {
     const checked = await inspectCard(card);
-    readerCard = card; readerId.value = id; readerExport.disabled = false;
+    readerCard = card; readerId.value = id; readerExport.disabled = false; readerRestore.disabled = false;
     const before = checked.original.bundle.versions.find(v => v.id === card.original.snapshotId)!;
     const after = checked.candidate.bundle.versions.find(v => v.id === card.candidate.snapshotId);
     readerResult.innerHTML = `<p>Card <code>${esc(id)}</code> · finding <code>${esc(card.findingId)}</code></p>
@@ -195,7 +196,7 @@ export function renderFinding() {
       <p>Receipt ${esc(card.receipt.id)} · ${esc(card.receipt.outcome)} · ${esc(card.receipt.source)} · ${esc(card.receipt.scope)} · evidence ${esc(card.receipt.evidence || 'not supplied')}</p>
       ${comparePortableMarkup(before, card.original.objectId, after, card.candidate.objectId)}<p class="muted">Digests identify bytes, not execution. The receipt is supplied evidence.</p>`;
   };
-  const readerFail = (error: unknown) => { readerCard = undefined; readerExport.disabled = true; readerResult.textContent = `Card unavailable: ${String(error)}`; };
+  const readerFail = (error: unknown) => { readerCard = undefined; readerExport.disabled = true; readerRestore.disabled = true; readerResult.textContent = `Card unavailable: ${String(error)}`; };
   readerFile.onchange = async () => { try {
     const file = readerFile.files?.[0];
     if (!file || file.size > MAX_CARD_BYTES) throw new Error('Choose a file within the size limit.');
@@ -206,12 +207,25 @@ export function renderFinding() {
   reader.querySelector<HTMLButtonElement>('.reader-open')!.onclick = async () => { try {
     const id = readerId.value.trim(); await displayReader(await loadCard(localStorage, id), id);
   } catch (error) { readerFail(error); } };
+  readerRestore.onclick = () => {
+    if (!readerCard) return;
+    const dirty = [...drafts.values()].some(draft => findingFields.some(field => draft.input[field].trim()));
+    if (dirty && !window.confirm('Opening review-only context reloads the page and discards unsaved finding drafts. Continue?')) return;
+    const url = new URL(window.location.href); url.searchParams.set('qa', readerId.value); window.location.assign(url);
+  };
+  if (state.previewMode === 'portable-review') {
+    const returnButton = document.createElement('button'); returnButton.type = 'button'; returnButton.textContent = 'Return to prior workbench';
+    returnButton.onclick = () => { const url = new URL(window.location.href); url.searchParams.delete('qa'); window.location.assign(url); };
+    reader.prepend(returnButton);
+    const id = new URLSearchParams(window.location.search).get('qa');
+    if (id) void loadCard(localStorage, id).then(card => displayReader(card, id)).catch(readerFail);
+  }
   readerExport.onclick = () => { if (!readerCard) return; const url = URL.createObjectURL(new Blob([serializeCard(readerCard)], {type:'application/json'}));
     const a = document.createElement('a'); a.href = url; a.download = `qa-card-${readerId.value}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
   const renderSaved = async () => {
     try {
       const items = await listFindings();
-      const filter = state.previewMode === 'archived-finding' ? 'all' : (localStorage.getItem('preview-qa-filter') ?? 'all');
+      const filter = state.previewMode === 'archived-finding' || ui.pendingMarkedAnchor ? 'all' : (localStorage.getItem('preview-qa-filter') ?? 'all');
       const visible = items.filter(meta => {
         if (filter === 'all' || meta.damaged || !meta.bundleDigest) return true;
         try { return queueState(readEvents(localStorage, meta.findingId, meta.bundleDigest)) === filter; }
@@ -304,7 +318,7 @@ export function renderFinding() {
                 <button type="button" class="portable-create">Create and read back card</button>
                 <label>Import portable card <input type="file" class="portable-import" accept="application/json,.json"></label>
                 <label>Card ID <input class="portable-id" maxlength="64"></label><button type="button" class="portable-open">Open by ID</button>
-                <button type="button" class="portable-export" disabled>Download card JSON</button><div class="portable-result" role="status"></div>`;
+                <button type="button" class="portable-export" disabled>Download card JSON (includes both complete bundles)</button><div class="portable-result" role="status"></div>`;
               const field = (selector: string) => portable.querySelector<HTMLInputElement>(selector)!;
               const result = portable.querySelector<HTMLElement>('.portable-result')!;
               const exportButton = portable.querySelector<HTMLButtonElement>('.portable-export')!;
@@ -320,6 +334,14 @@ export function renderFinding() {
                   ${comparePortableMarkup(before, card.original.objectId, after, card.candidate.objectId)}<p class="muted">Digests prove identity, not runtime. Receipt is supplied evidence; no automatic closure.</p>`;
               };
               const fail = (error: unknown) => { current = undefined; exportButton.disabled = true; result.textContent = `Card unavailable: ${String(error)}`; };
+              // Associate only exact original identity; never infer from snapshot or label.
+              void matchingCards(localStorage, findingId, bundleDigest).then(async ids => {
+                if (ids.length === 1) await display(await loadCard(localStorage, ids[0]), ids[0]);
+                else if (ids.length > 1) {
+                  result.innerHTML = `<p>Multiple matching cards; choose an ID:</p>${ids.map(id => `<button type="button" class="matching-card" data-card-id="${esc(id)}">${esc(id)}</button>`).join('')}`;
+                  result.querySelectorAll<HTMLButtonElement>('.matching-card').forEach(button => button.onclick = () => { const id = button.dataset.cardId!; void loadCard(localStorage, id).then(card => display(card, id)).catch(fail); });
+                } else result.textContent = 'No matching portable card for this finding and original digest.';
+              }).catch(fail);
               const fileText = async (file: File | undefined) => {
                 if (!file || file.size > MAX_CARD_BYTES) throw new Error('Choose a file within the size limit.');
                 return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
@@ -376,6 +398,17 @@ export function renderFinding() {
           }
         };
       });
+      const marked = ui.pendingMarkedAnchor;
+      if (marked) {
+        ui.pendingMarkedAnchor = undefined;
+        const matches = items.filter(item => !item.damaged && item.bundleDigest === marked.digest && item.snapshotId === marked.snapshotId && item.objectId === marked.objectId);
+        if (matches.length === 1) savedSection.querySelector<HTMLButtonElement>(`.saved-finding-row[data-id="${matches[0].findingId}"]`)?.click();
+        else {
+          const message = document.createElement('p'); message.setAttribute('role', 'status');
+          message.textContent = matches.length ? 'Multiple findings match this exact anchor. Choose a finding below.' : 'No stored finding matches this exact bundle and anchor.';
+          savedSection.prepend(message);
+        }
+      }
       const requestedFinding = new URLSearchParams(window.location.search).get('finding');
       if (state.previewMode === 'archived-finding' && requestedFinding) {
         savedSection.querySelector<HTMLButtonElement>(`.saved-finding-row[data-id="${requestedFinding}"]`)?.click();

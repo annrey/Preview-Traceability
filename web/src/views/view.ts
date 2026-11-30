@@ -33,8 +33,8 @@ export async function renderView() {
   state.selected = initial;
 
   const isDemo = state.previewMode === 'assembly-demo' && state.version.capture == null;
-  const isArchivedFinding = state.previewMode === 'archived-finding';
-  document.querySelector('#mode-badge')!.textContent = isDemo ? 'DEMO' : isArchivedFinding ? 'ARCHIVED' : 'READ-ONLY';
+  const isArchivedFinding = state.previewMode === 'archived-finding' || state.previewMode === 'portable-review';
+  document.querySelector('#mode-badge')!.textContent = isDemo ? 'DEMO' : isArchivedFinding ? 'REVIEW ONLY' : 'READ-ONLY';
   document.querySelector('#mode-dot')!.classList.toggle('is-demo', isDemo);
 
   if (state.mode === 'context') state.activeCamPreset = 'hero';

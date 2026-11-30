@@ -1,5 +1,6 @@
 import './style.css';
 import { bundleSha256Hex } from './finding';
+import { loadCard } from './qa-portable';
 import { esc } from './inspector';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
 import { renderAssembly } from './views/assembly';
@@ -46,12 +47,20 @@ document.querySelector<HTMLSelectElement>('#version')!.onchange = e => {
 
 async function init() {
   try {
-    const findingId = new URLSearchParams(window.location.search).get('finding');
+    const params = new URLSearchParams(window.location.search);
+    const findingId = params.get('finding');
+    const cardId = params.get('qa');
     let text: string;
     let previewMode: string | null;
     let archivedAnchor: { snapshotId: string; objectId: string } | null = null;
 
-    if (findingId) {
+    if (cardId) {
+      const card = await loadCard(localStorage, cardId);
+      text = card.original.bundleJson;
+      state.bundleSha256 = card.original.bundleDigest;
+      archivedAnchor = { snapshotId: card.original.snapshotId, objectId: card.original.objectId };
+      previewMode = 'portable-review';
+    } else if (findingId) {
       if (!/^[0-9a-f]{64}$/.test(findingId)) {
         throw new Error('Finding links use a 64-character lowercase sha256 finding ID.');
       }
