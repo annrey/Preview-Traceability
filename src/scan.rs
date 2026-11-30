@@ -1139,9 +1139,10 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
         ));
     }
 
-    let mut relatives: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut relatives: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
     for file in &files {
         let relative_path = file.strip_prefix(root).map_err(|e| e.to_string())?;
+        let native_relative = relative_path.to_str().ok_or("non-UTF-8 path")?.to_string();
         let mut parts = Vec::new();
         for component in relative_path.components() {
             match component {
@@ -1150,7 +1151,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
                 _ => return Err("scanned relative path contains an unsupported component".into()),
             }
         }
-        relatives.insert(file.clone(), parts.join("/"));
+        relatives.insert(file.clone(), (native_relative, parts.join("/")));
     }
 
     let valid_symbol = |symbol: &str| {
@@ -1165,7 +1166,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
     let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut nodes = Vec::new();
     let mut imports_by_file: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
-    for (file, relative) in &relatives {
+    for (file, (relative, link_path)) in &relatives {
         if module_id(relative).chars().count() > 128 {
             skipped.push(format!("{relative}: node id would exceed 128 characters"));
             dropped.insert(relative.clone());
@@ -1205,7 +1206,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
             "kind": kind,
             "description": "Scanned module — unconfirmed draft structure.",
             "codeLinks": [{
-                "path": relative,
+                "path": link_path,
                 "symbol": stem,
                 "language": language,
                 "revision": snapshot_id,
@@ -1252,7 +1253,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
 
     let mut edges = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (file, from_relative) in &relatives {
+    for (file, (from_relative, _)) in &relatives {
         if dropped.contains(from_relative) { continue }
         let imports = imports_by_file.get(file).ok_or_else(|| format!("missing scanned imports for {}", file.display()))?;
         let dir = Path::new(from_relative).parent().unwrap_or(Path::new(""));
@@ -1261,7 +1262,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
                 continue;
             };
             if let Some(resolved) = resolve_file(root, &candidate) {
-                if let Some(to_relative) = relatives.get(&resolved) {
+                if let Some((to_relative, _)) = relatives.get(&resolved) {
                     if to_relative != from_relative
                         && !dropped.contains(from_relative)
                         && !dropped.contains(to_relative)
