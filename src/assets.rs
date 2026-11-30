@@ -38,13 +38,19 @@ fn dev_root_for_executable(exe_dir: &Path) -> Option<&'static Path> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target = root.join("target");
     let relative = exe_dir.strip_prefix(&target).ok()?;
-    let mut components = relative.components();
-    if !matches!(components.next(), Some(Component::Normal(_))) {
+    let parts: Vec<_> = relative
+        .components()
+        .map(|component| match component {
+            Component::Normal(part) => Some(part),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    if parts.first().is_some_and(|part| *part == "portable") {
         return None;
     }
-    match components.next() {
-        None => Some(root),
-        Some(Component::Normal(part)) if part == "deps" && components.next().is_none() => Some(root),
+    match parts.len() {
+        1 | 2 => Some(root),
+        3 if parts[2] == "deps" => Some(root),
         _ => None,
     }
 }
@@ -142,8 +148,19 @@ mod tests {
     #[test]
     fn dev_root_excludes_portable_packages_under_target() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        assert!(dev_root_for_executable(&root.join("target/debug")).is_some());
-        assert!(dev_root_for_executable(&root.join("target/debug/deps")).is_some());
+        let cargo_outputs = [
+            root.join("target/debug"),
+            root.join("target/debug/deps"),
+            root.join("target/x86_64-unknown-linux-gnu/debug"),
+            root.join("target/x86_64-unknown-linux-gnu/debug/deps"),
+        ];
+        for path in cargo_outputs {
+            if cfg!(debug_assertions) {
+                assert!(dev_root_for_executable(&path).is_some(), "{}", path.display());
+            } else {
+                assert!(dev_root_for_executable(&path).is_none(), "{}", path.display());
+            }
+        }
         assert!(dev_root_for_executable(&root.join("target/portable/preview-provenance")).is_none());
     }
 
