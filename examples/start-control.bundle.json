@@ -156,6 +156,18 @@
             "expected": "A reviewer reaches the control within one minute and confirms both checks.",
             "observed": ""
           }
+        },
+        {
+          "id": "evidence:no-recorded-check",
+          "label": "Launch note",
+          "kind": "evidence",
+          "description": "A synthetic note with no structured check."
+        },
+        {
+          "id": "evidence:candidate-note",
+          "label": "Candidate note",
+          "kind": "evidence",
+          "description": "A synthetic note whose link is still unresolved."
         }
       ],
       "edges": [
@@ -198,6 +210,21 @@
           "from": "target:start-control",
           "to": "evidence:browser-walkthrough",
           "type": "supportedBy"
+        },
+        {
+          "from": "target:start-control",
+          "to": "evidence:no-recorded-check",
+          "type": "supportedBy"
+        },
+        {
+          "from": "target:start-control",
+          "to": "evidence:candidate-note",
+          "type": "supportedBy",
+          "confirmation": {
+            "state": "unresolved",
+            "note": "synthetic candidate, not confirmed support",
+            "sinceVersion": "v2"
+          }
         }
       ]
     }
