@@ -3,10 +3,12 @@ use std::{
     env, fmt, fs,
     io::{self, Read},
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
+use cap_fs_ext::OpenOptionsSyncExt;
+use cap_std::{ambient_authority, fs::{Dir as CapDir, OpenOptions as CapOpenOptions}};
 use axum::{
     body::Bytes,
     extract::State,
@@ -99,7 +101,7 @@ mod project_index;
 mod scan;
 
 const USAGE: &str = "Usage:
-  preview-provenance validate <bundle.json>
+  preview-provenance validate <bundle.json> [--source-root <dir>] [--source-revision <rev>]
   preview-provenance migrate <input-bundle.json> <output-bundle.json>
   preview-provenance inspect <bundle.json> <version-id> <object-id>
   preview-provenance index <bundle.json> <snapshot-id> [query]
@@ -969,7 +971,7 @@ fn migrate_bundle_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(migrated)
 }
 
-fn validate(bytes: &[u8]) -> Result<SchemaAssessment, String> {
+fn validate_bundle(bytes: &[u8]) -> Result<(Bundle, SchemaAssessment), String> {
     let bundle: Bundle = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let assessment = assess_schema_version(&bundle.schema_version)?;
     if bundle.versions.is_empty() {
@@ -1001,7 +1003,232 @@ fn validate(bytes: &[u8]) -> Result<SchemaAssessment, String> {
             validate_edge(&version.id, index, edge, &nodes, &version_ids_all)?;
         }
     }
-    Ok(assessment)
+    Ok((bundle, assessment))
+}
+
+fn validate(bytes: &[u8]) -> Result<SchemaAssessment, String> {
+    validate_bundle(bytes).map(|(_, assessment)| assessment)
+}
+
+const MAX_SOURCE_REFERENCES_IN_REPORT: usize = 200;
+
+fn safe_source_relative_path(relative: &str) -> bool {
+    if relative.trim().is_empty() || relative.contains('\\') {
+        return false;
+    }
+    let path = Path::new(relative);
+    !path.is_absolute()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+}
+
+fn resolve_source_reference(
+    source_dir: &CapDir,
+    source_revision: Option<&str>,
+    link: &CodeLink,
+) -> (&'static str, Option<String>) {
+    if let Some(revision) = source_revision {
+        if link.revision.as_deref() != Some(revision) {
+            let recorded = link.revision.as_deref().unwrap_or("<missing>");
+            return (
+                "staleRevision",
+                Some(format!("recorded revision {recorded} does not match selected source revision {revision}")),
+            );
+        }
+    }
+    if !safe_source_relative_path(&link.path) {
+        return (
+            "invalidReference",
+            Some("path must be a relative source-root path without parent traversal or backslashes".into()),
+        );
+    }
+    let mut options = CapOpenOptions::new();
+    options.read(true);
+    options.nonblock(true);
+    let mut file = match source_dir.open_with(&link.path, &options) {
+        Ok(file) => file,
+        Err(error) => {
+            let message = error.to_string();
+            if message.contains("escape") || message.contains("outside") {
+                return (
+                    "invalidReference",
+                    Some("path resolves outside the selected source root".into()),
+                );
+            }
+            return ("missingSource", Some(format!("source file is unavailable: {error}")));
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => return ("missingSource", Some(format!("source file metadata is unavailable: {error}"))),
+    };
+    if !metadata.is_file() {
+        return ("missingSource", Some("source path is not a file".into()));
+    }
+    let size = metadata.len();
+    if size > MAX_BUNDLE_BYTES {
+        return (
+            "missingSource",
+            Some(format!("source file is over the {} MiB readable ceiling", MAX_BUNDLE_BYTES / (1024 * 1024))),
+        );
+    }
+    if !scan::source_language_supported(&link.path, link.language.as_deref()) {
+        return (
+            "notChecked",
+            Some(format!(
+                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
+                link.language.as_deref().unwrap_or("<unspecified>")
+            )),
+        );
+    }
+    let mut text = String::new();
+    if let Err(error) = file.read_to_string(&mut text) {
+        return ("missingSource", Some(format!("source file cannot be read as UTF-8: {error}")));
+    }
+    match scan::lookup_source_symbol(&text, &link.path, &link.symbol, link.language.as_deref()) {
+        scan::SourceSymbolLookup::Found => ("resolved", None),
+        scan::SourceSymbolLookup::NotFound => (
+            "symbolNotFound",
+            Some(format!("symbol {} is not declared in {}", link.symbol, link.path)),
+        ),
+        scan::SourceSymbolLookup::Unparseable => (
+            "invalidReference",
+            Some(format!("source file {} cannot be completely parsed", link.path)),
+        ),
+        scan::SourceSymbolLookup::Unsupported => (
+            "notChecked",
+            Some(format!(
+                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
+                link.language.as_deref().unwrap_or("<unspecified>")
+            )),
+        ),
+    }
+}
+
+fn source_resolution_report(
+    bundle: &Bundle,
+    source_root: Option<&Path>,
+    source_revision: Option<&str>,
+) -> Result<Value, CliError> {
+    let mut counts = BTreeMap::<&str, usize>::from([
+        ("total", 0),
+        ("resolved", 0),
+        ("staleRevision", 0),
+        ("missingSource", 0),
+        ("symbolNotFound", 0),
+        ("invalidReference", 0),
+        ("notChecked", 0),
+    ]);
+    let mut references = Vec::new();
+    let mut omitted = 0_usize;
+
+    let source_dir = if let Some(root) = source_root {
+        let metadata = fs::metadata(root).map_err(|error| {
+            invalid_input(format!("source root {} cannot be read: {error}", root.display()))
+        })?;
+        if !metadata.is_dir() {
+            return Err(invalid_input(format!("source root {} is not a directory", root.display())));
+        }
+        Some(CapDir::open_ambient_dir(root, ambient_authority()).map_err(|error| {
+            invalid_input(format!("source root {} cannot be opened as a capability directory: {error}", root.display()))
+        })?)
+    } else {
+        None
+    };
+
+    for version in &bundle.versions {
+        for node in &version.nodes {
+            for link in node.code_links.as_deref().unwrap_or(&[]) {
+                *counts.get_mut("total").expect("total count exists") += 1;
+                let (status, reason) = if let Some(source_dir) = source_dir.as_ref() {
+                    resolve_source_reference(source_dir, source_revision, link)
+                } else {
+                    ("notChecked", Some("source root not supplied".into()))
+                };
+                *counts.get_mut(status).expect("source reference status count exists") += 1;
+                if references.len() < MAX_SOURCE_REFERENCES_IN_REPORT {
+                    let mut reference = serde_json::json!({
+                        "snapshot": version.id,
+                        "nodeId": node.id,
+                        "path": link.path,
+                        "symbol": link.symbol,
+                        "status": status,
+                    });
+                    if let Some(revision) = &link.revision {
+                        reference["revision"] = serde_json::json!(revision);
+                    }
+                    if let Some(reason) = reason {
+                        reference["reason"] = serde_json::json!(reason);
+                    }
+                    references.push(reference);
+                } else {
+                    omitted += 1;
+                }
+            }
+        }
+    }
+
+    let total = counts["total"];
+    let resolved = counts["resolved"];
+    let status = if source_root.is_none() {
+        "notChecked"
+    } else if total == 0 {
+        "noReferences"
+    } else if resolved == total {
+        "resolved"
+    } else {
+        "issuesFound"
+    };
+    let mut report = serde_json::json!({
+        "status": status,
+        "revisionChecked": source_revision.is_some(),
+        "counts": counts,
+        "references": references,
+        "referencesOmitted": omitted,
+        "scope": "Syntactic source presence in the explicitly selected root only; the selected revision is caller-supplied and not independently verified; source authenticity, execution, behavior, and causality are not verified.",
+    });
+    if let Some(root) = source_root {
+        report["root"] = serde_json::json!(root.display().to_string());
+    }
+    if let Some(revision) = source_revision {
+        report["revision"] = serde_json::json!(revision);
+    }
+    Ok(report)
+}
+
+struct ValidateArgs {
+    bundle: PathBuf,
+    source_root: Option<PathBuf>,
+    source_revision: Option<String>,
+}
+
+fn parse_validate_args(args: &[std::ffi::OsString]) -> Result<ValidateArgs, CliError> {
+    if args.len() < 2 {
+        return Err(usage_error());
+    }
+    let bundle = PathBuf::from(&args[1]);
+    let mut source_root = None;
+    let mut source_revision = None;
+    let mut index = 2;
+    while index < args.len() {
+        let flag = args[index].to_str().ok_or_else(usage_error)?;
+        let value = args.get(index + 1).ok_or_else(usage_error)?;
+        match flag {
+            "--source-root" => {
+                source_root = Some(PathBuf::from(value));
+            }
+            "--source-revision" => {
+                source_revision = Some(value.to_str().ok_or_else(usage_error)?.to_string());
+            }
+            _ => return Err(usage_error()),
+        }
+        index += 2;
+    }
+    if source_revision.is_some() && source_root.is_none() {
+        return Err(usage_error());
+    }
+    Ok(ValidateArgs { bundle, source_root, source_revision })
 }
 
 /// Map of node id to kind for one version, rejecting blank or
@@ -2421,9 +2648,15 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
                 "toVersion":CURRENT_BUNDLE_SCHEMA_VERSION,
             }), Some(format!("Migrated bundle schemaVersion 1 -> {CURRENT_BUNDLE_SCHEMA_VERSION}"))))
         }
-        "validate" if args.len() == 2 => {
-            let bytes = read_bundle_cli(Path::new(&args[1]))?;
-            let assessment = validate(&bytes).map_err(|error| invalid_bundle(format!("invalid bundle: {error}")))?;
+        "validate" => {
+            let validate_args = parse_validate_args(args)?;
+            let bytes = read_bundle_cli(&validate_args.bundle)?;
+            let (bundle, assessment) = validate_bundle(&bytes).map_err(|error| invalid_bundle(format!("invalid bundle: {error}")))?;
+            let source_resolution = source_resolution_report(
+                &bundle,
+                validate_args.source_root.as_deref(),
+                validate_args.source_revision.as_deref(),
+            )?;
             let result = serde_json::json!({
                 "status":"valid",
                 "schema":{
@@ -2431,6 +2664,7 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
                     "compatibility":assessment.compatibility.as_str(),
                     "currentVersion":CURRENT_BUNDLE_SCHEMA_VERSION,
                 },
+                "sourceResolution":source_resolution,
             });
             Ok(cli_success("validate", result, Some("Valid bundle".into())))
         }

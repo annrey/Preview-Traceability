@@ -15,6 +15,31 @@ The `preview-provenance` batch commands print exactly one JSON document to stdou
       "inputVersion": "1",
       "compatibility": "legacy-v1",
       "currentVersion": "1.0.0"
+    },
+    "sourceResolution": {
+      "status": "notChecked",
+      "revisionChecked": false,
+      "counts": {
+        "total": 1,
+        "resolved": 0,
+        "staleRevision": 0,
+        "missingSource": 0,
+        "symbolNotFound": 0,
+        "invalidReference": 0,
+        "notChecked": 1
+      },
+      "references": [
+        {
+          "snapshot": "parity-v1",
+          "nodeId": "component:gateway",
+          "path": "src/gateway.ts",
+          "symbol": "route",
+          "status": "notChecked",
+          "reason": "source root not supplied"
+        }
+      ],
+      "referencesOmitted": 0,
+      "scope": "Syntactic source presence in the explicitly selected root only; the selected revision is caller-supplied and not independently verified; source authenticity, execution, behavior, and causality are not verified."
     }
   }
 }
@@ -23,6 +48,8 @@ The `preview-provenance` batch commands print exactly one JSON document to stdou
 `warnings` is an optional top-level string array. Scan warnings are structured there in envelope mode and do not appear as human-readable stderr.
 
 `validate` reports bundle schema compatibility in `result.schema`: integer `1` is `legacy-v1`, canonical `"1.0.0"` is `current`, and a later stable major-1 release is `compatible-newer`. `scan` writes canonical `"schemaVersion": "1.0.0"`. `migrate <input-bundle> <output-bundle>` converts a legacy integer-`1` bundle to canonical semver without semantic changes by replacing only the version-marker bytes, preserving additive fields, unrelated formatting, and high-precision numeric lexemes. New output files are private (0600 on Unix), cannot overwrite existing files, and are removed if a write error occurs. The command fails with `invalid_input` for already-semver input, `invalid_bundle` for unsupported or malformed schema/input, `input_too_large` when the migrated bytes would cross the readable ceiling, and `conflict` when the output already exists.
+
+`validate` also always reports structured source-resolution coverage in `result.sourceResolution`. Without `--source-root`, every `codeLinks` reference is `notChecked`, preserving offline review without implying verification. With `validate <bundle> --source-root <dir>`, references are checked read-only beneath that explicitly selected directory. `--source-revision <rev>` may be added only with a source root; a reference whose recorded `revision` differs (or is absent) is `staleRevision`. The revision is a caller-supplied identifier compared with bundle metadata; the command does not inspect git or prove that the selected root is actually at that revision. Other per-reference statuses are `resolved`, `missingSource`, `symbolNotFound`, and `invalidReference`; the aggregate status is `notChecked`, `noReferences`, `resolved`, or `issuesFound`. Symbols must be declared in a completely parsed TypeScript/JavaScript file; file existence alone or a partial/error-containing parse does not resolve a symbol reference. References in other languages remain `notChecked` rather than being parsed with the wrong grammar. Absolute paths, parent traversal, backslash paths, and symlinks resolving outside the root are invalid references. Resolution is syntactic presence only: it does not authenticate source, execute code, or verify behavior. Source files over the 256 MiB readable ceiling are unavailable. Per-reference output is capped at 200 entries, with `referencesOmitted` counting the rest while `counts` still covers every reference.
 
 Query commands keep their existing result document inside `result`; HTTP parity compares the HTTP JSON with that unwrapped value. `serve` startup prints a success envelope whose result contains `status`, `url`, `mode`, and `bundleSha256`, then keeps serving.
 

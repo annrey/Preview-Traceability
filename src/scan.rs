@@ -181,6 +181,101 @@ pub fn import_specifiers(text: &str) -> Vec<String> {
     syntax_import_specifiers(parsed.tree.root_node(), text)
 }
 
+fn syntax_declares_symbol(root: tree_sitter::Node<'_>, source: &str, symbol: &str) -> bool {
+    collect_nodes(root).into_iter().any(|node| {
+        matches!(
+            node.kind(),
+            "function_declaration"
+                | "function_signature"
+                | "generator_function_declaration"
+                | "class_declaration"
+                | "abstract_class_declaration"
+                | "interface_declaration"
+                | "type_alias_declaration"
+                | "enum_declaration"
+                | "variable_declarator"
+                | "method_definition"
+                | "method_signature"
+                | "abstract_method_signature"
+                | "public_field_definition"
+                | "property_signature"
+        ) && node
+            .child_by_field_name("name")
+            .is_some_and(|name| node_text(name, source) == symbol)
+    })
+}
+
+pub fn source_language_supported(relative_path: &str, language: Option<&str>) -> bool {
+    if let Some(language) = language {
+        return matches!(
+            language.to_ascii_lowercase().as_str(),
+            "typescript" | "javascript" | "ts" | "tsx" | "js" | "jsx" | "mts" | "cts" | "mjs" | "cjs"
+        );
+    }
+    Path::new(relative_path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| SOURCE_EXTENSIONS.contains(&extension))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceSymbolLookup {
+    Found,
+    NotFound,
+    Unparseable,
+    Unsupported,
+}
+
+fn uses_tsx_for_language(relative_path: &str, language: Option<&str>) -> bool {
+    let language = language.map(str::to_ascii_lowercase);
+    if language.as_deref().is_some_and(|language| matches!(language, "tsx" | "jsx")) {
+        return true;
+    }
+    if uses_tsx_grammar(relative_path) {
+        return true;
+    }
+    let has_source_extension = Path::new(relative_path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| SOURCE_EXTENSIONS.contains(&extension));
+    if has_source_extension {
+        return false;
+    }
+    language.as_deref().is_some_and(|language| {
+        matches!(language, "javascript" | "js" | "mjs" | "cjs")
+    })
+}
+
+pub fn lookup_source_symbol(
+    text: &str,
+    relative_path: &str,
+    symbol: &str,
+    language: Option<&str>,
+) -> SourceSymbolLookup {
+    if !source_language_supported(relative_path, language) {
+        return SourceSymbolLookup::Unsupported;
+    }
+    let Ok(parsed) = parse_source(text, uses_tsx_for_language(relative_path, language)) else {
+        return SourceSymbolLookup::Unparseable;
+    };
+    if parsed.partial {
+        return SourceSymbolLookup::Unparseable;
+    }
+    if syntax_declares_symbol(parsed.tree.root_node(), text, symbol) {
+        SourceSymbolLookup::Found
+    } else {
+        SourceSymbolLookup::NotFound
+    }
+}
+
+/// Syntax-only presence check for a TypeScript/JavaScript source anchor.
+/// Symbols must be declared in the parsed source. This proves only
+/// presence in the selected text, never runtime behavior or authenticity.
+#[cfg(test)]
+pub fn source_declares_symbol(text: &str, relative_path: &str, symbol: &str) -> bool {
+    lookup_source_symbol(text, relative_path, symbol, None) == SourceSymbolLookup::Found
+}
+
 /// Normalize a relative import specifier against the importing file's
 /// directory, resolving `.` and `..` without touching the filesystem.
 fn normalize(base: &Path, spec: &str) -> Option<PathBuf> {
@@ -1049,15 +1144,19 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
         ));
     }
 
-    let mut relatives: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut relatives: BTreeMap<PathBuf, (String, String)> = BTreeMap::new();
     for file in &files {
-        let relative = file
-            .strip_prefix(root)
-            .map_err(|e| e.to_string())?
-            .to_str()
-            .ok_or("non-UTF-8 path")?
-            .to_string();
-        relatives.insert(file.clone(), relative);
+        let relative_path = file.strip_prefix(root).map_err(|e| e.to_string())?;
+        let native_relative = relative_path.to_str().ok_or("non-UTF-8 path")?.to_string();
+        let mut parts = Vec::new();
+        for component in relative_path.components() {
+            match component {
+                Component::Normal(part) => parts.push(part.to_str().ok_or("non-UTF-8 path")?.to_string()),
+                Component::CurDir => {}
+                _ => return Err("scanned relative path contains an unsupported component".into()),
+            }
+        }
+        relatives.insert(file.clone(), (native_relative, parts.join("/")));
     }
 
     let valid_symbol = |symbol: &str| {
@@ -1072,7 +1171,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
     let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut nodes = Vec::new();
     let mut imports_by_file: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
-    for (file, relative) in &relatives {
+    for (file, (relative, link_path)) in &relatives {
         if module_id(relative).chars().count() > 128 {
             skipped.push(format!("{relative}: node id would exceed 128 characters"));
             dropped.insert(relative.clone());
@@ -1112,7 +1211,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
             "kind": kind,
             "description": "Scanned module — unconfirmed draft structure.",
             "codeLinks": [{
-                "path": relative,
+                "path": link_path,
                 "symbol": stem,
                 "language": language,
                 "revision": snapshot_id,
@@ -1159,7 +1258,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
 
     let mut edges = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (file, from_relative) in &relatives {
+    for (file, (from_relative, _)) in &relatives {
         if dropped.contains(from_relative) { continue }
         let imports = imports_by_file.get(file).ok_or_else(|| format!("missing scanned imports for {}", file.display()))?;
         let dir = Path::new(from_relative).parent().unwrap_or(Path::new(""));
@@ -1168,7 +1267,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
                 continue;
             };
             if let Some(resolved) = resolve_file(root, &candidate) {
-                if let Some(to_relative) = relatives.get(&resolved) {
+                if let Some((to_relative, _)) = relatives.get(&resolved) {
                     if to_relative != from_relative
                         && !dropped.contains(from_relative)
                         && !dropped.contains(to_relative)
@@ -1601,5 +1700,69 @@ const markup = `<select name="first" onchange="a()"></select><select name = "sec
             assert!(value.chars().count() <= 360);
             assert!(!value.chars().any(|c| c == '\n' || c.is_control()));
         }
+    }
+
+    #[test]
+    fn source_symbol_presence_distinguishes_declarations_and_comments() {
+        let text = r#"
+export function route() { return true; }
+const helper = () => route();
+// function commentedOut() {}
+export class Widget {}
+type WidgetProps = { ready: boolean };
+interface WidgetState { ready: boolean }
+declare function declaredOnly(): void;
+"#;
+        for symbol in ["route", "helper", "Widget", "WidgetProps", "WidgetState", "declaredOnly"] {
+            assert!(source_declares_symbol(text, "src/gateway.ts", symbol), "{symbol}");
+        }
+        assert!(!source_declares_symbol(text, "src/gateway.ts", "commentedOut"));
+        assert!(!source_declares_symbol(text, "src/gateway.ts", "missing"));
+        assert!(!source_declares_symbol("export const unrelated = true;", "src/gateway.ts", "gateway"));
+        assert!(!source_declares_symbol("export function broken( {", "src/broken.ts", "broken"));
+    }
+
+    #[test]
+    fn explicit_javascript_language_supports_extensionless_scripts() {
+        assert_eq!(
+            lookup_source_symbol("function route() { return true; }", "scripts/gateway", "route", Some("javascript")),
+            SourceSymbolLookup::Found
+        );
+    }
+
+    #[test]
+    fn tsx_extension_selects_tsx_grammar_despite_typescript_label() {
+        let text = "export function Widget() { return <button>Ready</button>; }";
+        assert_eq!(
+            lookup_source_symbol(text, "src/Widget.tsx", "Widget", Some("typescript")),
+            SourceSymbolLookup::Found
+        );
+    }
+
+    #[test]
+    fn explicit_jsx_language_selects_tsx_grammar_for_custom_suffixes() {
+        let text = "export function Widget() { return <button>Ready</button>; }";
+        assert_eq!(
+            lookup_source_symbol(text, "src/Widget.view", "Widget", Some("jsx")),
+            SourceSymbolLookup::Found
+        );
+    }
+
+    #[test]
+    fn typescript_extension_uses_typescript_grammar_despite_javascript_label() {
+        let text = "declare const input: unknown;\nconst value = <string>input;\nexport function route() { return value; }";
+        assert_eq!(
+            lookup_source_symbol(text, "src/gateway.ts", "route", Some("javascript")),
+            SourceSymbolLookup::Found
+        );
+    }
+
+    #[test]
+    fn explicit_jsx_language_overrides_typescript_extension() {
+        let text = "export function Widget() { return <button>Ready</button>; }";
+        assert_eq!(
+            lookup_source_symbol(text, "src/Widget.ts", "Widget", Some("jsx")),
+            SourceSymbolLookup::Found
+        );
     }
 }
