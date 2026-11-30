@@ -1,0 +1,30 @@
+# QA workbench field cards
+
+Base for this design: `b6699e8e9751f60f0766a37d289264b964628c2e`. Scope is a local, synthetic review loop. Imported targets remain read-only; only workbench-owned data may be written.
+
+## Status
+
+**Implemented at the base:** immutable finding submissions and exact original bundle archive; archived finding reopen and digest/anchor checks; snapshot comparison and original-run receipt support. See [RPD](rpd.md) and [original-run receipt design](original-run-receipt-design.md) for their existing verification and limitations.
+
+**Verified for this increment:** See the revision-pinned evidence table in the eventual handoff. A specification is not proof of an implementation or a runtime observation.
+
+**Proposed:** A small QA queue with saved Awaiting retest, Retest failed, and Evidence missing filters. A field card refers to a stored finding ID and exact original bundle digest, and records a candidate revision and scoped retest receipts separately from the immutable finding and bundle. Opening a row restores the archived bytes and exact snapshot/object and, when recorded and supported, the view. Missing, damaged, or ambiguous references remain visible and never trigger label, coordinate, or proximity remapping. Canvas findings open the same card. Preview and Logic remain available. Comparison shows original and candidate evidence with a short chronological strip.
+
+A minimal versioned card/event has a stable ID, finding ID, original digest, optional candidate revision and digest, and receipts with unique IDs, outcome (`not-run`, `blocked`, `pass`, `fail`), scope, source (`original-observation`, `later-retest`, `fixture-simulation`) and evidence pointers. Optional display locators include frame/region, camera, animation clip/time/frame and environment/case ID. Stable snapshot/object IDs establish identity; display locators do not. Idempotent submissions use the same ID and payload; conflicting reuse is an error. Read back by ID after an uncertain acknowledgement. Keep triage, bundle/anchor integrity and retest outcome independent. No merge or screenshot automatically passes QA or proves a code path ran, and no result closes QA automatically.
+
+## Synthetic acceptance cases
+
+1. Web selected-message handoff: show the old and candidate captures, the explicit sidebar → route → Rust storage mapping, and a scoped later test or fixture result. The mapping is not a runtime trace. No real Windows export is included.
+2. Game landing: show the visible foot-ground gap with actor, clip, time and view as supplied; do not attribute it to animation or collision. Contrast an untested or ambiguous update. Both cases must traverse queue → exact original context → comparison → receipt readback. Keyboard selection, restart continuity, missing references and conflicting retries need explicit checks.
+
+A reviewer must be able to distinguish the version with the symptom, the candidate, the exact test and scope, and unknowns. Fixture/browser simulation is not independent Windows or real-world validation.
+
+## Optional read-only Codex reviewer contract
+
+Use the existing offline CLI and Skill first. Supply only the selected bundle identity, selected finding/card, explicit observation and receipt IDs, and the smallest excerpts or evidence pointers needed for the question. Return structured observation/receipt IDs, citations to supplied evidence, and explicit unknowns. The reviewer cannot mutate the target or turn a locator, digest, screenshot, candidate link, or unexecuted check into runtime proof. The versioned CLI envelope, `result.bundleVerification`, and `error.code` must be handled as distinct results.
+
+A future API adapter is optional and requires separate approval of data and limits. It must follow the [OpenAI Developers secure key workflow](https://developers.openai.com/api/docs/guides/production-best-practices/) and current official guidance; no credentials, raw traces, source, or private history are uploaded in this increment, and no live request or billed call is made.
+
+## Design references
+
+[buildingSMART BCF](https://technical.buildingsmart.org/standards/bcf/) informs revision, object and viewpoint handoff. [Playwright Trace Viewer](https://playwright.dev/docs/trace-viewer) informs retaining original steps and snapshots. [Unreal Engine Blueprint Debugger](https://dev.epicgames.com/documentation/unreal-engine/blueprint-debugger-in-unreal-engine) informs labeling explicitly observed runtime paths. [AppFlowy database views and comments](https://appflowy.com/blog/appflowy-updates-charts-database-comments-page-templates-feeds-and-more) informs queue/detail interaction. These are interaction references, not copied implementation code.
