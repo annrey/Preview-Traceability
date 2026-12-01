@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { frameAround, nextSliceRoot, zoomFrame } from '../src/viewport.ts';
-import { parseViewpoint, viewpointNoteText, viewpointQuery } from '../src/viewpoint.ts';
+import { chromeForMode, parseCameraParam, parseViewpoint, viewpointNoteText, viewpointQuery } from '../src/viewpoint.ts';
 
 const full = { x: 0, y: 0, width: 840, height: 400 };
 
@@ -38,4 +38,17 @@ test('a viewpoint link reopens the same object and refuses a missing id', () => 
   const refused = parseViewpoint(new URLSearchParams('snapshot=v2&object=target:gone&note=Check%20the%20gap'), versions);
   assert.equal(refused.status, 'missing-object');
   assert.equal(viewpointNoteText(refused), '');
+  const opened = parseViewpoint(new URLSearchParams('snapshot=v2&object=target:cta'), versions);
+  assert.equal(opened.status, 'applied');
+  if (opened.status === 'applied') assert.equal(opened.mode, 'space');
+  assert.deepEqual(chromeForMode('logic'), { dimension: 'logic', boardMode: 'design' });
+  assert.deepEqual(chromeForMode('html'), { dimension: null, boardMode: 'prototype' });
+  assert.deepEqual(chromeForMode('context'), { dimension: null, boardMode: 'more' });
+  assert.equal(parseCameraParam('top').status, 'preset');
+  assert.equal(parseCameraParam('nope').status, 'rejected');
+  const pose = parseCameraParam('1.5,2,20,0,1,0');
+  assert.equal(pose.status, 'pose');
+  if (pose.status === 'pose') assert.equal(pose.pose.z, 20);
+  const withCamera = parseViewpoint(new URLSearchParams('snapshot=v2&object=target:gone&camera=top'), versions);
+  assert.equal(withCamera.status, 'missing-object');
 });

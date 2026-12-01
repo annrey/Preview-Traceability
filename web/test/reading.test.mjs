@@ -25,11 +25,33 @@ test('a reading names the object, its direct dependency, and its record, and ski
   assert.equal(lines[0].confirmed, true);
   assert.equal(lines.filter(line => line.role === 'dependency').length, 1);
   assert.match(lines[1].text, /depends on Placement/);
-  assert.equal(lines[1].confirmed, true);
+  assert.match(lines[1].text, /The link is declared/);
+  assert.equal(lines[1].confirmed, false);
+  assert.equal(lines[1].basis, 'declared');
   assert.equal(lines.at(-1).role, 'record');
   assert.equal(lines.at(-1).confirmed, false);
   assert.match(lines.at(-1).text, /not confirmed/);
   assert.equal(lines.some(line => line.text.includes('Layout')), false);
+});
+
+test('a confirmed link stays confirmed, and a declared link is not called confirmed', () => {
+  const version = {
+    id: 'v1',
+    label: 'v1',
+    nodes: [surface, service],
+    edges: [
+      { from: 'target:panel', to: 'service:place', type: 'calls', confirmation: { state: 'confirmed' } },
+    ],
+  };
+  const lines = objectReading(version, 'target:panel');
+  assert.equal(lines[1].basis, 'confirmed');
+  assert.match(lines[1].text, /The link is confirmed/);
+  const declared = objectReading({
+    ...version,
+    edges: [{ from: 'target:panel', to: 'service:place', type: 'dependsOn' }],
+  }, 'target:panel');
+  assert.equal(declared[1].basis, 'declared');
+  assert.equal(declared[1].confirmed, false);
 });
 
 test('a gap with no run receipt says the cause is unknown and does not confirm the ground link', () => {

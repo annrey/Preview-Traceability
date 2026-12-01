@@ -15,7 +15,7 @@ La première démo est un prototype synthétique d'assemblage. Pas de vraies con
 - **Survol.** Hover on the preview, the logic map, or a 3D sprite names a stored `codeLinks` or `source` label. If neither is recorded, the tip says no source anchor is recorded. The tip does not open a file, select the object, or confirm a link.
 - **Un objet, une lecture.** The reading beside the view names the object, its direct dependency, and its records. A further hop is not written as a direct link. Unconfirmed links are labeled.
 - **Focus, Expand, Back.** A click only selects. Focus frames or flies to the object. Expand recenters the neighborhood. Back restores the previous frame.
-- **Viewpoint.** The finding tab shows a link with `snapshot`, `object`, `mode`, and the saved note when one exists. A missing id is reported and is not attached to a nearby object. The note on that link is not a confirmed link.
+- **Viewpoint.** The finding tab shows a link with `snapshot`, `object`, `mode`, the saved note when one exists, and the 3D camera when the view has one. Opening it lights the same 3D, 2D, or Prototype control. A missing id is reported and is not attached to a nearby object. The note on that link is not a confirmed link. A declared link is named as declared.
 
 ## Utilisation · How to use
 
@@ -91,11 +91,7 @@ cargo run --locked -- serve examples/existing.bundle.json          # browse read
 cargo run --locked -- validate examples/captured-orders.bundle.json
 cargo run --locked -- index examples/demo.bundle.json v2 assembly  # query the index
 cargo run --locked -- review examples/demo.bundle.json examples/demo.finding.json
-cargo run --locked -- sync examples/candidate-mapping-src /tmp/project.bundle.json
-cargo run --locked -- pack /tmp/project.bundle.json /tmp/project-packet
 ```
-
-`sync` creates the named bundle on the first scan of a project and appends the next snapshot after that. The result lists added and removed objects and edges. A confirmed edge is copied only when the same endpoints and type are still present. A removed edge stays in the earlier snapshot and is not attached to a different object. `pack` writes `bundle.json` and `agent-packet.json` for an AI tool. Inferred edges in that packet are not confirmed, and the packet does not run the project.
 
 ## Acknowledgments
 
