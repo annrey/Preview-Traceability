@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { adoptViewpointNote, boardGroup, layerQueryMatch, parseBoard, taskFromNote } from '../src/board.ts';
+import { adoptViewpointNote, boardGroup, layerQueryMatch, mergeBoardNotes, parseBoard, taskFromNote } from '../src/board.ts';
 
 test('frontend and backend stay in different groups', () => {
   assert.equal(boardGroup('target'), 'frontend');
@@ -40,6 +40,23 @@ test('a viewpoint note is adopted only when that object has no saved text', () =
   const blank = adoptViewpointNote(empty.notes, 'v2', 'target:cta', '   ');
   assert.equal(blank.outcome, 'absent');
   assert.equal(blank.notes.length, 1);
+});
+
+test('a local note survives when the server already has a different object', () => {
+  const server = [{ snapshotId: 'v2', objectId: 'target:hero', text: 'Server note', status: 'open' }];
+  const local = [{ snapshotId: 'v2', objectId: 'target:cta', text: 'Browser note', status: 'handled' }];
+  const merged = mergeBoardNotes(local, server);
+  assert.equal(merged.length, 2);
+  assert.equal(merged.find(note => note.objectId === 'target:cta').text, 'Browser note');
+  assert.equal(merged.find(note => note.objectId === 'target:cta').status, 'handled');
+  assert.equal(merged.find(note => note.objectId === 'target:hero').text, 'Server note');
+  const filled = mergeBoardNotes(
+    [{ snapshotId: 'v2', objectId: 'target:hero', text: '', status: 'open' }],
+    server,
+  );
+  assert.equal(filled.length, 1);
+  assert.equal(filled[0].text, 'Server note');
+  assert.equal('confirmsEdge' in filled[0], false);
 });
 
 test('the layer query matches a caption or id and misses a different object', () => {

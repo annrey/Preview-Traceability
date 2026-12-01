@@ -4,7 +4,7 @@ import { listFindings, loadFinding, saveFinding, type LaterReproduction, type Sa
 import { nodeCaption } from '../graph';
 import { esc } from '../inspector';
 import { type Bundle, state } from '../state';
-import { viewpointQuery } from '../viewpoint';
+import { formatCameraPose, viewpointQuery } from '../viewpoint';
 import { canvasNotes, currentRun, findingEditor, setInspectorTab, ui } from '../shell';
 import { paintFindingNotes, previewNotesText } from './reading-panel';
 
@@ -53,7 +53,12 @@ export function renderFinding() {
   const run = currentRun();
   const draftKey = JSON.stringify([snapshotId, node.id]);
   const noteText = canvasNotes.get(snapshotId)?.get(node.id) ?? '';
-  const renderKey = JSON.stringify([draftKey, run?.id, state.mode, noteText]);
+  const camera = state.mode === 'context'
+    ? state.activeCamPreset
+    : state.mode === 'space' && ui.spaceHandle
+      ? formatCameraPose(ui.spaceHandle.pose())
+      : '';
+  const renderKey = JSON.stringify([draftKey, run?.id, state.mode, noteText, camera, state.activeCamPreset]);
   if (ui.renderedFindingKey === renderKey) {
     setInspectorTab(state.inspectorTab);
     return;
@@ -69,7 +74,7 @@ export function renderFinding() {
   const labels = ['Title', 'Steps to reproduce', 'Expected result', 'Actual result'];
   findingEditor.innerHTML = `<div class="finding-card">
     <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
-    <p class="viewpoint-link"><label>Viewpoint <input readonly value="${esc(`${location.origin}${location.pathname}?${viewpointQuery(snapshotId, node.id, state.mode, canvasNotes.get(snapshotId)?.get(node.id) ?? '')}`)}" aria-label="Viewpoint link"></label></p>
+    <p class="viewpoint-link"><label>Viewpoint <input readonly value="${esc(`${location.origin}${location.pathname}?${viewpointQuery(snapshotId, node.id, state.mode, noteText, camera)}`)}" aria-label="Viewpoint link"></label></p>
     <p class="muted">Drafts stay in this page until reload. Nothing is uploaded.</p>
     ${state.previewMode === 'archived-finding' ? '<p class="muted">Viewing byte-verified archived original bundle bytes for a saved finding. This is a readback view, not a replay of the original run.</p>' : ''}
     ${state.bundleSha256 ? '' : '<p class="finding-unbound warning">The bundle digest is unavailable, so this finding cannot be bound to the exact bundle bytes. A reviewer will not be able to verify it was logged against this bundle.</p>'}

@@ -44,7 +44,6 @@ export async function renderView() {
   document.querySelector('#mode-badge')!.textContent = isDemo ? 'DEMO' : isArchivedFinding ? 'ARCHIVED' : 'READ-ONLY';
   document.querySelector('#mode-dot')!.classList.toggle('is-demo', isDemo);
 
-  if (state.mode === 'context') state.activeCamPreset = 'hero';
   renderFinding();
   renderBottomDock();
 
@@ -131,6 +130,7 @@ export async function renderView() {
       ui.scene3D = mountScene3D(mount, id => choose(id, true), {
         onHover: (id, x, y) => showRecordedAnchor(id, x, y),
         onHoverEnd: () => hideRecordedAnchor(),
+        camera: state.activeCamPreset,
       });
       ui.scene3D?.rebuild(currentGraph(), state.selected, 'none');
     } catch {

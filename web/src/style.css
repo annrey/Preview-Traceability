@@ -1621,6 +1621,9 @@ body:has(.nodes-drawer:not([hidden])):has(.inspector-drawer:not([hidden])) .path
 .space-proto .canvas-frame-head{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border-subtle);color:var(--text-secondary);padding:8px 10px}
 .space-proto .canvas-frame-head button{margin-left:auto;background:transparent;border:0;color:var(--text-secondary);font-size:14px;padding:0 4px;cursor:pointer}
 .space-proto.collapsed .space-proto-body{display:none}
+.space-proto.collapsed .space-proto-actions{display:none}
+.space-proto-actions{padding:8px 10px;border-top:1px solid var(--border-subtle);background:#f3eee4}
+.space-proto-actions .assembly-actions{margin:0}
 .space-proto.collapsed,
 body:has(.nodes-drawer:not([hidden])) .space-proto.collapsed{
   left:auto;

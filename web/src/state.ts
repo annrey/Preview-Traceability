@@ -23,7 +23,7 @@ export const state = {
   selected: '',
   mode: 'space' as ViewMode,
   dimension: 'space' as 'space' | 'logic',
-  boardMode: 'design' as 'design' | 'prototype' | 'inspect',
+  boardMode: 'design' as 'design' | 'prototype' | 'inspect' | 'more',
   filter: 'all' as GraphFilter,
   pathResult: null as PathResult | null,
   sliceRoot: '',
@@ -40,4 +40,5 @@ export const state = {
   nodesDrawerOpen: true,
   runtimePopoverOpen: false,
   activeCamPreset: 'hero' as CameraPreset,
+  spacePose: null as null | { x: number; y: number; z: number; tx: number; ty: number; tz: number },
 };
