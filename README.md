@@ -1,25 +1,32 @@
 # Preview-Traceability
 
-Determine why it is here, when it was modified, and the basis for that change.
+Une planche de revue en 3D. On y sélectionne un objet, et le même identifiant reste quand on passe en 2D.
 
-Preview-Traceability is a local workbench for reviewing design decisions. Select an element in an HTML preview or a Mermaid diagram to inspect its rules, revision history, and supporting evidence. Switch to the Three.js view to see how those layers connect, or start from a record to find which elements it affects.
+Determine why it is here, when it was modified, and the basis for that change. The board opens in **3D**. **2D** is the flat reading of that same object. Frontend composition and backend logic stay in separate groups. A note is not a confirmed code link.
 
-The first demo is a synthetic auto-assembly prototype. It contains no real conversations, external logs, account credentials, or personal data.
+La première démo est un prototype synthétique d'assemblage. Pas de vraies conversations, pas de journaux externes, pas d'identifiants, pas de données personnelles.
 
-## Highlights
+## Features · Fonctions
 
-- **Full-screen canvas, floating HUD.** The preview fills the viewport; the view switcher, snapshot controls, node and relationship drawers, and a bottom tool dock float above it. The Inspector is a collapsible overlay, not a fixed sidebar.
-- **Hover shows only a recorded anchor.** Moving over a node names its stored `codeLinks` or `source` label. If neither is recorded, the tip says no source anchor is recorded. The tip does not open a file or confirm a link.
-- **One graph, two readings.** The 2D Logic Map favors fast scanning and keyboard access; the 3D Context reads depth — Surface up front (+Z), Logic & architecture mid-plane, Provenance & evidence receding (−Z) — as thin schematic cards. Both render the same bounded neighborhood slice (2 hops, ≤ 15 nodes / ≤ 24 edges) around the selected object.
-- **Explicit relationships only.** Solid edges are declared dependencies; dashed edges are development evidence. A `missing` marker is a declared gap, never an inference.
-- **Agent-ready handoff.** Findings export as anchored JSON that `review` resolves to a snapshot, object, and linked record IDs for Codex or OpenCode.
-- **Rust-backed queries.** Project Map search and `index` share one snapshot index; `inspect`, `impact`, and `/api/impact` answer directly from the bundle — structural dependents are reported apart from evidence.
+- **3D d'abord, 2D à côté.** The opening view is 3D Space. The **3D / 2D** switch keeps the snapshot and the object id. Design, Prototype, and Inspect are modes of that board. 3D Context, Flow, and Project Map stay under More.
+- **Liste à gauche, même sélection.** Frontend and Backend logic are two groups. Choosing a row selects that object and brings it into the current drawing. Clicking the drawing selects the same row.
+- **Inspect en deux groupes.** Frontend shows composition only when spacing, color, or assets were recorded. Backend logic shows links, whether each link is confirmed, and source anchors. An inferred link is not a measured layout.
+- **Notes qui restent.** Mark leaves a note on the preview. It is kept in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. Reload does not drop it. Checking an annotation task means it was handled. That check does not confirm a code link.
+- **Un objet, une lecture.** The reading beside the view names the object, its direct dependency, and its records. A further hop is not written as a direct link. Unconfirmed links are labeled.
+- **Focus, Expand, Back.** A click only selects. Focus frames or flies to the object. Expand recenters the neighborhood. Back restores the previous frame.
+- **Viewpoint.** The finding tab shows a link with `snapshot`, `object`, and `mode`. A missing id is reported and is not attached to a nearby object.
+- **Survol.** Hover names a stored `codeLinks` or `source` label. If neither is recorded, the tip says no source anchor is recorded. The tip does not open a file or confirm a link.
 
-| Preview canvas + Inspector | 2D Logic Map | 3D Context |
-|---|---|---|
-| ![The synthetic assembly prototype on the full-screen canvas, with the floating Inspector listing the selected service's supporting evidence](docs/images/workbench-preview.png) | ![The 2D Logic Map: three columns — Surface, Logic & architecture, Provenance & evidence — with solid dependency edges and dashed evidence edges around the selected node](docs/images/logic-map-2d.png) | ![The 3D Context: the same neighborhood as thin schematic cards on Z-depth planes, surface in front and provenance receding](docs/images/context-3d.png) |
+## Utilisation · How to use
 
-## Run locally
+1. Ouvrir le tableau. It opens on 3D. Select a sphere or a control on the prototype. The left list and Details follow that id.
+2. Passer en **2D**. The three columns show the same object. **Focus** cadre la carte. **Back** revient au plan large. **Expand** recentre le voisinage.
+3. Lire **Inspect**. Frontend et Backend logic sont séparés. An unconfirmed link stays unconfirmed.
+4. **Mark** un objet et écrire une note. Recharger la page: la note est encore dans Annotation tasks. Cocher la tâche ne crée pas de lien de code confirmé.
+5. Copier le lien Viewpoint et le rouvrir. Le même snapshot, le même objet et le même mode reviennent. Si l'id n'existe pas, la page le dit et n'en choisit pas un autre.
+6. **Prototype** montre la planche du produit. **Design** revient au graphe 3D ou 2D déjà choisi.
+
+## Run locally · Lancer en local
 
 Requires Node.js 22.12+ or a supported newer LTS release, and stable Rust.
 
@@ -29,7 +36,7 @@ npm --prefix web run build
 cargo run --locked
 ```
 
-Open the address printed in the terminal. The Rust server listens on loopback and serves the built frontend and `GET /api/bundle`. For the bundled demo without Rust, use `npm --prefix web run dev`.
+Open the address printed in the terminal. The Rust server listens on loopback and serves the built frontend and `GET /api/bundle`. For the bundled demo without Rust, use `npm --prefix web run dev`. Notes then stay in the browser only. With the Rust server they also stay in `~/.preview-traceability/board.json`.
 
 ## Build a local portable package
 
@@ -44,16 +51,18 @@ The script prints a `target/portable/preview-provenance-<version>-<platform>` di
 
 ## Try the trace
 
-1. In v2, use **Auto-assemble**, open **Inspect Logic**, and select the button to inspect the original request and revision record.
-2. Open **Revision Record** to see which two objects it affects.
-3. Reselect the button and switch to v1 to see its earlier label, **Start Assembly**.
-4. Select **Assembly Workbench** to see an explicit evidence gap. The 3D view does not fill in missing facts.
+1. En v2, utiliser **Auto-assemble**, puis sélectionner le bouton. The reading names its direct links. Unconfirmed links stay labeled as unconfirmed.
+2. Ouvrir **Revision Record** pour voir quels objets il touche.
+3. Resélectionner le bouton et passer à v1. The stable object id keeps the selection. The earlier label reads **Start Assembly**.
+4. Sélectionner **Assembly Workbench**. The viewer reports a declared evidence gap. It does not fill in missing facts.
+5. Basculer **2D**, puis revenir en **3D**. The same id is still selected.
 
 ## Repository layout
 
 - `web/`: TypeScript, Vite, Mermaid, and Three.js frontend.
 - `src/`: Rust/Axum bundle validation and HTTP server.
 - `examples/demo.bundle.json`: two synthetic design snapshots linked by stable object IDs.
+- [Where the review path still differs from Penpot](docs/penpot-gap.md)
 - [RPD: product scope, acceptance gates, and optional hook policy](docs/rpd.md)
 - [Product requirements and decision history](docs/requirements-and-decisions.md)
 - [Product specification](docs/product-spec.md)
@@ -71,6 +80,7 @@ Every sample is synthetic: no real conversations, credentials, logs, or app code
 | File | What it demonstrates |
 |---|---|
 | `examples/demo.bundle.json` | The built-in demo — two snapshots (v1/v2) of the auto-assembly prototype linked by stable object IDs, with decisions, evidence, and the only runnable synthetic assembly (**Use** tool, v2). |
+| `examples/ground-gap.bundle.json` | A synthetic landing gap. No run receipt. The reading says the cause is unknown, and the ground link stays unconfirmed. |
 | `examples/existing.bundle.json` | Reviewing an existing project: one order-review snapshot with a declared `missing` evidence gap, inspected without executing the original app. |
 | `examples/captured-orders.bundle.json` + `examples/captured-orders.logic.mjs` | A captured PNG frame whose two same-label **Review** hotspots are disambiguated by `contextLabel`; the `.mjs` file is the implementation the service nodes cite and is never loaded. |
 | `examples/demo.finding.json` | A finding export anchored to `v2` / `target:cta`; hand it to `review` to resolve the anchor. |
@@ -127,7 +137,7 @@ Rust validates inputs and reports what was linked. The Skill tells Codex or Open
 ```mermaid
 flowchart LR
     bundle["bundle.json · snapshots, nodes, edges, captures"] --> server["Rust server · validates, indexes, serves"]
-    server --> web["Canvas workbench · Preview / 2D Logic / 3D Context"]
+    server --> web["Canvas · 3D / 2D, Design / Prototype / Inspect"]
     web --> finding["finding.json · anchored report"]
     finding --> review["review CLI · resolves anchor + linked record IDs"]
     review --> agent["Codex / OpenCode · judges the evidence"]

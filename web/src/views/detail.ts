@@ -9,8 +9,11 @@ import { renderLogicMap, renderRelationships } from './graph-view';
 import { renderImpactControl } from './impact-panel';
 import { pathQuery, renderPathPanel } from './paths';
 import { bottomDock, currentGraph, detail, directLinksMount, inspectorHeader, inspectorTriggerLabel, linksPane, nodeButton, nodesDrawer, pinned, setInspectorOpen, toggleInspectorBtn, ui, viewer } from '../shell';
-import { refreshSpaceCompare, syncSpaceCompareChrome } from './space';
+import { refreshSpaceCompare, spaceOptions, syncSpaceCompareChrome } from './space';
+import { focusLogicSelection } from './graph-view';
 import { compareMarkup } from './compare-panel';
+import { taskListMarkup, scheduleSave, setNoteStatus } from '../board-live';
+import { renderLayerTree } from './layers';
 import { renderReading } from './reading-panel';
 
 export function reflectSelection(el: HTMLElement) {
@@ -31,24 +34,33 @@ export function choose(id: string, openDetails = false) {
     : source?.closest('#detail') ? detail
     : source?.closest('#nodes-drawer') ? nodesDrawer
     : undefined;
+  const fromLayers = !!source?.closest('#targets');
+  if (fromLayers) state.sliceRoot = id;
   state.selected = id;
   state.holdEmptySelection = false;
   renderDetail();
   renderImpactControl();
   renderFinding();
   if (openDetails) setInspectorOpen(true);
-  if (changed && state.mode === 'logic') renderLogicMap();
+  if (changed && state.mode === 'logic') {
+    renderLogicMap();
+    if (fromLayers) focusLogicSelection();
+  }
   if (changed && state.mode === 'context') {
     renderRelationships();
-    ui.scene3D?.rebuild(currentGraph(), state.selected, 'none');
+    ui.scene3D?.rebuild(currentGraph(), state.selected, fromLayers ? 'focus' : 'none');
   }
   if (changed && state.mode === 'space') {
     renderPathPanel();
     renderRelationships();
-    ui.spaceHandle?.select(state.selected);
+    if (fromLayers) {
+      ui.spaceHandle?.update(spaceOptions());
+      ui.spaceHandle?.flyTo(state.selected);
+    } else ui.spaceHandle?.select(state.selected);
     syncSpaceCompareChrome();
   }
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
+  renderLayerTree();
   if (source && !source.isConnected && focusRegion) {
     Array.from(focusRegion.querySelectorAll<HTMLElement | SVGElement>('[data-node]')).find(el => el.dataset.node === id)?.focus();
   } else if (source && !source.isConnected && fromLinks) {
@@ -135,7 +147,13 @@ export function renderDetail() {
   </select></label></div>` : '';
   detail.innerHTML = control + (showComparison
     ? compareMarkup(state.bundle.versions, state.compareBase, state.version.id, state.selected)
-    : detailMarkup(view, nodeButton, pinned));
+    : detailMarkup(view, nodeButton, pinned)) + taskListMarkup();
+  detail.querySelectorAll<HTMLInputElement>('[data-task]').forEach(box => {
+    box.onchange = () => {
+      setNoteStatus(state.version.id, box.dataset.task ?? '', box.checked ? 'handled' : 'open');
+      scheduleSave();
+    };
+  });
   const compareBaseSelect = detail.querySelector<HTMLSelectElement>('#compare-base');
   if (compareBaseSelect) compareBaseSelect.onchange = () => {
     state.compareBase = compareBaseSelect.value;

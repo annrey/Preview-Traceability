@@ -9,6 +9,7 @@ import { renderAssembly } from './views/assembly';
 import { renderBottomDock } from './views/dock';
 import { pathQuery } from './views/paths';
 import { canRunAssembly, detail, setInspectorOpen, setInspectorTab, setNodesDrawerOpen, setRuntimePopoverOpen, toggleNodesBtn, viewer } from './shell';
+import { hydrateBoard } from './board-live';
 import { renderView } from './views/view';
 
 const anchorTip = document.querySelector<HTMLElement>('#anchor-tip')!;
@@ -76,16 +77,42 @@ window.addEventListener('keydown', e => {
     return;
   }
   if (state.runtimePopoverOpen) setRuntimePopoverOpen(false);
-  else if (state.nodesDrawerOpen) setNodesDrawerOpen(false);
   else if (state.inspectorOpen) setInspectorOpen(false);
 });
 
-document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b => {
-  b.onclick = () => {
-    state.mode = b.dataset.mode as ViewMode;
+document.querySelectorAll<HTMLButtonElement>('[data-dimension]').forEach(button => {
+  button.onclick = () => {
+    const dimension = button.dataset.dimension === 'logic' ? 'logic' : 'space';
+    state.dimension = dimension;
+    state.boardMode = 'design';
+    state.mode = dimension;
     void renderView();
   };
 });
+
+document.querySelectorAll<HTMLButtonElement>('[data-board]').forEach(button => {
+  button.onclick = () => {
+    const board = button.dataset.board;
+    if (board === 'inspect') {
+      state.boardMode = 'inspect';
+      setInspectorOpen(true);
+      setInspectorTab('overview');
+      document.querySelectorAll('[data-board]').forEach(item => item.classList.toggle('active', (item as HTMLElement).dataset.board === 'inspect'));
+      return;
+    }
+    state.boardMode = board === 'prototype' ? 'prototype' : 'design';
+    state.mode = state.boardMode === 'prototype' ? 'html' : state.dimension;
+    void renderView();
+  };
+});
+
+document.querySelector<HTMLSelectElement>('#more-view')!.onchange = event => {
+  const mode = (event.target as HTMLSelectElement).value;
+  (event.target as HTMLSelectElement).value = '';
+  if (mode !== 'context' && mode !== 'flow' && mode !== 'project') return;
+  state.mode = mode;
+  void renderView();
+};
 
 document.querySelector<HTMLSelectElement>('#version')!.onchange = e => {
   if (!state.bundle) return;
@@ -196,7 +223,9 @@ async function init() {
     const select = document.querySelector<HTMLSelectElement>('#version')!;
     select.innerHTML = state.bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
     select.value = state.version.id;
+    await hydrateBoard();
     await renderView();
+    setNodesDrawerOpen(true);
     if (archivedAnchor) {
       setInspectorOpen(true);
       setInspectorTab('finding');

@@ -7,6 +7,7 @@ import { renderBottomDock } from './dock';
 import { renderFinding } from './finding';
 import { canRunAssembly, canvasPins, cellsText, currentRun, findingEditor, notesFor, runs, runtimePopover, setInspectorOpen, setInspectorTab, ui } from '../shell';
 import { paintCanvasNotes } from './reading-panel';
+import { scheduleSave } from '../board-live';
 
 export function renderAssembly() {
   const board = document.querySelector('#assembly-board');
@@ -85,6 +86,7 @@ export function activateCanvas(id?: string, action?: () => void) {
     if (!notes.has(id)) notes.set(id, '');
     pins.add(id);
     paintCanvasNotes();
+    scheduleSave();
   }
   choose(id, true);
   if (intent === 'mark') {

@@ -27,7 +27,7 @@ export function renderBottomDock() {
       <span class="hud-sep" aria-hidden="true"></span>
       <span id="canvas-hint" class="dock-hint">${esc(hint)}</span>
       <span id="canvas-count" class="dock-pin-count" role="status">${count} ${count === 1 ? 'pin' : 'pins'}</span>
-      ${state.mode === 'space' ? '<button type="button" id="space-focus">Focus</button>' : ''}
+      ${state.mode === 'space' ? '<span class="hud-sep" aria-hidden="true"></span><div class="dock-group" role="group" aria-label="Frame the selected object"><button type="button" id="space-focus">Focus</button></div>' : ''}
     `;
     bottomDock.querySelectorAll<HTMLButtonElement>('[data-canvas-tool]').forEach(btn => {
       btn.onclick = () => {

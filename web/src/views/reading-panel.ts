@@ -1,6 +1,7 @@
 import { esc } from '../inspector';
 import { objectReading } from '../reading';
 import { state } from '../state';
+import { scheduleSave } from '../board-live';
 import { canvasPins, collectedNotes, notesFor } from '../shell';
 import { renderBottomDock } from './dock';
 
@@ -49,6 +50,7 @@ export function paintCanvasNotes() {
     field.addEventListener('input', () => {
       notes.set(id, field.value);
       paintFindingNotes();
+      scheduleSave();
     });
     field.addEventListener('click', event => event.stopPropagation());
     const remove = document.createElement('button');
@@ -58,6 +60,7 @@ export function paintCanvasNotes() {
       event.stopPropagation();
       notes.delete(id);
       canvasPins.get(state.version.id)?.delete(id);
+      scheduleSave();
       paintCanvasNotes();
       paintFindingNotes();
       renderBottomDock();
