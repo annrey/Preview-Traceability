@@ -1674,6 +1674,10 @@ body:has(.mode-logic) .reading-strip {
   width: min(280px, calc(100vw - 32px));
 }
 
+body:has(.inspector-drawer:not([hidden])):not(:has(.mode-logic)) .reading-strip {
+  right: 392px;
+}
+
 .canvas-note {
   display: flex;
   flex-direction: column;

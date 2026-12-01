@@ -63,9 +63,12 @@ app.innerHTML = `
       </div>
 
       <nav class="hud-pill hud-top-center" aria-label="Preview format">
-        <button type="button" data-mode="logic" class="active">2D Logic</button>
+        <div class="dock-group" role="group" aria-label="Graph dimension">
+          <button type="button" data-mode="space" class="active">3D</button>
+          <button type="button" data-mode="logic">2D</button>
+        </div>
+        <span class="hud-sep" aria-hidden="true"></span>
         <button type="button" data-mode="html">Preview</button>
-        <button type="button" data-mode="space">3D Space</button>
         <button type="button" data-mode="context">3D Context</button>
         <button type="button" data-mode="flow">Flow</button>
         <button type="button" data-mode="project">Project Map</button>

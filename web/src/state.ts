@@ -21,7 +21,7 @@ export const state = {
   previewMode: null as string | null,
   version: undefined as unknown as BundleVersion,
   selected: '',
-  mode: 'logic' as ViewMode,
+  mode: 'space' as ViewMode,
   filter: 'all' as GraphFilter,
   pathResult: null as PathResult | null,
   sliceRoot: '',
