@@ -98,7 +98,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     ctx.fillStyle = 'rgba(9,13,20,.82)';
     ctx.strokeStyle = 'rgba(230,238,247,.22)';
     ctx.lineWidth = 2;
-    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect((640 - width) / 2, 18, width, 60, 16); ctx.fill(); ctx.stroke(); }
+    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect((640 - width) / 2, 18, width, 60, 2); ctx.fill(); ctx.stroke(); }
     else { ctx.fillRect((640 - width) / 2, 18, width, 60); ctx.strokeRect((640 - width) / 2, 18, width, 60); }
     ctx.fillStyle = color; ctx.fillText(text, 320, 48, 610);
     const texture = new THREE.CanvasTexture(canvas);
@@ -153,7 +153,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     dctx.fillStyle = grad; dctx.fillRect(0, 0, 64, 64);
     const dotTexture = new THREE.CanvasTexture(dotCanvas);
     const pcount = 420, ppos = new Float32Array(pcount * 3), pcol = new Float32Array(pcount * 3);
-    const palette = ['#57cfae', '#8f86ec', '#5fb2e8', '#e8a95c', '#e287a6', '#ffffff'].map(c => new THREE.Color(c));
+    const palette = ['#d7b56a', '#8faf98', '#8aa0b5', '#e0a15a', '#c4a15a', '#f3ecdf'].map(c => new THREE.Color(c));
     for (let i = 0; i < pcount; i++) {
       const a = seed('p' + i) * Math.PI * 2, b = Math.acos(2 * seed('p' + i + ':b') - 1), r = 11 + seed('p' + i + ':r') * 40;
       ppos.set([r * Math.sin(b) * Math.cos(a), r * Math.sin(b) * Math.sin(a) * 0.55, r * Math.cos(b)], i * 3);
@@ -219,7 +219,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       let ring: InstanceType<typeof THREE.Mesh> | undefined;
       if (opts.pathNodes.has(n.id) || (diff && (diff.added.has(n.id) || diff.changed.has(n.id)))) {
         const rgeo = new THREE.TorusGeometry(0.62, 0.05, 10, 40);
-        const rmat = new THREE.MeshBasicMaterial({ color: opts.pathNodes.has(n.id) ? '#67ddc8' : diff?.added.has(n.id) ? '#7be3a3' : '#f4bb6d' });
+        const rmat = new THREE.MeshBasicMaterial({ color: opts.pathNodes.has(n.id) ? '#d7b56a' : diff?.added.has(n.id) ? '#8faf98' : '#e0a15a' });
         ring = new THREE.Mesh(rgeo, rmat);
         mesh.add(ring); resources.push(rgeo, rmat);
       }
@@ -232,7 +232,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       const unconfirmed = isUnconfirmedEdge(link.e);
       const curve = edgeCurve(link);
       const onPath = !link.removed && opts.pathEdges.some(edge => sameEdge(edge, link.e));
-      const color = onPath ? '#67ddc8' : link.added ? '#4cc58a' : edgeColor(link.e);
+      const color = onPath ? '#d7b56a' : link.added ? '#8faf98' : edgeColor(link.e);
       const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh>; radius?: number } = { radius: onPath ? 0.12 : 0.05 };
       if (link.removed || unconfirmed) {
         // Dashed cue: removed links and unconfirmed links (importer-asserted,

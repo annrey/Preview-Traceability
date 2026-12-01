@@ -11,9 +11,9 @@ export type PlaneSpec = {
 };
 
 export const PLANE_SPECS: readonly PlaneSpec[] = [
-  { index: 0, title: 'Surface', subtitle: 'Prototype plane', color: '#67ddc8', z: 4.4 },
-  { index: 1, title: 'Logic & architecture', subtitle: 'Dependencies & rules', color: '#8f88ff', z: 0.0 },
-  { index: 2, title: 'Provenance & evidence', subtitle: 'Records & audit trail', color: '#f4bb6d', z: -4.4 },
+  { index: 0, title: 'Surface', subtitle: 'Prototype plane', color: '#d7b56a', z: 4.4 },
+  { index: 1, title: 'Logic & architecture', subtitle: 'Dependencies & rules', color: '#8aa0b5', z: 0.0 },
+  { index: 2, title: 'Provenance & evidence', subtitle: 'Records & audit trail', color: '#e0a15a', z: -4.4 },
 ] as const;
 
 export const CARD_SIZE = {
