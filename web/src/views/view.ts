@@ -66,7 +66,7 @@ export async function renderView() {
         themeVariables: {
           primaryColor: '#162433',
           primaryTextColor: '#e5edf3',
-          primaryBorderColor: '#67ddc8',
+          primaryBorderColor: '#d7b56a',
           lineColor: '#697e91',
           fontFamily: 'Inter, system-ui, sans-serif',
         },

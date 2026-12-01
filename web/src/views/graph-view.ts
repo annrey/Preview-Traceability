@@ -1,15 +1,33 @@
-import { anchorHint, edgeColor, edgeGroup, edgeStateLabel, group, isUnconfirmedEdge, nodeCaption, nodeColor } from '../graph';
+import { anchorHint, edgeColor, edgeGroup, edgeStateLabel, group, isUnconfirmedEdge, nodeCaption, nodeColor, type Node } from '../graph';
+import { kindCounts, scopeLine } from '../graph-reading';
 import { esc } from '../inspector';
 import { sameEdge } from '../path-query';
 import { state } from '../state';
 import { choose, wire } from './detail';
 import { currentGraph, layers } from '../shell';
 
-export function renderRelationships() {
-  const { nodes, edges, limited } = currentGraph();
-  const byId = new Map(nodes.map(n => [n.id, n]));
+function paintGraphReading(graph: { nodes: Node[]; edges: unknown[]; limited: boolean }) {
   const scope = document.querySelector('#graph-scope');
-  if (scope) scope.textContent = `${nodes.length} nodes · ${edges.length} edges${limited ? ' · partial' : ''}`;
+  if (scope) scope.textContent = scopeLine({
+    shownNodes: graph.nodes.length,
+    snapshotNodes: state.version.nodes.length,
+    shownEdges: graph.edges.length,
+    limited: graph.limited,
+  });
+  const legend = document.querySelector('#graph-legend');
+  if (legend) {
+    legend.innerHTML = kindCounts(graph.nodes).map(row => {
+      const swatch = nodeColor({ id: '', label: '', kind: row.kind });
+      return `<span><i class="dot" style="background:${swatch}"></i>${esc(row.kind)} ${row.count}</span>`;
+    }).join('');
+  }
+}
+
+export function renderRelationships() {
+  const graph = currentGraph();
+  paintGraphReading(graph);
+  const { nodes, edges } = graph;
+  const byId = new Map(nodes.map(n => [n.id, n]));
   const relMount = document.querySelector('#graph-relationships');
   if (relMount) {
     relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${edgeStateLabel(e)} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
@@ -18,7 +36,9 @@ export function renderRelationships() {
 }
 
 export function renderLogicMap() {
-  const { nodes, edges, pathNodes, pathEdges } = currentGraph();
+  const graph = currentGraph();
+  paintGraphReading(graph);
+  const { nodes, edges, pathNodes, pathEdges } = graph;
   const rows = layers.map((_, i) => nodes.filter(n => group(n) === i));
   const width = 840;
   const height = Math.max(340, 100 + Math.max(1, ...rows.map(row => row.length)) * 74);
@@ -63,17 +83,17 @@ export function renderLogicMap() {
       }
     }
   }
-  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#ff5900' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}</text></g>`).join('');
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#d7b56a' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}</text></g>`).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
   const cards = nodes.map(n => {
     const { x, y } = positions.get(n.id)!;
     const caption = nodeCaption(n);
-    return `<g class="map-node ${pathNodes.has(n.id) ? 'path-highlight' : ''}" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}. ${esc(anchorHint(n))}" transform="translate(${x - 92} ${y - 25})"><rect width="184" height="50" rx="10" stroke="${nodeColor(n)}"/><text x="12" y="18" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="12" y="36" class="map-title">${esc(trunc(caption, 24))}</text></g>`;
+    return `<g class="map-node ${pathNodes.has(n.id) ? 'path-highlight' : ''}" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}. ${esc(anchorHint(n))}" transform="translate(${x - 92} ${y - 25})"><rect width="184" height="50" rx="2" stroke="${nodeColor(n)}"/><text x="12" y="18" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="12" y="36" class="map-title">${esc(trunc(caption, 24))}</text></g>`;
   }).join('');
 
   const mount = document.querySelector('#logic-map')!;
-  mount.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94aabd"/></marker></defs>${layers.map((label, i) => `<rect class="map-column" x="${i * 275 + 18}" y="14" width="254" height="${height - 28}" rx="14"/><text class="map-layer" text-anchor="middle" x="${i * 275 + 145}" y="42">${label}</text>`).join('')}${connections}${cards}</svg>`;
+  mount.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a89880"/></marker></defs>${layers.map((label, i) => `<rect class="map-column" x="${i * 275 + 18}" y="14" width="254" height="${height - 28}" rx="2"/><text class="map-layer" text-anchor="middle" x="${i * 275 + 145}" y="42">${label}</text>`).join('')}${connections}${cards}</svg>`;
   mount.querySelectorAll<SVGGElement>('[data-node]').forEach(el => {
     el.onkeydown = e => {
       if (e.key === 'Enter' || e.key === ' ') {

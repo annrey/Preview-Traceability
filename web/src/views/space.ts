@@ -1,18 +1,19 @@
 import { assemble } from '../assembly';
 import { type Edge, type GraphFilter, diffVersions, edgeGroup, edgeState, edgeStateLabel, nodeCaption } from '../graph';
+import { decideCompareBase } from '../compare';
 import { esc } from '../inspector';
 import { type SpaceDiff, type SpaceOptions, createSpace } from '../space';
 import { state } from '../state';
 import { activateCanvas, wireAssembly } from './assembly';
 import { renderCapture } from './capture-panel';
-import { choose, wire } from './detail';
+import { choose, renderDetail, wire } from './detail';
 import { renderBottomDock } from './dock';
 import { renderRelationships } from './graph-view';
 import { renderPathPanel } from './paths';
 import { canRunAssembly, currentGraph, detail, nodeFor, ui, viewer } from '../shell';
 
 export function spaceDiff() {
-  const other = state.spaceCompare ? state.bundle.versions.find(v => v.id === state.spaceCompare && v.id !== state.version.id) : undefined;
+  const other = state.compareBase ? state.bundle.versions.find(v => v.id === state.compareBase && v.id !== state.version.id) : undefined;
   if (!other) return null;
   const d = diffVersions(other, state.version);
   const visible = new Set(currentGraph().nodes.map(n => n.id));
@@ -57,6 +58,27 @@ export function artifactCardMarkup() {
 export function spaceOptions(): SpaceOptions {
   const { nodes, edges, pathNodes, pathEdges } = currentGraph();
   return { nodes, edges, pathNodes, pathEdges, selected: state.selected, diff: spaceDiff()?.diff ?? null, onSelect: id => activateCanvas(id) };
+}
+
+export function syncSpaceCompareChrome() {
+  const select = viewer.querySelector<HTMLSelectElement>('#space-compare');
+  if (select) select.value = state.compareBase;
+  if (!state.compareBase) {
+    ui.tourIndex = -1;
+    ui.tourSteps = [];
+    const bar = viewer.querySelector<HTMLElement>('#space-tour-bar');
+    if (bar) bar.hidden = true;
+  }
+  updateTourButton();
+}
+
+export function refreshSpaceCompare() {
+  ui.tourIndex = -1;
+  ui.tourSteps = [];
+  const bar = viewer.querySelector<HTMLElement>('#space-tour-bar');
+  if (bar) bar.hidden = true;
+  ui.spaceHandle?.update(spaceOptions());
+  syncSpaceCompareChrome();
 }
 
 export function updateTourButton() {
@@ -121,13 +143,21 @@ export function startTour() {
 export async function renderSpaceView(gen: number) {
   ui.tourIndex = -1; ui.tourSteps = []; ui.protoObserver?.disconnect(); ui.protoObserver = undefined;
   const others = state.bundle.versions.filter(v => v.id !== state.version.id);
-  if (!others.some(v => v.id === state.spaceCompare)) state.spaceCompare = '';
+  const decision = decideCompareBase({
+    compareBase: state.compareBase,
+    boundObjectId: state.compareBaseObjectId,
+    selectedObjectId: state.selected,
+    otherSnapshotIds: others.map(v => v.id),
+  });
+  state.compareBase = decision.compareBase;
+  state.compareBaseObjectId = decision.boundObjectId;
   const targets = state.version.nodes.filter(n => n.kind === 'target');
   viewer.innerHTML = `<div class="space-shell">
     <div id="space-scene"></div>
     <div class="space-hud">
       <label>Relationships <select id="graph-filter"><option value="all">All</option><option value="logic">Logic</option><option value="evidence">Development Evidence</option></select></label>
       <span id="graph-scope"></span>
+      <span id="graph-legend" class="dock-legend"></span>
       ${others.length ? `<label>Compare with <select id="space-compare"><option value="">Off</option>${others.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('')}</select></label>` : ''}
       <button type="button" id="space-tour" hidden></button>
     </div>
@@ -152,8 +182,14 @@ export async function renderSpaceView(gen: number) {
   };
   const compare = viewer.querySelector<HTMLSelectElement>('#space-compare');
   if (compare) {
-    compare.value = state.spaceCompare;
-    compare.onchange = () => { state.spaceCompare = compare.value; resetTour(); ui.spaceHandle?.update(spaceOptions()); updateTourButton(); renderRelationships(); };
+    compare.value = state.compareBase;
+    compare.onchange = () => {
+      state.compareBase = compare.value;
+      state.compareBaseObjectId = state.selected;
+      refreshSpaceCompare();
+      renderRelationships();
+      renderDetail();
+    };
   }
   const body = viewer.querySelector<HTMLElement>('.space-proto-body')!;
   if (state.version.capture != null) renderCapture(body);

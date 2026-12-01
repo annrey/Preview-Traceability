@@ -22,10 +22,10 @@ export const isRecord = (node:Node) => ['evidence','session','agent','action'].i
 export const edgeGroup = (edge:Edge) => logic.has(edge.type) ? 'logic' : provenance.has(edge.type) ? 'evidence' : 'other';
 export const group = (node:Node) => isRecord(node) ? 2 : ['target','component'].includes(node.kind) ? 0 : 1;
 export const nodeColor = (node:Node) => node.status === 'missing' ? '#ea786f' : ({
-  target:'#67ddc8', decision:'#9b94ff', component:'#87afff', service:'#74c2ef', data:'#aaa3e8',
-  evidence:'#f4bb6d', session:'#f5d47c', agent:'#ed9bb6', action:'#f49d77',
+  target:'#c4a15a', decision:'#8aa0b5', component:'#9bb8a4', service:'#7f9a8c', data:'#b7a48a',
+  evidence:'#e0a15a', session:'#d7c4a2', agent:'#c4957a', action:'#d08a62',
 } as Record<string,string>)[node.kind] ?? '#9cafbf';
-export const edgeColor = (edge:Edge) => edgeGroup(edge) === 'logic' ? '#76c7ee' : edgeGroup(edge) === 'evidence' ? '#eed093' : '#9cafbf';
+export const edgeColor = (edge:Edge) => edgeGroup(edge) === 'logic' ? '#8faf98' : edgeGroup(edge) === 'evidence' ? '#d4b483' : '#a89880';
 export const isInferredEdge = (edge:Edge) => edge.inferred === true;
 // Lifecycle of a link. `inferred` marks the link's origin (importer-asserted);
 // `confirmation` is the review state set later and overrides it.
