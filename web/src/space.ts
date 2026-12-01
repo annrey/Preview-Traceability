@@ -31,6 +31,7 @@ export type SpaceHandle = {
   /** Fly the camera to a node and return its current position, or null. */
   flyTo: (id: string) => void;
   positionOf: (id: string) => { x: number; y: number; z: number } | null;
+  select: (id: string) => void;
   dispose: () => void;
 };
 
@@ -280,6 +281,10 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     alpha = 1;
   }
 
+  function wake() {
+    if (alive && !raf) raf = requestAnimationFrame(tick);
+  }
+
   function tick() {
     // Repulsion (O(n^2) — graphs here stay small), springs, centering, weak layer pull.
     const settled = alpha < 0.005 && !dragged;
@@ -321,9 +326,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       const want = sn.id === selectedId ? 1.45 : 1;
       const s = v.mesh.scale.x + (want - v.mesh.scale.x) * 0.2;
       v.mesh.scale.setScalar(s);
-      if (v.ring) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
+      if (v.ring && !settled) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
     }
-    if (particles) particles.rotation.y += 0.0006;
+    if (particles && !settled) particles.rotation.y += 0.0006;
     // Tube geometry is re-uploaded every other frame while the layout
     // settles, then once more on the final frame, instead of per frame.
     if (!settled && (frameCount & 1) === 0) syncEdges();
@@ -345,7 +350,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     }
     controls.update();
     renderer.render(scene, camera);
-    if (alive) raf = requestAnimationFrame(tick);
+    const highlighting = [...visuals.values()].some(v => Math.abs(v.mesh.scale.x - (v.mesh.userData.id === selectedId ? 1.45 : 1)) > 0.02);
+    if (alive && (!settled || fly || dragged || highlighting)) raf = requestAnimationFrame(tick);
+    else raf = 0;
   }
 
   // Picking + dragging
@@ -354,6 +361,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   const toSim = (o: InstanceType<typeof THREE.Object3D>) => state.sim.find(n => n.id === o.userData.id && !n.ghost && !n.context);
   renderer.domElement.onpointerdown = e => {
     downX = e.clientX; downY = e.clientY; fly = null;
+    wake();
     const rect = renderer.domElement.getBoundingClientRect();
     ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
     ray.setFromCamera(ptr, camera);
@@ -401,11 +409,13 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   }
 
   return {
-    update(opts) { rebuild(opts); },
+    update(opts) { rebuild(opts); wake(); },
+    select(id) { selectedId = id; wake(); },
     flyTo(id) {
       if (!state.sim.some(n => n.id === id)) return;
       const dir = camera.position.clone().sub(controls.target).normalize();
       fly = { id, dir: { x: dir.x, y: dir.y, z: dir.z }, t: 0 };
+      wake();
     },
     positionOf(id) { const sn = state.sim.find(n => n.id === id); return sn ? { ...sn.pos } : null; },
     dispose() {

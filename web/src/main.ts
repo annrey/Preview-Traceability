@@ -4,6 +4,7 @@ import { bundleSha256Hex } from './finding';
 import { esc } from './inspector';
 import { anchorHint } from './graph';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
+import { parseViewpoint } from './viewpoint';
 import { renderAssembly } from './views/assembly';
 import { renderBottomDock } from './views/dock';
 import { pathQuery } from './views/paths';
@@ -96,7 +97,8 @@ document.querySelector<HTMLSelectElement>('#version')!.onchange = e => {
 
 async function init() {
   try {
-    const findingId = new URLSearchParams(window.location.search).get('finding');
+    const params = new URLSearchParams(window.location.search);
+    const findingId = params.get('finding');
     let text: string;
     let previewMode: string | null;
     let archivedAnchor: { snapshotId: string; objectId: string } | null = null;
@@ -165,6 +167,26 @@ async function init() {
       throw new Error(`Archived finding snapshot ${archivedAnchor.snapshotId} is not in its original bundle.`);
     }
     state.version = anchoredVersion ?? state.bundle.versions.find(v => v.id === 'v2') ?? state.bundle.versions[0];
+    const viewpoint = archivedAnchor ? { status: 'absent-query' as const } : parseViewpoint(params, state.bundle.versions);
+    if (viewpoint.status === 'applied') {
+      const version = state.bundle.versions.find(v => v.id === viewpoint.snapshotId);
+      if (version) state.version = version;
+      state.selected = viewpoint.objectId;
+      state.mode = viewpoint.mode;
+      state.sliceRoot = viewpoint.objectId;
+      state.viewpointNote = '';
+      state.holdEmptySelection = false;
+    } else if (viewpoint.status === 'missing-object') {
+      const version = state.bundle.versions.find(v => v.id === viewpoint.snapshotId);
+      if (version) state.version = version;
+      state.selected = '';
+      state.holdEmptySelection = true;
+      state.viewpointNote = `${viewpoint.objectId} is not in snapshot ${viewpoint.snapshotId}. It was not attached to a nearby object.`;
+    } else if (viewpoint.status === 'missing-snapshot') {
+      state.holdEmptySelection = true;
+      state.selected = '';
+      state.viewpointNote = `Snapshot ${viewpoint.snapshotId} is not in this bundle.`;
+    }
     if (archivedAnchor) {
       if (!state.version.nodes.some(n => n.id === archivedAnchor.objectId)) {
         throw new Error(`Archived finding object ${archivedAnchor.objectId} is not in snapshot ${state.version.id}.`);

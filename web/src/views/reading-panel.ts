@@ -10,13 +10,16 @@ export function renderReading() {
   const mount = strip();
   if (!mount) return;
   const lines = state.selected ? objectReading(state.version, state.selected) : [];
-  if (!lines.length) {
+  const note = state.viewpointNote
+    ? `<p class="reading-missing">${esc(state.viewpointNote)}</p>`
+    : '';
+  if (!lines.length && !note) {
     mount.hidden = true;
     mount.innerHTML = '';
     return;
   }
   mount.hidden = false;
-  mount.innerHTML = `<p class="reading-kicker">Reading</p><ol>${lines.map(line => `<li class="${line.confirmed ? 'is-confirmed' : 'is-open'}"><span>${esc(line.text)}</span>${line.confirmed ? '' : '<small>Not confirmed</small>'}</li>`).join('')}</ol>`;
+  mount.innerHTML = `${note}<p class="reading-kicker">Reading</p><ol>${lines.map(line => `<li class="${line.confirmed ? 'is-confirmed' : 'is-open'}"><span>${esc(line.text)}</span>${line.confirmed ? '' : '<small>Not confirmed</small>'}</li>`).join('')}</ol>`;
 }
 
 export function paintFindingNotes() {

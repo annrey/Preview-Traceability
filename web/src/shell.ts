@@ -63,9 +63,9 @@ app.innerHTML = `
       </div>
 
       <nav class="hud-pill hud-top-center" aria-label="Preview format">
-        <button type="button" data-mode="space" class="active">3D Space</button>
+        <button type="button" data-mode="logic" class="active">2D Logic</button>
         <button type="button" data-mode="html">Preview</button>
-        <button type="button" data-mode="logic">2D Logic</button>
+        <button type="button" data-mode="space">3D Space</button>
         <button type="button" data-mode="context">3D Context</button>
         <button type="button" data-mode="flow">Flow</button>
         <button type="button" data-mode="project">Project Map</button>
@@ -189,7 +189,7 @@ export function nodeFor(index: number) {
 
 
 export const layers = ['Surface', 'Logic & architecture', 'Provenance & evidence'];
-export const currentGraph = () => pathGraph(state.version, state.selected, state.filter, state.pathResult);
+export const currentGraph = () => pathGraph(state.version, state.sliceRoot || state.selected, state.filter, state.pathResult);
 
 // The stored result feeds one shared state; whichever view is mounted
 // consumes it — a late response re-renders the open view instead of

@@ -1640,6 +1640,10 @@ body:has(.nodes-drawer:not([hidden])):has(.inspector-drawer:not([hidden])) .path
   color: var(--text-muted);
 }
 
+.reading-missing { margin: 0 0 8px; color: var(--warn); }
+
+.viewpoint-link input { width: 100%; background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 2px; }
+
 .reading-strip ol {
   margin: 0;
   padding-left: 1.2rem;
@@ -1662,8 +1666,12 @@ body:has(.nodes-drawer:not([hidden])):has(.inspector-drawer:not([hidden])) .path
   text-transform: uppercase;
 }
 
-body:has(.inspector-drawer:not([hidden])) .reading-strip {
-  right: 392px;
+body:has(.mode-logic) .reading-strip {
+  top: auto;
+  right: auto;
+  bottom: 88px;
+  left: 16px;
+  width: min(280px, calc(100vw - 32px));
 }
 
 .canvas-note {

@@ -8,7 +8,7 @@ Designers and developers use this workbench to review AI-assisted prototypes. St
 2. Select **Revision Record**. The reverse trace should show the button and the affected flow node, not unrelated UI.
 3. Reselect the button and switch to v1. The stable object ID should preserve the selection, and the earlier label should read **Start Assembly**.
 4. In v2, select **Assembly Workbench**. The viewer should report missing evidence instead of assigning nearby evidence to the title.
-5. Switch to **3D Space**. The force-directed view separates targets, decisions, and evidence; the same information remains available in the accessible list. The prototype stays visible as an overlay. Comparing v2 to v1 marks added, changed, and removed objects and offers a guided walkthrough.
+5. Switch to **3D Space** only when depth helps. The workbench opens on **2D Logic**. The same selected object stays selected across 2D, 3D Context, and 3D Space. A click selects it. Focus frames or flies to it, and Expand recenters the neighborhood. The prototype stays visible in 3D Space. Comparing v2 to v1 marks added, changed, and removed objects and offers a guided walkthrough.
 
 ## Boundaries
 
