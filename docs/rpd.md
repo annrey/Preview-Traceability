@@ -123,7 +123,3 @@ The [object-centered QA roadmap](canvas-workbench.md#object-centered-qa-roadmap)
 - [Human reviewer timing protocol](human-timing-protocol.md) — measurement design for the V1 ten-minute evidence, not yet executed
 - [Candidate-ranker dogfooding proof and Craft Anything comparison](reviews/2026-11-26-candidate-real-project-proof.md)
 - [Windows workspace field report](windows-workspace-field-report.md) and [v1 release-readiness review](reviews/2026-11-25-v1-release-readiness.md)
-
-### QA field cards
-
-The [QA workbench field-card design](qa-workbench-field-cards.md) separates implemented baseline capabilities, verification, and the proposed queue, candidate revision, and scoped retest loop.

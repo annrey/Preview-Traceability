@@ -4,7 +4,7 @@ Base for this design: `b6699e8e9751f60f0766a37d289264b964628c2e`. Scope is a loc
 
 ## Status
 
-**Implemented at the base:** immutable finding submissions and exact original bundle archive; archived finding reopen and digest/anchor checks; snapshot comparison and original-run receipt support. See [RPD](rpd.md) and [original-run receipt design](original-run-receipt-design.md) for their existing verification and limitations.
+**Implemented at the base:** immutable finding submissions and exact original bundle archive; archived finding reopen and digest/anchor checks; snapshot comparison and original-run receipt support. See [RPD](../docs/rpd.md) and [original-run receipt design](https://github.com/annrey/TraceBlueprint/blob/50fdb67e877c4aac65a94a1ca0154e75a28073d5/docs/original-run-receipt-design.md) for their existing verification and limitations.
 
 **Incremental implementation:** The saved-finding inspector has a browser-local queue filter and append-only event keys for candidate snapshot links and scoped receipts. Entries are bound to a finding ID and original bundle digest; candidate choices are restricted to snapshots within the reopened original archive. Events persist in the browser origin, not in the server finding store, and are not portable across browsers or machines. Storage corruption and digest mismatch are surfaced. This is an initial slice, not a complete QA workbench.
 
