@@ -116,6 +116,8 @@ const USAGE: &str = "Usage:
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json] [--bundle bundle.json --snapshot id]
   preview-provenance scan <source-dir> [snapshot-id] [--into <bundle.json>]
+  preview-provenance sync <source-dir> <bundle.json> [snapshot-id]
+  preview-provenance pack <bundle.json> <output-dir>
   preview-provenance cache-candidate-model [--cache-dir <dir>]
   preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
   preview-provenance check-mapping-proof <bundle.json> <snapshot-id> <object-id> [--finding <finding.json>]
@@ -2876,6 +2878,88 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             output.warnings = warnings;
             Ok(output)
         }
+        "sync" if args.len() == 3 || args.len() == 4 => {
+            let root = PathBuf::from(&args[1]);
+            let bundle_path = PathBuf::from(&args[2]);
+            let existing = if bundle_path.is_file() {
+                let bytes = read_bundle_cli(&bundle_path)?;
+                validate(&bytes).map_err(|error| invalid_bundle(format!("invalid project bundle: {error}")))?;
+                Some(serde_json::from_slice(&bytes).map_err(|error| invalid_bundle(error.to_string()))?)
+            } else if bundle_path.exists() {
+                return Err(cli_error("invalidInput", "project bundle path must be a file"));
+            } else {
+                None
+            };
+            let generated = format!(
+                "scan-{}",
+                existing
+                    .as_ref()
+                    .and_then(|bundle: &Value| bundle["versions"].as_array())
+                    .map(|versions| versions.len())
+                    .unwrap_or(0)
+                    + 1
+            );
+            let snapshot = if args.len() == 4 {
+                args[3].to_str().ok_or_else(|| invalid_input("snapshot id must be valid UTF-8"))?
+            } else {
+                generated.as_str()
+            };
+            let (scanned, warnings) = scan::scan_with_warnings(&root, snapshot).map_err(classified_operation_error)?;
+            let (bundle, report) = scan::project_sync(existing, &scanned).map_err(|error| {
+                if error.starts_with("conflict:") {
+                    cli_error("conflict", error.trim_start_matches("conflict: ").to_string())
+                } else {
+                    classified_operation_error(error)
+                }
+            })?;
+            let written = serde_json::to_vec_pretty(&bundle)?;
+            validate(&written).map_err(|error| operation_failed(format!("synced bundle is invalid: {error}")))?;
+            if let Some(parent) = bundle_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(write_failed)?;
+                }
+            }
+            write_file_atomic(&bundle_path, &written).map_err(write_failed)?;
+            let edge = |item: &(String, String, String)| serde_json::json!({"from": item.0, "to": item.1, "type": item.2});
+            let mut output = cli_success("sync", serde_json::json!({
+                "status": report.status,
+                "outputPath": bundle_path.display().to_string(),
+                "snapshot": report.snapshot,
+                "previousSnapshot": report.previous_snapshot,
+                "addedNodes": report.added_nodes,
+                "removedNodes": report.removed_nodes,
+                "addedEdges": report.added_edges.iter().map(edge).collect::<Vec<_>>(),
+                "removedEdges": report.removed_edges.iter().map(edge).collect::<Vec<_>>(),
+                "carriedConfirmed": report.carried_confirmed,
+                "freshEdges": report.fresh_edges,
+                "limits": "Inferred edges are not confirmed. Removed objects stay in the previous snapshot.",
+            }), None);
+            output.warnings = warnings;
+            Ok(output)
+        }
+        "pack" if args.len() == 3 => {
+            let bundle_path = PathBuf::from(&args[1]);
+            let output_dir = PathBuf::from(&args[2]);
+            let bytes = read_bundle_cli(&bundle_path)?;
+            validate(&bytes).map_err(|error| invalid_bundle(format!("invalid project bundle: {error}")))?;
+            let bundle: Value = serde_json::from_slice(&bytes).map_err(|error| invalid_bundle(error.to_string()))?;
+            let packet = scan::agent_packet(&bundle).map_err(classified_operation_error)?;
+            fs::create_dir_all(&output_dir).map_err(write_failed)?;
+            let bundle_out = output_dir.join("bundle.json");
+            let packet_out = output_dir.join("agent-packet.json");
+            if same_file(&bundle_path, &bundle_out) {
+                return Err(cli_error("conflict", "pack output must not overwrite the input bundle"));
+            }
+            write_file_atomic(&bundle_out, &bytes).map_err(write_failed)?;
+            let packet_bytes = serde_json::to_vec_pretty(&packet)?;
+            write_file_atomic(&packet_out, &packet_bytes).map_err(write_failed)?;
+            Ok(cli_success("pack", serde_json::json!({
+                "status": "packed",
+                "outputPath": output_dir.display().to_string(),
+                "latestSnapshot": packet["latestSnapshot"],
+                "limits": packet["limits"],
+            }), None))
+        }
         _ => Err(usage_error()),
     }
 }
@@ -2909,7 +2993,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some((path.clone(), "read-only", Some(path)))
         }
         (Some(command), _) if command.starts_with('-') => None,
-        (Some("validate" | "migrate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
+        (Some("validate" | "migrate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "sync" | "pack" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
         (Some(_), [_]) => args.first().map(|path| {
             let path = PathBuf::from(path);
             (path.clone(), "read-only", Some(path))

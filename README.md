@@ -91,7 +91,11 @@ cargo run --locked -- serve examples/existing.bundle.json          # browse read
 cargo run --locked -- validate examples/captured-orders.bundle.json
 cargo run --locked -- index examples/demo.bundle.json v2 assembly  # query the index
 cargo run --locked -- review examples/demo.bundle.json examples/demo.finding.json
+cargo run --locked -- sync examples/candidate-mapping-src /tmp/project.bundle.json
+cargo run --locked -- pack /tmp/project.bundle.json /tmp/project-packet
 ```
+
+`sync` creates the named bundle on the first scan of a project and appends the next snapshot after that. The result lists added and removed objects and edges. A confirmed edge is copied only when the same endpoints and type are still present. A removed edge stays in the earlier snapshot and is not attached to a different object. `pack` writes `bundle.json` and `agent-packet.json` for an AI tool. Inferred edges in that packet are not confirmed, and the packet does not run the project.
 
 ## Acknowledgments
 
