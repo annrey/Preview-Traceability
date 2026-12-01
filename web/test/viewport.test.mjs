@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { frameAround, nextSliceRoot, zoomFrame } from '../src/viewport.ts';
-import { parseViewpoint, viewpointQuery } from '../src/viewpoint.ts';
+import { parseViewpoint, viewpointNoteText, viewpointQuery } from '../src/viewpoint.ts';
 
 const full = { x: 0, y: 0, width: 840, height: 400 };
 
@@ -33,4 +33,9 @@ test('a viewpoint link reopens the same object and refuses a missing id', () => 
   assert.equal(parseViewpoint(new URLSearchParams(''), versions).status, 'absent-query');
   const round = parseViewpoint(new URLSearchParams(viewpointQuery('v2', 'target:cta', 'logic')), versions);
   assert.equal(round.status, 'applied');
+  const carried = parseViewpoint(new URLSearchParams(viewpointQuery('v2', 'target:cta', 'space', 'Check the gap')), versions);
+  assert.equal(viewpointNoteText(carried), 'Check the gap');
+  const refused = parseViewpoint(new URLSearchParams('snapshot=v2&object=target:gone&note=Check%20the%20gap'), versions);
+  assert.equal(refused.status, 'missing-object');
+  assert.equal(viewpointNoteText(refused), '');
 });

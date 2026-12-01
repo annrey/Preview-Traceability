@@ -14,6 +14,7 @@ import { canRunAssembly, currentGraph, detail, nodeButton, ui, viewer } from '..
 import { artifactCardMarkup, disposeSpace, renderSpaceView } from './space';
 import { paintCanvasNotes, renderReading } from './reading-panel';
 import { renderLayerTree } from './layers';
+import { hideRecordedAnchor, showRecordedAnchor } from '../anchor-tip';
 
 export async function renderView() {
   if (!state.bundle) return;
@@ -127,7 +128,10 @@ export async function renderView() {
       const { mountScene3D } = await import('../scene3d');
       if (gen !== ui.generation) return;
       const mount = document.querySelector<HTMLDivElement>('#scene')!;
-      ui.scene3D = mountScene3D(mount, id => choose(id, true));
+      ui.scene3D = mountScene3D(mount, id => choose(id, true), {
+        onHover: (id, x, y) => showRecordedAnchor(id, x, y),
+        onHoverEnd: () => hideRecordedAnchor(),
+      });
       ui.scene3D?.rebuild(currentGraph(), state.selected, 'none');
     } catch {
       if (gen === ui.generation) {

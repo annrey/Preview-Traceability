@@ -150,6 +150,7 @@ function createPlaneBorder(width: number, height: number, color: string, opacity
 export function mountScene3D(
   mount: HTMLDivElement,
   onSelect: (id: string) => void,
+  hover: { onHover?: (id: string, x: number, y: number) => void; onHoverEnd?: () => void } = {},
 ): Scene3DController {
   mount.innerHTML = '';
   mount.classList.add('scene-host');
@@ -652,6 +653,8 @@ export function mountScene3D(
       renderer.domElement.style.cursor = hoveredId ? 'pointer' : 'grab';
       updateFocusVisuals();
     }
+    if (hoveredId) hover.onHover?.(hoveredId, e.clientX, e.clientY);
+    else hover.onHoverEnd?.();
   };
   const onPointerUp = (e: PointerEvent) => {
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
@@ -663,6 +666,7 @@ export function mountScene3D(
       hoveredId = '';
       renderer.domElement.style.cursor = 'grab';
       updateFocusVisuals();
+      hover.onHoverEnd?.();
     }
   };
 

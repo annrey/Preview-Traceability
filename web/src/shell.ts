@@ -105,9 +105,12 @@ app.innerHTML = `
 
     <section id="nodes-drawer" class="floating-drawer nodes-drawer" aria-label="Layers">
       <div class="drawer-head">
-        <span class="eyebrow">Snapshot index</span>
+        <span class="eyebrow">Layers</span>
         <button type="button" id="close-nodes" class="icon-btn" aria-label="Close nodes panel">×</button>
       </div>
+      <label class="layer-find">Find
+        <input id="layer-find" type="search" aria-label="Find an object in this snapshot" placeholder="Name or id">
+      </label>
       <div class="drawer-scroll">
         <div id="targets" class="target-list" aria-label="Accessible graph node selection"></div>
         <div id="graph-relationships"></div>

@@ -6,7 +6,7 @@ Penpot’s path, as described in its [interface guide](https://help.penpot.app/u
 
 ## What this slice changes
 
-The board opens in 3D. **3D / 2D** is the view switch. **Design / Prototype / Inspect** are modes of that board, and the selected object id stays. The left list is grouped into Frontend and Backend logic and follows the canvas selection. Notes are saved in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. An annotation task can be checked off. That check does not confirm a code link.
+The board opens in 3D. **3D / 2D** is the view switch. **Design / Prototype / Inspect** are modes of that board, and the selected object id stays. The left list is grouped into Frontend and Backend logic, opens with the board, and can find an object by name or id. Hovering a 3D sprite names a recorded anchor and does not confirm a call. Notes are saved in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. A viewpoint link can carry the note for that same object. An annotation task can be checked off. That check does not confirm a code link.
 
 ## What already lines up
 
@@ -22,15 +22,15 @@ The board opens in 3D. **3D / 2D** is the view switch. **Design / Prototype / In
 
 **Opening.** Penpot opens on the board. PT opens on 3D Space, with the prototype as an overlay. The board is not the first full surface. Preview is one more click.
 
-**Finding the object.** Penpot’s layer tree is always there, indented by the page, and the canvas highlight and the tree row move together. PT’s node list is behind a Nodes button. It is a flat snapshot index, not a page-and-layer tree. Search lives in Project Map, which is another mode, not the left edge of the board.
+**Finding the object.** The left list opens with the board and is grouped into Frontend and Backend logic. A find field matches a name or an id in that snapshot. Choosing a row selects that object. Choosing the drawing selects the same row. It is still a snapshot index, not a page tree of nested frames.
 
-**What the right panel explains.** Penpot Inspect says how the selected design object is built: layout, spacing, color, assets, and the CSS a developer would copy. PT Details says what the object is linked to, whether that link is confirmed, and where a source anchor or a record was stored. It does not describe visual composition, and it should not pretend an inferred link is a measured layout.
+**What the right panel explains.** Penpot Inspect says how the selected design object is built: layout, spacing, color, assets, and the CSS a developer would copy. PT Details says what the object is linked to, whether that link is confirmed, and where a source anchor or a record was stored. It shows composition only when spacing, color, or assets were recorded.
 
-**Comments versus findings.** Penpot comments stay on the board and are part of the file other people open. PT notes stay in the page until reload. The finding download carries the author’s fields and a viewpoint link (`snapshot`, `object`, `mode`). It does not yet restore the note text for a second person, and it does not restore a 3D camera pose beyond the named preset.
+**Comments versus findings.** A note stays in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. The viewpoint link can also carry that note text. Opening a link whose snapshot and object exist adopts the note only when that object has no saved text. A missing id does not receive the note, and the note does not confirm a code link. The link does not restore a 3D camera pose.
 
 **One path versus several modes.** Penpot keeps design, prototype, and inspect as modes of the same board. PT splits Preview, 3D, 2D Logic, 3D Context, Flow, and Project Map into separate full views. The object id survives the switch. The surrounding tools do not: Focus and Expand exist on 2D and 3D Context, the prototype tools exist on Preview and 3D Space, and path query is on 3D Space.
 
-**Handoff.** Penpot’s inspect handoff assumes the next person wants the design object’s composition. PT’s handoff has to carry a different set: the snapshot, the stable object id, whether each link is confirmed, and whether a run receipt exists. A missing id must stay missing. Penpot does not have that evidence rule, and PT does not yet have Penpot’s “open the file and the comment is still on the layer.”
+**Handoff.** Penpot’s inspect handoff assumes the next person wants the design object’s composition. PT’s handoff carries the snapshot, the stable object id, the mode, and the note text when one is saved. A missing id stays missing. A note is not a confirmed code link, and the link does not restore a camera pose.
 
 ## What we are not taking
 
@@ -41,4 +41,4 @@ The board opens in 3D. **3D / 2D** is the view switch. **Design / Prototype / In
 
 ## Next useful step, still on this path
 
-Make the left edge able to find the selected object without leaving the board, and make a saved note survive in the viewpoint the next person opens. Those two close the handoff gap. They do not require Penpot’s editor.
+The viewpoint still does not restore a 3D camera pose. A note in the link is adopted only when that object has no saved text. Neither gap needs Penpot’s editor.
