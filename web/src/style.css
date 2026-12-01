@@ -196,11 +196,10 @@ code {
   padding: 5px 10px;
   gap: 8px;
   max-width: calc(100vw - 32px);
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
-  mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 6px;
+  overflow: visible;
 }
 
 .hud-bottom-dock::-webkit-scrollbar {
@@ -290,6 +289,14 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
+}
+
+.hud-btn-label {
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .count-pill {
@@ -400,7 +407,8 @@ code {
 .dock-legend {
   display: flex;
   align-items: center;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
   padding: 3px 6px;
   font: 11px var(--font-mono);
   color: var(--text-secondary);
@@ -485,6 +493,7 @@ code {
   line-height: 1.3;
   margin: 6px 0 4px;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .icon-btn {
@@ -1568,7 +1577,9 @@ code {
 .space-hud{position:absolute;top:64px;left:50%;transform:translateX(-50%);z-index:6;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:12px;max-width:calc(100% - 16px);padding:7px 14px;background:rgba(255,255,255,.74);border:1px solid rgba(20,30,40,.09);border-radius:11px;backdrop-filter:blur(14px);box-shadow:0 12px 32px rgba(31,44,58,.14);font-size:11px;color:#4a5865;white-space:nowrap}
 .space-hud label{display:flex;align-items:center;gap:6px}
 .space-hud select{background:#fff;color:#2c3843;border:1px solid #d9dee4;padding:5px 22px 5px 9px;border-radius:6px;font-size:11px}
-.space-hud #graph-scope{color:#7d8a96}
+.space-hud #graph-scope{color:#7d8a96;white-space:normal}
+body:has(.inspector-drawer:not([hidden])) .space-hud{left:16px;right:392px;transform:none;max-width:none}
+.space-hud .dock-legend{color:#4a5865;padding:0}
 .path-panel{position:absolute;right:14px;bottom:85px;z-index:5;max-width:min(390px,calc(100% - 28px));max-height:min(360px,calc(100% - 135px));overflow-y:auto;padding:12px;background:rgba(255,255,255,.95);border:1px solid #ccd4db;border-radius:10px;color:#263642;font-size:12px;overflow-wrap:anywhere}
 body:has(.nodes-drawer:not([hidden])) .path-panel{left:342px;right:auto}
 body:has(.inspector-drawer:not([hidden])) .path-panel{right:392px;left:auto}

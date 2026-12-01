@@ -1,5 +1,6 @@
 import { type CanvasTool } from '../canvas';
-import { type GraphFilter, group } from '../graph';
+import { type GraphFilter, type Node, nodeColor } from '../graph';
+import { kindCounts } from '../graph-reading';
 import { esc } from '../inspector';
 import { type CameraPreset } from '../scene3d';
 import { state } from '../state';
@@ -60,6 +61,7 @@ export function renderBottomDock() {
         </select>
       </label>
       <span id="graph-scope" class="dock-hint"></span>
+      <span id="graph-legend" class="dock-legend"></span>
       ${cameraButtons}
       ${runtimeBadge}
     `;
@@ -90,6 +92,17 @@ export function renderBottomDock() {
   }
 
   setRuntimePopoverOpen(false);
+
+  if (state.mode === 'flow') {
+    const targets = state.version.nodes.filter(n => n.kind === 'target');
+    const legend = kindCounts(targets).map(row => {
+      const swatch = nodeColor({ id: '', label: '', kind: row.kind } as Node);
+      return `<span><i class="dot" style="background:${swatch}"></i>${esc(row.kind)} ${row.count}</span>`;
+    }).join('');
+    const noun = targets.length === 1 ? 'target' : 'targets';
+    bottomDock.innerHTML = `<span class="dock-hint">Flow · ${targets.length} ${noun}</span><div class="dock-legend">${legend}</div>`;
+    return;
+  }
 
   bottomDock.innerHTML = `
     <div class="dock-legend">

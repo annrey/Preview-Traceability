@@ -1,15 +1,33 @@
-import { anchorHint, edgeColor, edgeGroup, edgeStateLabel, group, isUnconfirmedEdge, nodeCaption, nodeColor } from '../graph';
+import { anchorHint, edgeColor, edgeGroup, edgeStateLabel, group, isUnconfirmedEdge, nodeCaption, nodeColor, type Node } from '../graph';
+import { kindCounts, scopeLine } from '../graph-reading';
 import { esc } from '../inspector';
 import { sameEdge } from '../path-query';
 import { state } from '../state';
 import { choose, wire } from './detail';
 import { currentGraph, layers } from '../shell';
 
-export function renderRelationships() {
-  const { nodes, edges, limited } = currentGraph();
-  const byId = new Map(nodes.map(n => [n.id, n]));
+function paintGraphReading(graph: { nodes: Node[]; edges: unknown[]; limited: boolean }) {
   const scope = document.querySelector('#graph-scope');
-  if (scope) scope.textContent = `${nodes.length} nodes · ${edges.length} edges${limited ? ' · partial' : ''}`;
+  if (scope) scope.textContent = scopeLine({
+    shownNodes: graph.nodes.length,
+    snapshotNodes: state.version.nodes.length,
+    shownEdges: graph.edges.length,
+    limited: graph.limited,
+  });
+  const legend = document.querySelector('#graph-legend');
+  if (legend) {
+    legend.innerHTML = kindCounts(graph.nodes).map(row => {
+      const swatch = nodeColor({ id: '', label: '', kind: row.kind });
+      return `<span><i class="dot" style="background:${swatch}"></i>${esc(row.kind)} ${row.count}</span>`;
+    }).join('');
+  }
+}
+
+export function renderRelationships() {
+  const graph = currentGraph();
+  paintGraphReading(graph);
+  const { nodes, edges } = graph;
+  const byId = new Map(nodes.map(n => [n.id, n]));
   const relMount = document.querySelector('#graph-relationships');
   if (relMount) {
     relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${edgeStateLabel(e)} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
@@ -18,7 +36,9 @@ export function renderRelationships() {
 }
 
 export function renderLogicMap() {
-  const { nodes, edges, pathNodes, pathEdges } = currentGraph();
+  const graph = currentGraph();
+  paintGraphReading(graph);
+  const { nodes, edges, pathNodes, pathEdges } = graph;
   const rows = layers.map((_, i) => nodes.filter(n => group(n) === i));
   const width = 840;
   const height = Math.max(340, 100 + Math.max(1, ...rows.map(row => row.length)) * 74);

@@ -1,5 +1,6 @@
 import { decideCompareBase, type CompareBaseDecision } from '../compare';
 import { nodeColor } from '../graph';
+import { recordCountLabel } from '../graph-reading';
 import { detailMarkup, detailView, esc, linksMarkup } from '../inspector';
 import { state } from '../state';
 import { activateCanvas } from './assembly';
@@ -8,7 +9,7 @@ import { renderLogicMap, renderRelationships } from './graph-view';
 import { renderImpactControl } from './impact-panel';
 import { pathQuery, renderPathPanel } from './paths';
 import { bottomDock, currentGraph, detail, directLinksMount, inspectorHeader, inspectorTriggerLabel, linksPane, nodeButton, nodesDrawer, pinned, setInspectorOpen, toggleInspectorBtn, ui, viewer } from '../shell';
-import { spaceOptions } from './space';
+import { refreshSpaceCompare, spaceOptions, syncSpaceCompareChrome } from './space';
 import { compareMarkup } from './compare-panel';
 
 export function reflectSelection(el: HTMLElement) {
@@ -47,6 +48,7 @@ export function choose(id: string, openDetails = false) {
     renderRelationships();
     ui.spaceHandle?.update(spaceOptions());
     ui.spaceHandle?.flyTo(state.selected);
+    syncSpaceCompareChrome();
   }
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
   if (source && !source.isConnected && focusRegion) {
@@ -84,20 +86,34 @@ function comparisonApplies(decision: CompareBaseDecision): boolean {
   }
 }
 
+function paintRecordCount(count: number | null) {
+  const el = document.querySelector('#count');
+  if (!el) return;
+  const label = recordCountLabel(count);
+  el.textContent = count === null ? '–' : String(count);
+  el.setAttribute('title', label);
+  el.setAttribute('aria-label', label);
+}
+
 export function renderDetail() {
   const view = detailView(state.version, state.selected);
   if (!view) {
     inspectorTriggerLabel.textContent = 'Details';
+    inspectorTriggerLabel.removeAttribute('title');
     toggleInspectorBtn.setAttribute('aria-label', 'Details');
+    paintRecordCount(null);
     inspectorHeader.innerHTML = '<span class="eyebrow">No selection</span><h2>Select an object</h2>';
     detail.innerHTML = '<p class="muted">Select an element on the canvas to inspect its lineage.</p>';
     directLinksMount.innerHTML = '';
     return;
   }
 
-  document.querySelector('#count')!.textContent = String(view.records.length).padStart(2, '0');
-  inspectorTriggerLabel.textContent = view.caption.length > 20 ? view.caption.slice(0, 19) + '…' : view.caption;
-  toggleInspectorBtn.setAttribute('aria-label', `Details · ${inspectorTriggerLabel.textContent}`);
+  paintRecordCount(view.records.length);
+  inspectorTriggerLabel.textContent = view.caption;
+  inspectorTriggerLabel.title = view.caption;
+  const records = recordCountLabel(view.records.length);
+  toggleInspectorBtn.setAttribute('aria-label', `Details for ${view.caption}, ${records}`);
+  toggleInspectorBtn.title = `${view.caption} · ${records}`;
   inspectorHeader.innerHTML = `<span class="eyebrow"><i class="dot" style="background:${nodeColor(view.node)}"></i>${esc(view.node.kind)} · ${esc(state.version.label)}</span><h2>${esc(view.caption)}</h2><code>${esc(view.node.id)}</code>`;
 
   // Cross-revision comparison is display-only: it never moves the selection
@@ -126,6 +142,7 @@ export function renderDetail() {
     state.compareBase = compareBaseSelect.value;
     state.compareBaseObjectId = state.selected;
     renderDetail();
+    if (state.mode === 'space') refreshSpaceCompare();
     detail.querySelector<HTMLSelectElement>('#compare-base')?.focus();
   };
   directLinksMount.innerHTML = linksMarkup(view, state.bundleWritable);
