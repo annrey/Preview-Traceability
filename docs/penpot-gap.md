@@ -4,6 +4,10 @@ Penpot is a design tool. Preview-Traceability is a review workbench. The useful 
 
 Penpot’s path, as described in its [interface guide](https://help.penpot.app/user-guide/first-steps/the-interface/) and [Inspect mode](https://help.penpot.app/user-guide/dev-tools/): the board is in the middle, layers are on the left, and the right panel explains whatever is selected. You can point on the board or find the same layer in the list. Comments sit on the object. Handoff carries the selected layer, its composition, and the measurements a developer needs.
 
+## What this slice changes
+
+The board opens in 3D. **3D / 2D** is the view switch. **Design / Prototype / Inspect** are modes of that board, and the selected object id stays. The left list is grouped into Frontend and Backend logic and follows the canvas selection. Notes are saved in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. An annotation task can be checked off. That check does not confirm a code link.
+
 ## What already lines up
 
 | Penpot | Preview-Traceability now |

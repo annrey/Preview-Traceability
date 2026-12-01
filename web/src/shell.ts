@@ -64,14 +64,25 @@ app.innerHTML = `
 
       <nav class="hud-pill hud-top-center" aria-label="Preview format">
         <div class="dock-group" role="group" aria-label="Graph dimension">
-          <button type="button" data-mode="space" class="active">3D</button>
-          <button type="button" data-mode="logic">2D</button>
+          <button type="button" data-dimension="space" class="active">3D</button>
+          <button type="button" data-dimension="logic">2D</button>
         </div>
         <span class="hud-sep" aria-hidden="true"></span>
-        <button type="button" data-mode="html">Preview</button>
-        <button type="button" data-mode="context">3D Context</button>
-        <button type="button" data-mode="flow">Flow</button>
-        <button type="button" data-mode="project">Project Map</button>
+        <div class="dock-group" role="group" aria-label="Board mode">
+          <button type="button" data-board="design" class="active">Design</button>
+          <button type="button" data-board="prototype">Prototype</button>
+          <button type="button" data-board="inspect">Inspect</button>
+        </div>
+        <span class="hud-sep" aria-hidden="true"></span>
+        <label class="snapshot-picker">
+          <span class="sr-only">More views</span>
+          <select id="more-view" aria-label="More views">
+            <option value="">More</option>
+            <option value="context">3D Context</option>
+            <option value="flow">Flow</option>
+            <option value="project">Project Map</option>
+          </select>
+        </label>
       </nav>
 
       <div class="hud-pill hud-top-right">
@@ -92,7 +103,7 @@ app.innerHTML = `
 
     <section id="runtime-popover" class="runtime-observations runtime-popover" aria-label="Runtime observations" aria-live="polite" hidden></section>
 
-    <section id="nodes-drawer" class="floating-drawer nodes-drawer" aria-label="Nodes and relationships" hidden>
+    <section id="nodes-drawer" class="floating-drawer nodes-drawer" aria-label="Layers">
       <div class="drawer-head">
         <span class="eyebrow">Snapshot index</span>
         <button type="button" id="close-nodes" class="icon-btn" aria-label="Close nodes panel">×</button>

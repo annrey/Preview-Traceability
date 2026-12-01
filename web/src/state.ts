@@ -22,6 +22,8 @@ export const state = {
   version: undefined as unknown as BundleVersion,
   selected: '',
   mode: 'space' as ViewMode,
+  dimension: 'space' as 'space' | 'logic',
+  boardMode: 'design' as 'design' | 'prototype' | 'inspect',
   filter: 'all' as GraphFilter,
   pathResult: null as PathResult | null,
   sliceRoot: '',
@@ -35,7 +37,7 @@ export const state = {
   canvasTool: 'use' as CanvasTool,
   inspectorOpen: false,
   inspectorTab: 'overview' as InspectorTab,
-  nodesDrawerOpen: false,
+  nodesDrawerOpen: true,
   runtimePopoverOpen: false,
   activeCamPreset: 'hero' as CameraPreset,
 };

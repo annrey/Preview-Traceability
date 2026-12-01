@@ -3092,6 +3092,96 @@ async fn confirm_edge(State(state): State<ServerState>, headers: axum::http::Hea
         .into_response()
 }
 
+fn board_file() -> PathBuf {
+    findings::store_root().join("board.json")
+}
+
+fn validate_board(body: &[u8]) -> Result<String, String> {
+    let value: Value = serde_json::from_slice(body).map_err(|error| format!("board notes are not JSON: {error}"))?;
+    if value.get("schemaVersion").and_then(|v| v.as_u64()) != Some(1) {
+        return Err("board schemaVersion must be 1".into());
+    }
+    let notes = value.get("notes").and_then(|v| v.as_array()).ok_or("board notes must be an array")?;
+    if notes.len() > 200 {
+        return Err("board notes are limited to 200".into());
+    }
+    for note in notes {
+        let text = note.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        if text.chars().count() > 280 {
+            return Err("a board note is limited to 280 characters".into());
+        }
+        let status = note.get("status").and_then(|v| v.as_str()).unwrap_or("open");
+        if status != "open" && status != "handled" {
+            return Err("a board note status must be open or handled".into());
+        }
+        if note.get("confirmsEdge").and_then(|v| v.as_bool()) == Some(true) {
+            return Err("a board note cannot confirm a code link".into());
+        }
+        for key in ["snapshotId", "objectId"] {
+            let id = note.get(key).and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() || id.chars().count() > 128 {
+                return Err(format!("board note {key} must contain 1 to 128 characters"));
+            }
+        }
+    }
+    serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+}
+
+async fn get_board() -> impl IntoResponse {
+    match fs::read(board_file()) {
+        Ok(bytes) => (axum::http::StatusCode::OK, [(CONTENT_TYPE, "application/json")], bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (
+            axum::http::StatusCode::OK,
+            [(CONTENT_TYPE, "application/json")],
+            br#"{"schemaVersion":1,"notes":[]}"#.to_vec(),
+        ),
+        Err(error) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+            error.to_string().into_bytes(),
+        ),
+    }
+}
+
+async fn put_board(headers: axum::http::HeaderMap, body: Bytes) -> impl IntoResponse {
+    let json_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.starts_with("application/json"))
+        .unwrap_or(false);
+    if !json_type {
+        return (
+            axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+            b"board notes must be sent as application/json".to_vec(),
+        );
+    }
+    match validate_board(&body) {
+        Ok(pretty) => {
+            if let Some(parent) = board_file().parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(error) = write_file_atomic(&board_file(), pretty.as_bytes()) {
+                return (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    error.to_string().into_bytes(),
+                );
+            }
+            (
+                axum::http::StatusCode::OK,
+                [(CONTENT_TYPE, "application/json")],
+                pretty.into_bytes(),
+            )
+        }
+        Err(error) => (
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+            error.into_bytes(),
+        ),
+    }
+}
+
 async fn save_finding(
     State(state): State<ServerState>,
     headers: axum::http::HeaderMap,
@@ -3377,6 +3467,7 @@ async fn serve(
         .route("/api/impact", get(impact::get_impact))
         .route("/api/path", get(path_query::get_path))
         .route("/api/findings", get(list_findings).post(save_finding))
+        .route("/api/board", get(get_board).put(put_board))
         .route("/api/confirm-edge", post(confirm_edge))
         .route("/api/findings/{id}", get(get_finding))
         .route("/api/findings/{id}/bundle", get(get_finding_bundle))

@@ -82,7 +82,16 @@ export function detailView(version: Version, selected: string): DetailView | nul
 
 export function detailMarkup(view: DetailView, nodeButton: (n: Node) => string, pinned: (id: string) => boolean): string {
   const { node, evidenceSelection, sourceHint, records, missing, links, recordContext, dependencies, candidates } = view;
+  const frontend = view.node.kind === 'target' || view.node.kind === 'component';
+  const composition = view.node.pluginData && Object.keys(view.node.pluginData).length
+    ? Object.entries(view.node.pluginData).map(([key, value]) => `<div class="channel-row"><code>${esc(key)}=${esc(value)}</code></div>`).join('')
+    : '<p class="muted">No spacing, color, or asset composition is recorded on this object.</p>';
   return `
+    <section class="inspect-frontend"><h3>Frontend</h3>
+      <p>${frontend ? 'Surface object.' : 'Not a frontend surface.'} <code>${esc(view.node.kind)}</code></p>
+      ${composition}
+    </section>
+    <section class="inspect-backend"><h3>Backend logic</h3>
     <p class="description">${esc(node.description || 'No description provided for this node.')}</p>
     ${!evidenceSelection && sourceHint ? `<p class="source">Source: ${esc(sourceHint)}</p>` : ''}
     ${node.codeLinks?.length ? `<div class="channel-block"><h3>Code links</h3>${node.codeLinks.map(l => `<div class="channel-row"><code>${esc(l.path)} :: ${esc(l.symbol)}</code>${l.language || l.revision ? ` <small>${esc([l.language, l.revision ? `rev ${l.revision}` : ''].filter(Boolean).join(' · '))}</small>` : ''}</div>`).join('')}</div>` : ''}
@@ -95,7 +104,8 @@ export function detailMarkup(view: DetailView, nodeButton: (n: Node) => string, 
     ${evidenceSelection && recordContext.length ? `<h3>Linked development records</h3><div class="path">${recordContext.map(nodeButton).join('')}</div>` : ''}
     ${!evidenceSelection ? `<h3>Logical dependencies</h3><div class="path">${dependencies.map(nodeButton).join('') || '<p class="muted">No linked dependencies in this snapshot.</p>'}</div>` : ''}
     ${candidates.length ? `<h3>Candidate links · unconfirmed</h3><p class="muted">Only an inferred, unresolved, or stale link exists — not counted as dependencies.</p><div class="path">${candidates.map(nodeButton).join('')}</div>` : ''}
-    ${pinned(node.id) ? '<p class="local-pin-reference"><strong>Local pin.</strong> Kept in this page only. Not a graph link or development evidence.</p>' : ''}
+    ${pinned(node.id) ? '<p class="local-pin-reference"><strong>Local pin.</strong> Kept with the board notes. Not a graph link or development evidence.</p>' : ''}
+    </section>
   `;
 }
 

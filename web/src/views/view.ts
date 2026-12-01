@@ -13,6 +13,7 @@ import { renderProjectMap } from './project';
 import { canRunAssembly, currentGraph, detail, nodeButton, ui, viewer } from '../shell';
 import { artifactCardMarkup, disposeSpace, renderSpaceView } from './space';
 import { paintCanvasNotes, renderReading } from './reading-panel';
+import { renderLayerTree } from './layers';
 
 export async function renderView() {
   if (!state.bundle) return;
@@ -24,7 +25,8 @@ export async function renderView() {
   ui.scene3D = undefined;
   disposeSpace();
   viewer.className = `canvas-stage mode-${state.mode}`;
-  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', (b as HTMLElement).dataset.mode === state.mode));
+  document.querySelectorAll('[data-dimension]').forEach(b => b.classList.toggle('active', state.boardMode === 'design' && (b as HTMLElement).dataset.dimension === state.dimension));
+  document.querySelectorAll('[data-board]').forEach(b => b.classList.toggle('active', (b as HTMLElement).dataset.board === state.boardMode));
 
   const targets = state.version.nodes.filter(n => n.kind === 'target');
   document.querySelector('#targets')!.innerHTML = state.version.nodes.map(nodeButton).join('');
@@ -137,6 +139,7 @@ export async function renderView() {
   if (gen !== ui.generation) return;
   wire();
   paintCanvasNotes();
+  renderLayerTree();
   if (state.selected) choose(state.selected, false);
   else {
     renderFinding();

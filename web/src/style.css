@@ -1640,7 +1640,14 @@ body:has(.nodes-drawer:not([hidden])):has(.inspector-drawer:not([hidden])) .path
   color: var(--text-muted);
 }
 
-.reading-missing { margin: 0 0 8px; color: var(--warn); }
+.inspect-frontend, .inspect-backend, .annotation-tasks { margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border-subtle); }
+.inspect-frontend h3, .inspect-backend h3, .layer-group h3, .annotation-tasks h3 { margin: 0 0 6px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+body:has(.nodes-drawer:not([hidden])) .canvas-stage { padding-left: 326px; }
+body:has(.nodes-drawer:not([hidden])) .space-proto { left: 340px; }
+.layer-row { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: transparent; color: var(--text-primary); border: 1px solid transparent; border-radius: 2px; padding: 5px 6px; }
+.layer-row.selected { background: var(--accent-soft); border-color: var(--accent-border); }
+.layer-row small { margin-left: auto; color: var(--text-muted); font-size: 10px; }
+.annotation-tasks label { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0; }
 
 .viewpoint-link input { width: 100%; background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 2px; }
 
