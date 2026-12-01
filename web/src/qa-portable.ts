@@ -84,18 +84,25 @@ export function serializeCard(c: PortableCard): string {
     receipt:{id:c.receipt.id,outcome:c.receipt.outcome,source:c.receipt.source,scope:c.receipt.scope,evidence:c.receipt.evidence}}, null, 2) + '\n';
 }
 const prefix = 'preview-qa-card-v1:';
-export async function saveCard(storage: Storage, card: PortableCard): Promise<string> {
+export interface AsyncCardStorage {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+  keys(): Promise<string[]>;
+}
+type CardStorage = Storage | AsyncCardStorage;
+
+export async function saveCard(storage: CardStorage, card: PortableCard): Promise<string> {
   await inspectCard(card);
   const bytes = serializeCard(card), id = await hash(bytes), key = prefix + id;
-  const existing = storage.getItem(key);
+  const existing = await storage.getItem(key);
   if (existing !== null && existing !== bytes) throw new Error('Card ID conflicts with stored bytes.');
-  if (existing === null) storage.setItem(key, bytes);
-  if (storage.getItem(key) !== bytes) throw new Error('Card readback mismatch.');
+  if (existing === null) await storage.setItem(key, bytes);
+  if (await storage.getItem(key) !== bytes) throw new Error('Card readback mismatch.');
   return id;
 }
-export async function loadCard(storage: Storage, id: string): Promise<PortableCard> {
+export async function loadCard(storage: CardStorage, id: string): Promise<PortableCard> {
   if (!sha.test(id)) throw new Error('Invalid card ID.');
-  const bytes = storage.getItem(prefix + id);
+  const bytes = await storage.getItem(prefix + id);
   if (bytes === null) throw new Error('Card not found in this browser.');
   rejectOversizedCardFile(cardFileBytes(bytes));
   if (await hash(bytes) !== id) throw new Error('Stored card ID mismatch.');
@@ -111,10 +118,10 @@ export async function parseCard(bytes: string): Promise<PortableCard> {
 }
 
 // Every matching card is returned; callers must not guess when there are several.
-export async function matchingCards(storage: Storage, findingId: string, digest: string): Promise<string[]> {
+export async function matchingCards(storage: CardStorage, findingId: string, digest: string): Promise<string[]> {
   const ids: string[] = [];
-  for (let i = 0; i < storage.length; i++) {
-    const key = storage.key(i);
+  const keys = 'keys' in storage ? await storage.keys() : Array.from({ length: storage.length }, (_, i) => storage.key(i));
+  for (const key of keys) {
     if (!key?.startsWith(prefix)) continue;
     const id = key.slice(prefix.length);
     const card = await loadCard(storage, id);

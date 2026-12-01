@@ -26,11 +26,11 @@ The board opens in 3D. **3D / 2D** is the view switch. **Design / Prototype / In
 
 **What the right panel explains.** Penpot Inspect says how the selected design object is built: layout, spacing, color, assets, and the CSS a developer would copy. PT Details says what the object is linked to, whether that link is confirmed, and where a source anchor or a record was stored. It shows composition only when spacing, color, or assets were recorded.
 
-**Comments versus findings.** A note stays in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. The viewpoint link can also carry that note text. Opening a link whose snapshot and object exist adopts the note only when that object has no saved text. A missing id does not receive the note, and the note does not confirm a code link. The link does not restore a 3D camera pose.
+**Comments versus findings.** A note stays in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. The two copies are merged, so a note that exists on only one side stays. The viewpoint link can also carry that note text. Opening a link whose snapshot and object exist adopts the note only when that object has no saved text. A missing id does not receive the note, and the note does not confirm a code link. The link can restore a 3D Context preset or a 3D Space pose. An invalid camera value is ignored.
 
 **One path versus several modes.** Penpot keeps design, prototype, and inspect as modes of the same board. PT splits Preview, 3D, 2D Logic, 3D Context, Flow, and Project Map into separate full views. The object id survives the switch. The surrounding tools do not: Focus and Expand exist on 2D and 3D Context, the prototype tools exist on Preview and 3D Space, and path query is on 3D Space.
 
-**Handoff.** Penpot’s inspect handoff assumes the next person wants the design object’s composition. PT’s handoff carries the snapshot, the stable object id, the mode, and the note text when one is saved. A missing id stays missing. A note is not a confirmed code link, and the link does not restore a camera pose.
+**Handoff.** Penpot’s inspect handoff assumes the next person wants the design object’s composition. PT’s handoff carries the snapshot, the stable object id, the mode, the note text when one is saved, and the 3D camera preset or the 3D Space pose. A missing id stays missing. A note is not a confirmed code link.
 
 ## What we are not taking
 
@@ -41,4 +41,4 @@ The board opens in 3D. **3D / 2D** is the view switch. **Design / Prototype / In
 
 ## Next useful step, still on this path
 
-The viewpoint still does not restore a 3D camera pose. A note in the link is adopted only when that object has no saved text. Neither gap needs Penpot’s editor.
+The viewpoint can restore a named 3D Context preset or a 3D Space pose. A missing id still does not receive the note. A declared link is not labeled confirmed.

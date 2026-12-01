@@ -32,6 +32,8 @@ export type SpaceHandle = {
   update: (options: SpaceOptions) => void;
   /** Fly the camera to a node and return its current position, or null. */
   flyTo: (id: string) => void;
+  pose: () => { x: number; y: number; z: number; tx: number; ty: number; tz: number };
+  lookAt: (pose: { x: number; y: number; z: number; tx: number; ty: number; tz: number }) => void;
   positionOf: (id: string) => { x: number; y: number; z: number } | null;
   select: (id: string) => void;
   dispose: () => void;
@@ -443,6 +445,23 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       if (!state.sim.some(n => n.id === id)) return;
       const dir = camera.position.clone().sub(controls.target).normalize();
       fly = { id, dir: { x: dir.x, y: dir.y, z: dir.z }, t: 0 };
+      wake();
+    },
+    pose() {
+      return {
+        x: camera.position.x,
+        y: camera.position.y,
+        z: camera.position.z,
+        tx: controls.target.x,
+        ty: controls.target.y,
+        tz: controls.target.z,
+      };
+    },
+    lookAt(pose: { x: number; y: number; z: number; tx: number; ty: number; tz: number }) {
+      fly = null;
+      camera.position.set(pose.x, pose.y, pose.z);
+      controls.target.set(pose.tx, pose.ty, pose.tz);
+      controls.update();
       wake();
     },
     positionOf(id) { const sn = state.sim.find(n => n.id === id); return sn ? { ...sn.pos } : null; },

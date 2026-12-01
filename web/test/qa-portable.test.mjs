@@ -102,3 +102,17 @@ test('human check is download the card, then import that file in another browser
   await assert.rejects(saveCard(new Store(), over), /size limit/);
   await assert.rejects(parseCard(new TextDecoder().decode(overFile)), /size limit/);
 });
+
+test('an async browser store commits before readback and can enumerate cards', async () => {
+ const card = await parseCard(await readFile(new URL('../../examples/qa-portable/web-selected-message.json', import.meta.url),'utf8'));
+ const existing = new Map();
+ const store = {
+   async keys() { return [...existing.keys()]; },
+   async getItem(key) { return existing.get(key) ?? null; },
+   async setItem(key, value) { await Promise.resolve(); existing.set(key, value); },
+ };
+ const id = await saveCard(store, card);
+ assert.deepEqual(await loadCard(store, id), card);
+ assert.deepEqual(await matchingCards(store, card.findingId, card.original.bundleDigest), [id]);
+ await assert.rejects(saveCard({...store, async setItem() { throw new Error('storage unavailable'); }}, {...card, receipt: {...card.receipt, id:'different'}}), /storage unavailable/);
+});

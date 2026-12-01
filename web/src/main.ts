@@ -2,10 +2,11 @@ import './style.css';
 import { compatibleBundleSchemaVersion } from './bundle-schema';
 import { bundleSha256Hex } from './finding';
 import { loadCard } from './qa-portable';
+import { browserCardStorage } from './qa-card-storage';
 import { esc } from './inspector';
 import { hideRecordedAnchor, showRecordedAnchor } from './anchor-tip';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
-import { parseViewpoint, viewpointNoteText } from './viewpoint';
+import { chromeForMode, parseViewpoint, viewpointNoteText } from './viewpoint';
 import { renderAssembly } from './views/assembly';
 import { renderBottomDock } from './views/dock';
 import { pathQuery } from './views/paths';
@@ -126,7 +127,7 @@ async function init() {
     let archivedAnchor: { snapshotId: string; objectId: string } | null = null;
 
     if (cardId) {
-      const card = await loadCard(localStorage, cardId);
+      const card = await loadCard(browserCardStorage, cardId);
       text = card.original.bundleJson;
       state.bundleSha256 = card.original.bundleDigest;
       archivedAnchor = { snapshotId: card.original.snapshotId, objectId: card.original.objectId };
@@ -201,6 +202,11 @@ async function init() {
       if (version) state.version = version;
       state.selected = viewpoint.objectId;
       state.mode = viewpoint.mode;
+      const chrome = chromeForMode(viewpoint.mode);
+      if (chrome.dimension) state.dimension = chrome.dimension;
+      state.boardMode = chrome.boardMode;
+      state.activeCamPreset = viewpoint.camera.status === 'preset' ? viewpoint.camera.preset : 'hero';
+      state.spacePose = viewpoint.camera.status === 'pose' ? viewpoint.camera.pose : null;
       state.sliceRoot = viewpoint.objectId;
       state.viewpointNote = '';
       state.holdEmptySelection = false;

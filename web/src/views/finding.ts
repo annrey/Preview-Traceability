@@ -4,11 +4,12 @@ import { listFindings, loadFinding, saveFinding, type LaterReproduction, type Sa
 import { nodeCaption } from '../graph';
 import { bundleSha256Hex } from '../finding';
 import { inspectCard, loadCard, matchingCards, parseCard, saveCard, serializeCard, MAX_CARD_BYTES, type PortableCard } from '../qa-portable';
+import { browserCardStorage } from '../qa-card-storage';
 import { comparePortableMarkup } from './compare-panel';
 import { appendEvent, queueState, readEvents, type QaEvent } from '../qa-events';
 import { esc } from '../inspector';
 import { type Bundle, state } from '../state';
-import { viewpointQuery } from '../viewpoint';
+import { formatCameraPose, viewpointQuery } from '../viewpoint';
 import { canvasNotes, currentRun, findingEditor, setInspectorTab, ui } from '../shell';
 import { paintFindingNotes, previewNotesText } from './reading-panel';
 
@@ -58,7 +59,12 @@ export function renderFinding() {
   const run = currentRun();
   const draftKey = JSON.stringify([snapshotId, node.id]);
   const noteText = canvasNotes.get(snapshotId)?.get(node.id) ?? '';
-  const renderKey = JSON.stringify([draftKey, run?.id, state.mode, noteText]);
+  const camera = state.mode === 'context'
+    ? state.activeCamPreset
+    : state.mode === 'space' && ui.spaceHandle
+      ? formatCameraPose(ui.spaceHandle.pose())
+      : '';
+  const renderKey = JSON.stringify([draftKey, run?.id, state.mode, noteText, camera, state.activeCamPreset]);
   if (ui.renderedFindingKey === renderKey) {
     setInspectorTab(state.inspectorTab);
     return;
@@ -74,7 +80,7 @@ export function renderFinding() {
   const labels = ['Title', 'Steps to reproduce', 'Expected result', 'Actual result'];
   findingEditor.innerHTML = `<div class="finding-card">
     <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
-    ${portableReview ? '<p class="muted">Reviewing the original from this QA card. Return to the prior workbench to mark or save new findings.</p>' : `<p class="viewpoint-link"><label>Viewpoint <input readonly value="${esc(`${location.origin}${location.pathname}?${viewpointQuery(snapshotId, node.id, state.mode, canvasNotes.get(snapshotId)?.get(node.id) ?? '')}`)}" aria-label="Viewpoint link"></label></p>`}
+    ${portableReview ? '<p class="muted">Reviewing the original from this QA card. Return to the prior workbench to mark or save new findings.</p>' : `<p class="viewpoint-link"><label>Viewpoint <input readonly value="${esc(`${location.origin}${location.pathname}?${viewpointQuery(snapshotId, node.id, state.mode, noteText, camera)}`)}" aria-label="Viewpoint link"></label></p>`}
     <p class="muted">Drafts stay in this page until reload. Nothing is uploaded.</p>
     ${state.previewMode === 'archived-finding' ? '<p class="muted">Viewing byte-verified archived original bundle bytes for a saved finding. This is a readback view, not a replay of the original run.</p>' : ''}
     ${state.bundleSha256 ? '' : '<p class="finding-unbound warning">The bundle digest is unavailable, so this finding cannot be bound to the exact bundle bytes. A reviewer will not be able to verify it was logged against this bundle.</p>'}
@@ -223,11 +229,11 @@ export function renderFinding() {
     const file = readerFile.files?.[0];
     if (!file || file.size > MAX_CARD_BYTES) throw new Error('Choose a file within the size limit.');
     const json = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await file.arrayBuffer());
-    const card = await parseCard(json), id = await saveCard(localStorage, card);
-    await displayReader(await loadCard(localStorage, id), id);
+    const card = await parseCard(json), id = await saveCard(browserCardStorage, card);
+    await displayReader(await loadCard(browserCardStorage, id), id);
   } catch (error) { readerFail(error); } };
   reader.querySelector<HTMLButtonElement>('.reader-open')!.onclick = async () => { try {
-    const id = readerId.value.trim(); await displayReader(await loadCard(localStorage, id), id);
+    const id = readerId.value.trim(); await displayReader(await loadCard(browserCardStorage, id), id);
   } catch (error) { readerFail(error); } };
   readerRestore.onclick = () => {
     if (!readerCard) return;
@@ -240,7 +246,7 @@ export function renderFinding() {
     returnButton.onclick = () => { const url = new URL(window.location.href); url.searchParams.delete('qa'); window.location.assign(url); };
     reader.prepend(returnButton);
     const id = new URLSearchParams(window.location.search).get('qa');
-    if (id) void loadCard(localStorage, id).then(card => displayReader(card, id)).catch(readerFail);
+    if (id) void loadCard(browserCardStorage, id).then(card => displayReader(card, id)).catch(readerFail);
   }
   readerExport.onclick = () => { if (!readerCard) return; const url = URL.createObjectURL(new Blob([serializeCard(readerCard)], {type:'application/json'}));
     const a = document.createElement('a'); a.href = url; a.download = `qa-card-${readerId.value}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
@@ -357,11 +363,11 @@ export function renderFinding() {
               };
               const fail = (error: unknown) => { current = undefined; exportButton.disabled = true; result.textContent = `Card unavailable: ${String(error)}`; };
               // Associate only exact original identity; never infer from snapshot or label.
-              void matchingCards(localStorage, findingId, bundleDigest).then(async ids => {
-                if (ids.length === 1) await display(await loadCard(localStorage, ids[0]), ids[0]);
+              void matchingCards(browserCardStorage, findingId, bundleDigest).then(async ids => {
+                if (ids.length === 1) await display(await loadCard(browserCardStorage, ids[0]), ids[0]);
                 else if (ids.length > 1) {
                   result.innerHTML = `<p>Multiple matching cards; choose an ID:</p>${ids.map(id => `<button type="button" class="matching-card" data-card-id="${esc(id)}">${esc(id)}</button>`).join('')}`;
-                  result.querySelectorAll<HTMLButtonElement>('.matching-card').forEach(button => button.onclick = () => { const id = button.dataset.cardId!; void loadCard(localStorage, id).then(card => display(card, id)).catch(fail); });
+                  result.querySelectorAll<HTMLButtonElement>('.matching-card').forEach(button => button.onclick = () => { const id = button.dataset.cardId!; void loadCard(browserCardStorage, id).then(card => display(card, id)).catch(fail); });
                 } else result.textContent = 'No matching portable card for this finding and original digest.';
               }).catch(fail);
               const fileText = async (file: File | undefined) => {
@@ -381,15 +387,15 @@ export function renderFinding() {
                     original: { bundleDigest, bundleJson: originalJson, snapshotId: originalAnchor.snapshotId, objectId: originalAnchor.objectId },
                     candidate: { bundleDigest: candidateDigest, bundleJson: candidateJson, snapshotId: field('.portable-snapshot').value, objectId: field('.portable-object').value },
                     receipt: { id: crypto.randomUUID(), outcome: field('.portable-outcome').value as PortableCard['receipt']['outcome'], source: field('.portable-source').value as PortableCard['receipt']['source'], scope: field('.portable-scope').value, evidence: field('.portable-evidence').value } };
-                  const id = await saveCard(localStorage, card); await display(await loadCard(localStorage, id), id);
+                  const id = await saveCard(browserCardStorage, card); await display(await loadCard(browserCardStorage, id), id);
                 } catch (error) { fail(error); }
               };
               field('.portable-import').onchange = async () => { try {
                 const card = await parseCard(await fileText(field('.portable-import').files?.[0]));
-                const id = await saveCard(localStorage, card); await display(await loadCard(localStorage, id), id);
+                const id = await saveCard(browserCardStorage, card); await display(await loadCard(browserCardStorage, id), id);
               } catch (error) { fail(error); } };
               portable.querySelector<HTMLButtonElement>('.portable-open')!.onclick = async () => { try {
-                const id = field('.portable-id').value.trim(), card = await loadCard(localStorage, id);
+                const id = field('.portable-id').value.trim(), card = await loadCard(browserCardStorage, id);
                 await display(card, id);
               } catch (error) { fail(error); } };
               exportButton.onclick = () => { if (!current) return; const url = URL.createObjectURL(new Blob([serializeCard(current)], {type:'application/json'}));

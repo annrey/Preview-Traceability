@@ -210,6 +210,13 @@ export async function renderSpaceView(gen: number) {
   }
   renderBottomDock();
   const protoSection = viewer.querySelector<HTMLElement>('.space-proto')!;
+  const actions = body.querySelector<HTMLElement>('.assembly-actions');
+  if (actions) {
+    const footer = document.createElement('div');
+    footer.className = 'space-proto-actions';
+    footer.append(actions);
+    protoSection.append(footer);
+  }
   protoSection.classList.toggle('collapsed', ui.protoCollapsed ?? true);
   const protoToggle = viewer.querySelector<HTMLButtonElement>('#space-proto-toggle')!;
   const syncProtoToggle = () => {
@@ -235,7 +242,12 @@ export async function renderSpaceView(gen: number) {
     const handle = await createSpace(mount, spaceOptions());
     if (gen !== ui.generation) { handle.dispose(); return; }
     ui.spaceHandle = handle;
-    if (state.selected) ui.spaceHandle.flyTo(state.selected);
+    if (state.spacePose) {
+      handle.lookAt(state.spacePose);
+      state.spacePose = null;
+    } else if (state.selected) {
+      ui.spaceHandle.flyTo(state.selected);
+    }
   } catch {
     if (gen === ui.generation) mount.innerHTML = '<div class="empty">3D rendering is unavailable in this browser. The relationship list and prototype overlay remain usable.</div>';
   }

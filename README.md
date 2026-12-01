@@ -15,7 +15,7 @@ La première démo est un prototype synthétique d'assemblage. Pas de vraies con
 - **Survol.** Hover on the preview, the logic map, or a 3D sprite names a stored `codeLinks` or `source` label. If neither is recorded, the tip says no source anchor is recorded. The tip does not open a file, select the object, or confirm a link.
 - **Un objet, une lecture.** The reading beside the view names the object, its direct dependency, and its records. A further hop is not written as a direct link. Unconfirmed links are labeled.
 - **Focus, Expand, Back.** A click only selects. Focus frames or flies to the object. Expand recenters the neighborhood. Back restores the previous frame.
-- **Viewpoint.** The finding tab shows a link with `snapshot`, `object`, `mode`, and the saved note when one exists. A missing id is reported and is not attached to a nearby object. The note on that link is not a confirmed link.
+- **Viewpoint.** The finding tab shows a link with `snapshot`, `object`, `mode`, the saved note when one exists, and the 3D camera when the view has one. Opening it lights the same 3D, 2D, or Prototype control. A missing id is reported and is not attached to a nearby object. The note on that link is not a confirmed link. A declared link is named as declared.
 
 ## Utilisation · How to use
 
