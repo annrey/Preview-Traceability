@@ -308,7 +308,15 @@ fn first_static_string_argument(node: tree_sitter::Node<'_>, source: &str) -> Op
     None
 }
 
-fn push_project_spec(specs: &mut Vec<String>, spec: String) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CollectedImport {
+    spec: String,
+    /// `import type`, `export type { … } from`, or a named list whose
+    /// bindings are all `type` / `typeof`. This is not a runtime import.
+    type_only: bool,
+}
+
+fn push_project_spec(specs: &mut Vec<CollectedImport>, spec: String, type_only: bool) {
     // Root-absolute and URL imports stay out of the module extractor.
     // HTML script src values take that path separately. Bare specifiers
     // are kept so a root tsconfig alias can map them; unmatched packages
@@ -316,10 +324,95 @@ fn push_project_spec(specs: &mut Vec<String>, spec: String) {
     if spec.contains("://") || spec.starts_with("//") || spec.starts_with('/') {
         return;
     }
-    specs.push(spec);
+    specs.push(CollectedImport { spec, type_only });
 }
 
-fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<String> {
+/// Statement-level `import type` or `export type`. The keyword is an
+/// unnamed child after `import` or `export` and before the clause. A
+/// binding whose name is `type` is an identifier, not this keyword.
+fn leading_type_modifier(node: tree_sitter::Node<'_>, source: &str) -> bool {
+    let mut cursor = node.walk();
+    let mut saw_introducer = false;
+    for child in node.children(&mut cursor) {
+        if child.kind() == "comment" {
+            continue;
+        }
+        if !child.is_named() {
+            let text = node_text(child, source);
+            if !saw_introducer && matches!(text, "import" | "export") {
+                saw_introducer = true;
+                continue;
+            }
+            if saw_introducer && matches!(text, "type" | "typeof") {
+                return true;
+            }
+            if saw_introducer {
+                return false;
+            }
+            continue;
+        }
+        if saw_introducer {
+            return false;
+        }
+    }
+    false
+}
+
+fn specifier_is_type_only(node: tree_sitter::Node<'_>, source: &str) -> bool {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "comment" {
+            continue;
+        }
+        if child.is_named() {
+            return false;
+        }
+        return matches!(node_text(child, source), "type" | "typeof");
+    }
+    false
+}
+
+/// True when every imported or exported binding in the clause is type-only.
+/// A default identifier or namespace import is a value binding.
+fn bindings_are_type_only(node: tree_sitter::Node<'_>, source: &str) -> bool {
+    let mut saw_binding = false;
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "import_specifier" | "export_specifier" => {
+                saw_binding = true;
+                if !specifier_is_type_only(child, source) {
+                    return false;
+                }
+            }
+            "named_imports" | "export_clause" => {
+                if !bindings_are_type_only(child, source) {
+                    return false;
+                }
+                saw_binding = true;
+            }
+            "namespace_import" | "identifier" => return false,
+            _ => {}
+        }
+    }
+    saw_binding
+}
+
+fn import_is_type_only(node: tree_sitter::Node<'_>, source: &str) -> bool {
+    if leading_type_modifier(node, source) {
+        return true;
+    }
+    let mut cursor = node.walk();
+    let clauses: Vec<_> = node
+        .named_children(&mut cursor)
+        .filter(|child| matches!(child.kind(), "import_clause" | "export_clause"))
+        .collect();
+    clauses
+        .into_iter()
+        .any(|child| bindings_are_type_only(child, source))
+}
+
+fn syntax_collected_imports(root: tree_sitter::Node<'_>, source: &str) -> Vec<CollectedImport> {
     let mut specs = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -333,7 +426,7 @@ fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<St
                 });
                 if let Some(source_node) = source_node {
                     if let Some(spec) = static_string_content(source_node, source) {
-                        push_project_spec(&mut specs, spec);
+                        push_project_spec(&mut specs, spec, import_is_type_only(node, source));
                     }
                 }
             }
@@ -344,7 +437,7 @@ fn syntax_import_specifiers(root: tree_sitter::Node<'_>, source: &str) -> Vec<St
                         function.kind() == "identifier" && node_text(function, source) == "require";
                     if is_import || is_require {
                         if let Some(spec) = first_static_string_argument(node, source) {
-                            push_project_spec(&mut specs, spec);
+                            push_project_spec(&mut specs, spec, false);
                         }
                     }
                 }
@@ -367,9 +460,12 @@ pub fn import_specifiers(text: &str) -> Vec<String> {
     let Ok(parsed) = parse_source(text, true) else {
         return Vec::new();
     };
-    syntax_import_specifiers(parsed.tree.root_node(), text)
+    syntax_collected_imports(parsed.tree.root_node(), text)
         .into_iter()
-        .filter(|spec| spec.starts_with("./") || spec.starts_with("../"))
+        .filter(|item| {
+            !item.type_only && (item.spec.starts_with("./") || item.spec.starts_with("../"))
+        })
+        .map(|item| item.spec)
         .collect()
 }
 
@@ -2159,7 +2255,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
     let mut warnings = Vec::new();
     let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut nodes = Vec::new();
-    let mut imports_by_file: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    let mut imports_by_file: BTreeMap<PathBuf, Vec<CollectedImport>> = BTreeMap::new();
     for (file, (relative, link_path)) in &relatives {
         if module_id(relative).chars().count() > 128 {
             skipped.push(format!("{relative}: node id would exceed 128 characters"));
@@ -2216,7 +2312,7 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
             file.clone(),
             parsed
                 .as_ref()
-                .map(|parsed| syntax_import_specifiers(parsed.tree.root_node(), &text))
+                .map(|parsed| syntax_collected_imports(parsed.tree.root_node(), &text))
                 .unwrap_or_default(),
         );
         let facts = parsed
@@ -2350,10 +2446,52 @@ pub fn scan_with_warnings(root: &Path, snapshot_id: &str) -> Result<(Value, Vec<
         .iter()
         .any(|node| node["id"] == module_id("index.html"))
     {
-        sites.push(("index.html".to_string(), PathBuf::new(), page_scripts));
+        sites.push((
+            "index.html".to_string(),
+            PathBuf::new(),
+            page_scripts
+                .into_iter()
+                .map(|spec| CollectedImport {
+                    spec,
+                    type_only: false,
+                })
+                .collect(),
+        ));
     }
     for (from_relative, dir, specs) in sites {
-        for spec in specs {
+        let value_specs: BTreeSet<String> = specs
+            .iter()
+            .filter(|import| !import.type_only)
+            .map(|import| import.spec.clone())
+            .collect();
+        for import in specs {
+            if import.type_only
+                && !import.spec.contains('?')
+                && !import.spec.contains('#')
+            {
+                if value_specs.contains(&import.spec) {
+                    continue;
+                }
+                // A type-only specifier never becomes a dependsOn edge, so
+                // confirm cannot store it as a runtime dependency. Resolution
+                // only decides whether the specifier is in this tree; an
+                // unmapped package stays absent, with no gap. A loader suffix
+                // falls through and stays `unresolved`.
+                match dispose_import(root, &relatives, &dropped, &dir, &import.spec, &alias) {
+                    ImportDisposition::Ignore => {}
+                    ImportDisposition::Edge(_) | ImportDisposition::Gap(_) => {
+                        record_gap(
+                            &mut gaps,
+                            &mut warnings,
+                            &from_relative,
+                            &import.spec,
+                            "type-only",
+                        );
+                    }
+                }
+                continue;
+            }
+            let spec = import.spec;
             match dispose_import(root, &relatives, &dropped, &dir, &spec, &alias) {
                 ImportDisposition::Ignore => {}
                 ImportDisposition::Edge(to_relative) if to_relative != from_relative => {
@@ -3461,6 +3599,73 @@ const markup = `<select name="first" onchange="a()"></select><select name = "sec
     fn visible_text_after_jsx_expressions_is_extracted() {
         let facts = structural_facts(r#"const button = <button>{icon}Save</button>;"#);
         assert!(facts.visible_tokens.contains("save"), "{facts:?}");
+    }
+
+    #[test]
+    fn type_only_imports_are_gaps_and_a_later_value_import_keeps_its_edge() {
+        let root = std::env::temp_dir().join(format!(
+            "pt-scan-type-only-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("types.ts"), "export type Label = string;\n").unwrap();
+        std::fs::write(root.join("forward.ts"), "export type Forwarded = string;\n").unwrap();
+        std::fs::write(root.join("only.ts"), "export type Only = string;\n").unwrap();
+        std::fs::write(root.join("shown.ts"), "export const shown = 1;\n").unwrap();
+        std::fs::write(root.join("runtime.ts"), "export const runtime = 1;\n").unwrap();
+        std::fs::write(
+            root.join("app.ts"),
+            "import type { Label } from './types';\nexport type { Label as Forwarded } from './forward';\nimport { type Only } from './only';\nimport { type Hidden, shown } from './shown';\nimport type { ReactNode } from 'react';\nimport type { Missing } from './missing';\nimport type { Raw } from './helper?raw';\nimport { runtime } from './runtime';\nexport const app = runtime + shown;\n",
+        )
+        .unwrap();
+        let bundle = scan(&root, "scan").expect("type-only fixture scans");
+        std::fs::remove_dir_all(&root).ok();
+        let edges = bundle["versions"][0]["edges"].as_array().unwrap();
+        let pairs: Vec<_> = edges
+            .iter()
+            .map(|edge| {
+                (
+                    edge["from"].as_str().unwrap(),
+                    edge["to"].as_str().unwrap(),
+                    edge["type"].as_str().unwrap(),
+                    edge["inferred"].as_bool().unwrap(),
+                    edge.get("confirmation").is_some(),
+                )
+            })
+            .collect();
+        assert!(
+            pairs.contains(&("module:app.ts", "module:runtime.ts", "dependsOn", true, false)),
+            "{pairs:?}"
+        );
+        assert!(
+            pairs.contains(&("module:app.ts", "module:shown.ts", "dependsOn", true, false)),
+            "{pairs:?}"
+        );
+        for forbidden in [
+            "module:types.ts",
+            "module:forward.ts",
+            "module:only.ts",
+            "module:missing.ts",
+        ] {
+            assert!(
+                !pairs.iter().any(|(_, to, _, _, _)| *to == forbidden),
+                "{forbidden} became a dependsOn edge in {pairs:?}"
+            );
+        }
+        let app = bundle["versions"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "module:app.ts")
+            .unwrap();
+        assert_eq!(
+            app["pluginData"]["scan.unresolved"],
+            "./types=type-only,./forward=type-only,./only=type-only,./missing=type-only,./helper?raw=unresolved"
+        );
+        let unresolved = app["pluginData"]["scan.unresolved"].as_str().unwrap();
+        assert!(!unresolved.contains("react"), "{unresolved}");
+        assert!(!unresolved.contains("./runtime"), "{unresolved}");
+        assert!(!unresolved.contains("./shown"), "{unresolved}");
     }
 
     #[test]
