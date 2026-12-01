@@ -27,7 +27,7 @@ jobs:
       - name: Contract negative evidence
         run: |
           node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs > /tmp/contract-negative-evidence.json
-          cmp docs/reviews/2026-11-30-contract-negative-evidence.json /tmp/contract-negative-evidence.json
+          cmp tests/fixtures/contract-negative-evidence.expected.json /tmp/contract-negative-evidence.json
       - name: CLI output envelope
         run: node tests/cli-output-envelope.mjs
       - name: CLI/HTTP parity
@@ -38,7 +38,7 @@ jobs:
         run: |
           PROFILE=debug scripts/package-portable.sh
           node tests/portable-release-smoke.mjs > /tmp/portable-release-smoke.json
-          cmp docs/reviews/2026-11-30-portable-smoke.json /tmp/portable-release-smoke.json
+          cmp tests/fixtures/portable-smoke.expected.json /tmp/portable-release-smoke.json
 
   web:
     runs-on: ubuntu-latest

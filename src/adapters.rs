@@ -1,5 +1,5 @@
 //! One-shot local import of agent transcripts, per
-//! `docs/agent-integration.md`. The importer never starts or resumes an
+//! `reference/agent-import.md`. The importer never starts or resumes an
 //! agent: it reads a file the user selected and emits a deterministic
 //! import report of evidence records — proposal, human approval,
 //! recorded action, observed artifact change, verification.

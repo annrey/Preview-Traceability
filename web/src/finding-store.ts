@@ -1,7 +1,7 @@
 // Client for the workbench-owned finding store. Saving is idempotent by
 // content: the finding ID is the sha256 of the exact bytes, so a retry after
 // a lost acknowledgement is checked by ID before being repeated — never
-// blindly re-posted (per docs/task-contract-audit.md).
+// blindly re-posted.
 
 export interface FindingMeta {
   findingId: string;
