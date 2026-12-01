@@ -12,6 +12,7 @@ import { clearImpact } from './impact-panel';
 import { renderProjectMap } from './project';
 import { canRunAssembly, currentGraph, detail, nodeButton, ui, viewer } from '../shell';
 import { artifactCardMarkup, disposeSpace, renderSpaceView } from './space';
+import { paintCanvasNotes } from './reading-panel';
 
 export async function renderView() {
   if (!state.bundle) return;
@@ -132,6 +133,7 @@ export async function renderView() {
 
   if (gen !== ui.generation) return;
   wire();
+  paintCanvasNotes();
   if (state.selected) choose(state.selected, false);
   else {
     renderFinding();

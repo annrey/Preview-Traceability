@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { decideCompareBase, diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows } from '../src/compare.ts';
+import { compareChapters, decideCompareBase, diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows } from '../src/compare.ts';
 import { checkStripMarkup } from '../src/views/compare-panel.ts';
 
 const target = { id: 'target:start-control', label: 'Start', kind: 'target' };
@@ -204,4 +204,31 @@ test('confirmed documentation never hides a candidate support association', () =
     assert.equal(rows[0].support, 'candidate', 'candidate stays visible as candidate');
     assert.equal(rows[0].relation, 'supportedBy');
   }
+});
+
+test('comparison chapters put a missing object and a confirmation change ahead of a field edit', () => {
+  const beforeNode = { id: 'target:x', label: 'Before', kind: 'target' };
+  const afterNode = { id: 'target:x', label: 'After', kind: 'target' };
+  const service = { id: 'service:one', label: 'One', kind: 'service' };
+  const declared = { from: 'target:x', to: 'service:one', type: 'dependsOn' };
+  const unresolved = { ...declared, confirmation: { state: 'unresolved' } };
+  const present = compareChapters(
+    { id: 'v1', label: 'First', nodes: [beforeNode, service], edges: [declared] },
+    { id: 'v2', label: 'Second', nodes: [afterNode, service], edges: [unresolved] },
+    'target:x',
+  );
+  assert.deepEqual(present.map(chapter => chapter.id), ['confirmation', 'fields']);
+  const missing = compareChapters(
+    { id: 'v1', label: 'First', nodes: [beforeNode], edges: [] },
+    { id: 'v2', label: 'Second', nodes: [], edges: [] },
+    'target:x',
+  );
+  assert.equal(missing[0].id, 'presence');
+  assert.match(missing[0].detail, /original id/);
+  const quiet = compareChapters(
+    { id: 'v1', label: 'First', nodes: [beforeNode], edges: [] },
+    { id: 'v2', label: 'Second', nodes: [{ ...beforeNode }], edges: [] },
+    'target:x',
+  );
+  assert.deepEqual(quiet, []);
 });

@@ -26,12 +26,29 @@ export const ui = {
 // undefined = follow the viewport-height default; keeps the user's choice across overlay rebuilds
 
 export const canvasPins = new Map<string, Set<string>>();
+export const canvasNotes = new Map<string, Map<string, string>>();
 export const pinned = (id: string) => canvasPins.get(state.version.id)?.has(id) ?? false;
+
+export function notesFor(snapshotId: string): Map<string, string> {
+  let notes = canvasNotes.get(snapshotId);
+  if (!notes) {
+    notes = new Map();
+    canvasNotes.set(snapshotId, notes);
+  }
+  return notes;
+}
+
+export function collectedNotes(snapshotId: string): { objectId: string; text: string }[] {
+  return [...(canvasNotes.get(snapshotId)?.entries() ?? [])]
+    .map(([objectId, text]) => ({ objectId, text }))
+    .sort((a, b) => (a.objectId < b.objectId ? -1 : a.objectId > b.objectId ? 1 : 0));
+}
 
 export const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
   <div class="studio-shell">
     <main id="viewer" class="canvas-stage" aria-label="Workspace canvas"></main>
+    <aside id="reading-strip" class="reading-strip" aria-label="Reading of the selected object" hidden></aside>
     <div id="anchor-tip" class="anchor-tip" role="tooltip" hidden></div>
 
     <div class="hud-layer" aria-label="Workspace controls">

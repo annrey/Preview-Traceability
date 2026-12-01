@@ -5,7 +5,8 @@ import { state } from '../state';
 import { choose, inspectLogic } from './detail';
 import { renderBottomDock } from './dock';
 import { renderFinding } from './finding';
-import { canRunAssembly, canvasPins, cellsText, currentRun, findingEditor, runs, runtimePopover, setInspectorOpen, setInspectorTab, ui } from '../shell';
+import { canRunAssembly, canvasPins, cellsText, currentRun, findingEditor, notesFor, runs, runtimePopover, setInspectorOpen, setInspectorTab, ui } from '../shell';
+import { paintCanvasNotes } from './reading-panel';
 
 export function renderAssembly() {
   const board = document.querySelector('#assembly-board');
@@ -75,18 +76,15 @@ export function activateCanvas(id?: string, action?: () => void) {
   }
   if (!id || !state.version.nodes.some(node => node.id === id)) return;
   if (intent === 'mark') {
+    const notes = notesFor(state.version.id);
     let pins = canvasPins.get(state.version.id);
     if (!pins) {
       pins = new Set();
       canvasPins.set(state.version.id, pins);
     }
-    if (pins.has(id)) {
-      pins.delete(id);
-      choose(id, false);
-      renderBottomDock();
-      return;
-    }
+    if (!notes.has(id)) notes.set(id, '');
     pins.add(id);
+    paintCanvasNotes();
   }
   choose(id, true);
   if (intent === 'mark') {
