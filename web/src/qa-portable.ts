@@ -4,6 +4,14 @@ import type { Bundle } from './state.ts';
 // Exact UTF-8 JSON texts, bounded to keep local handoffs manageable. Hashes
 // identify bytes, not the truth of any observation or correspondence.
 export const MAX_CARD_BYTES = 8 * 1024 * 1024;
+// One limit: the UTF-8 bytes of the card file. serializeCard pretty-prints and
+// appends a newline, so compact JSON.stringify is smaller than the download.
+function cardFileBytes(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+function rejectOversizedCardFile(bytes: Uint8Array): void {
+  if (bytes.length > MAX_CARD_BYTES) throw new Error('QA card exceeds size limit.');
+}
 export type PortableCard = {
   schemaVersion: 1;
   findingId: string; findingJson: string;
@@ -56,7 +64,7 @@ export async function inspectCard(input: unknown) {
     || !text(c.original.snapshotId, 128) || !text(c.original.objectId, 128) || !text(c.candidate.snapshotId, 128) || !text(c.candidate.objectId, 128)
     || !text(c.receipt.id, 128) || !text(c.receipt.scope) || typeof c.receipt.evidence !== 'string' || c.receipt.evidence.length > 2000
     || !['not-run','blocked','pass','fail'].includes(c.receipt.outcome) || !['original-observation','later-retest','fixture-simulation'].includes(c.receipt.source)) throw new Error('Invalid QA card fields.');
-  if (new TextEncoder().encode(JSON.stringify(c)).length > MAX_CARD_BYTES) throw new Error('QA card exceeds size limit.');
+  rejectOversizedCardFile(cardFileBytes(serializeCard(c)));
   const [findingId, originalDigest, candidateDigest] = await Promise.all([hash(c.findingJson), hash(c.original.bundleJson), hash(c.candidate.bundleJson)]);
   if (findingId !== c.findingId) throw new Error('Finding ID does not match its bytes.');
   if (originalDigest !== c.original.bundleDigest) throw new Error('Original bundle digest mismatch.');
@@ -89,13 +97,14 @@ export async function loadCard(storage: Storage, id: string): Promise<PortableCa
   if (!sha.test(id)) throw new Error('Invalid card ID.');
   const bytes = storage.getItem(prefix + id);
   if (bytes === null) throw new Error('Card not found in this browser.');
+  rejectOversizedCardFile(cardFileBytes(bytes));
   if (await hash(bytes) !== id) throw new Error('Stored card ID mismatch.');
   const card = strictJson(bytes) as PortableCard;
   await inspectCard(card);
   return card;
 }
 export async function parseCard(bytes: string): Promise<PortableCard> {
-  if (new TextEncoder().encode(bytes).length > MAX_CARD_BYTES) throw new Error('QA card exceeds size limit.');
+  rejectOversizedCardFile(cardFileBytes(bytes));
   const card = strictJson(bytes) as PortableCard;
   await inspectCard(card);
   return card;
