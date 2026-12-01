@@ -2,54 +2,43 @@ import './style.css';
 import { compatibleBundleSchemaVersion } from './bundle-schema';
 import { bundleSha256Hex } from './finding';
 import { esc } from './inspector';
-import { anchorHint } from './graph';
+import { hideRecordedAnchor, showRecordedAnchor } from './anchor-tip';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
-import { parseViewpoint } from './viewpoint';
+import { parseViewpoint, viewpointNoteText } from './viewpoint';
 import { renderAssembly } from './views/assembly';
 import { renderBottomDock } from './views/dock';
 import { pathQuery } from './views/paths';
 import { canRunAssembly, detail, setInspectorOpen, setInspectorTab, setNodesDrawerOpen, setRuntimePopoverOpen, toggleNodesBtn, viewer } from './shell';
-import { hydrateBoard } from './board-live';
+import { captureNotes, flushBoard, hydrateBoard, replaceNotes } from './board-live';
+import { adoptViewpointNote } from './board';
 import { renderView } from './views/view';
+import { renderLayerTree } from './views/layers';
 
-const anchorTip = document.querySelector<HTMLElement>('#anchor-tip')!;
 let anchorTipNode: HTMLElement | null = null;
-
-function placeAnchorTip(event: MouseEvent) {
-  const margin = 12;
-  const width = anchorTip.offsetWidth;
-  const height = anchorTip.offsetHeight;
-  const left = Math.min(event.clientX + 14, window.innerWidth - width - margin);
-  const top = Math.min(event.clientY + 16, window.innerHeight - height - margin);
-  anchorTip.style.left = `${Math.max(margin, left)}px`;
-  anchorTip.style.top = `${Math.max(margin, top)}px`;
-}
-
-function hideAnchorTip() {
-  anchorTip.hidden = true;
-  anchorTipNode = null;
-}
 
 document.addEventListener('mouseover', event => {
   const target = (event.target as Element | null)?.closest?.('[data-node]') as HTMLElement | null;
   if (!target || !state.bundle) {
-    if (!target) hideAnchorTip();
+    if (!target) {
+      anchorTipNode = null;
+      hideRecordedAnchor();
+    }
     return;
   }
   if (target === anchorTipNode) return;
-  const node = state.version.nodes.find(item => item.id === target.dataset.node);
-  if (!node) {
-    hideAnchorTip();
+  const objectId = target.dataset.node ?? '';
+  if (!state.version.nodes.some(item => item.id === objectId)) {
+    anchorTipNode = null;
+    hideRecordedAnchor();
     return;
   }
   anchorTipNode = target;
-  anchorTip.textContent = anchorHint(node);
-  anchorTip.hidden = false;
-  placeAnchorTip(event as MouseEvent);
+  showRecordedAnchor(objectId, event.clientX, event.clientY);
 });
 
 document.addEventListener('mousemove', event => {
-  if (!anchorTip.hidden) placeAnchorTip(event);
+  const el = document.querySelector<HTMLElement>('#anchor-tip');
+  if (anchorTipNode && el && !el.hidden) showRecordedAnchor(anchorTipNode.dataset.node ?? '', event.clientX, event.clientY);
 });
 
 document.addEventListener('mouseout', event => {
@@ -57,12 +46,16 @@ document.addEventListener('mouseout', event => {
   const to = (event.relatedTarget as Node | null) instanceof Element
     ? (event.relatedTarget as Element).closest('[data-node]')
     : null;
-  if (from && from !== to) hideAnchorTip();
+  if (from && from !== to) {
+    anchorTipNode = null;
+    hideRecordedAnchor();
+  }
 });
 
 document.querySelector<HTMLButtonElement>('#close-inspector')!.onclick = () => setInspectorOpen(false);
 toggleNodesBtn.onclick = () => setNodesDrawerOpen(!state.nodesDrawerOpen);
 document.querySelector<HTMLButtonElement>('#close-nodes')!.onclick = () => setNodesDrawerOpen(false);
+document.querySelector<HTMLInputElement>('#layer-find')!.oninput = () => renderLayerTree();
 
 document.querySelectorAll<HTMLButtonElement>('[data-inspector-tab]').forEach(btn => {
   btn.onclick = () => setInspectorTab(btn.dataset.inspectorTab as InspectorTab);
@@ -224,6 +217,14 @@ async function init() {
     select.innerHTML = state.bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
     select.value = state.version.id;
     await hydrateBoard();
+    const carried = viewpointNoteText(viewpoint);
+    if (viewpoint.status === 'applied' && carried) {
+      const next = adoptViewpointNote(captureNotes(), viewpoint.snapshotId, viewpoint.objectId, carried);
+      if (next.outcome === 'adopted') {
+        replaceNotes(next.notes);
+        await flushBoard();
+      }
+    }
     await renderView();
     setNodesDrawerOpen(true);
     if (archivedAnchor) {

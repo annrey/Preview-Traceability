@@ -8,14 +8,14 @@ La première démo est un prototype synthétique d'assemblage. Pas de vraies con
 
 ## Features · Fonctions
 
-- **3D d'abord, 2D à côté.** The opening view is 3D Space. The **3D / 2D** switch keeps the snapshot and the object id. Design, Prototype, and Inspect are modes of that board. 3D Context, Flow, and Project Map stay under More.
+- **3D d'abord, 2D à côté.** The opening view is 3D Space. The product prototype starts folded so the spheres stay reachable; expand it from its header. The **3D / 2D** switch keeps the snapshot and the object id. Design, Prototype, and Inspect are modes of that board. 3D Context, Flow, and Project Map stay under More.
 - **Liste à gauche, même sélection.** Frontend and Backend logic are two groups. Choosing a row selects that object and brings it into the current drawing. Clicking the drawing selects the same row.
 - **Inspect en deux groupes.** Frontend shows composition only when spacing, color, or assets were recorded. Backend logic shows links, whether each link is confirmed, and source anchors. An inferred link is not a measured layout.
-- **Notes qui restent.** Mark leaves a note on the preview. It is kept in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. Reload does not drop it. Checking an annotation task means it was handled. That check does not confirm a code link.
+- **Notes qui restent.** Mark leaves a note on the preview. It is kept in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. The viewpoint link can carry that note. Opening it adopts the text only when that object has no saved note. A missing id does not receive it. Checking an annotation task means it was handled. That check does not confirm a code link.
+- **Survol.** Hover on the preview, the logic map, or a 3D sprite names a stored `codeLinks` or `source` label. If neither is recorded, the tip says no source anchor is recorded. The tip does not open a file, select the object, or confirm a link.
 - **Un objet, une lecture.** The reading beside the view names the object, its direct dependency, and its records. A further hop is not written as a direct link. Unconfirmed links are labeled.
 - **Focus, Expand, Back.** A click only selects. Focus frames or flies to the object. Expand recenters the neighborhood. Back restores the previous frame.
-- **Viewpoint.** The finding tab shows a link with `snapshot`, `object`, and `mode`. A missing id is reported and is not attached to a nearby object.
-- **Survol.** Hover names a stored `codeLinks` or `source` label. If neither is recorded, the tip says no source anchor is recorded. The tip does not open a file or confirm a link.
+- **Viewpoint.** The finding tab shows a link with `snapshot`, `object`, `mode`, and the saved note when one exists. A missing id is reported and is not attached to a nearby object. The note on that link is not a confirmed link.
 
 ## Utilisation · How to use
 
@@ -23,7 +23,7 @@ La première démo est un prototype synthétique d'assemblage. Pas de vraies con
 2. Passer en **2D**. The three columns show the same object. **Focus** cadre la carte. **Back** revient au plan large. **Expand** recentre le voisinage.
 3. Lire **Inspect**. Frontend et Backend logic sont séparés. An unconfirmed link stays unconfirmed.
 4. **Mark** un objet et écrire une note. Recharger la page: la note est encore dans Annotation tasks. Cocher la tâche ne crée pas de lien de code confirmé.
-5. Copier le lien Viewpoint et le rouvrir. Le même snapshot, le même objet et le même mode reviennent. Si l'id n'existe pas, la page le dit et n'en choisit pas un autre.
+5. Copier le lien Viewpoint et le rouvrir. Le même snapshot, le même objet, le même mode et la note reviennent. Si l'id n'existe pas, la page le dit, et la note n'est pas posée sur un autre objet.
 6. **Prototype** montre la planche du produit. **Design** revient au graphe 3D ou 2D déjà choisi.
 
 ## Run locally · Lancer en local

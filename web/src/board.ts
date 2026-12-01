@@ -22,6 +22,32 @@ export function taskFromNote(note: Pick<BoardNote, 'status'>): AnnotationTask {
   return { handled: note.status === 'handled', confirmsEdge: false };
 }
 
+export function layerQueryMatch(caption: string, id: string, query: string): boolean {
+  const needle = query.trim().toLocaleLowerCase();
+  if (!needle) return true;
+  return caption.toLocaleLowerCase().includes(needle) || id.toLocaleLowerCase().includes(needle);
+}
+
+export function adoptViewpointNote(
+  notes: readonly BoardNote[],
+  snapshotId: string,
+  objectId: string,
+  text: string,
+): { notes: BoardNote[]; outcome: 'absent' | 'kept' | 'adopted' } {
+  const trimmed = text.trim().slice(0, 280);
+  if (!trimmed) return { notes: [...notes], outcome: 'absent' };
+  const index = notes.findIndex(note => note.snapshotId === snapshotId && note.objectId === objectId);
+  if (index >= 0 && notes[index].text.trim()) return { notes: [...notes], outcome: 'kept' };
+  if (index >= 0) {
+    const next = notes.map((note, i) => i === index ? { ...note, text: trimmed } : note);
+    return { notes: next, outcome: 'adopted' };
+  }
+  return {
+    notes: [...notes, { snapshotId, objectId, text: trimmed, status: 'open' }],
+    outcome: 'adopted',
+  };
+}
+
 export function parseBoard(raw: string): BoardNote[] {
   try {
     const parsed = JSON.parse(raw) as { notes?: unknown };

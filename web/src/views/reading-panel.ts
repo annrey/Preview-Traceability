@@ -2,7 +2,7 @@ import { esc } from '../inspector';
 import { objectReading } from '../reading';
 import { state } from '../state';
 import { scheduleSave } from '../board-live';
-import { canvasPins, collectedNotes, notesFor } from '../shell';
+import { canvasPins, collectedNotes, notesFor, canvasNotes } from '../shell';
 import { renderBottomDock } from './dock';
 
 const strip = () => document.querySelector<HTMLElement>('#reading-strip');
@@ -11,16 +11,20 @@ export function renderReading() {
   const mount = strip();
   if (!mount) return;
   const lines = state.selected ? objectReading(state.version, state.selected) : [];
+  const saved = state.selected ? canvasNotes.get(state.version.id)?.get(state.selected)?.trim() : '';
+  const savedNote = saved
+    ? `<p class="reading-note"><span>${esc(saved)}</span><small>Note, not a confirmed link</small></p>`
+    : '';
   const note = state.viewpointNote
     ? `<p class="reading-missing">${esc(state.viewpointNote)}</p>`
     : '';
-  if (!lines.length && !note) {
+  if (!lines.length && !note && !savedNote) {
     mount.hidden = true;
     mount.innerHTML = '';
     return;
   }
   mount.hidden = false;
-  mount.innerHTML = `${note}<p class="reading-kicker">Reading</p><ol>${lines.map(line => `<li class="${line.confirmed ? 'is-confirmed' : 'is-open'}"><span>${esc(line.text)}</span>${line.confirmed ? '' : '<small>Not confirmed</small>'}</li>`).join('')}</ol>`;
+  mount.innerHTML = `${note}${savedNote}<p class="reading-kicker">Reading</p><ol>${lines.map(line => `<li class="${line.confirmed ? 'is-confirmed' : 'is-open'}"><span>${esc(line.text)}</span>${line.confirmed ? '' : '<small>Not confirmed</small>'}</li>`).join('')}</ol>`;
 }
 
 export function paintFindingNotes() {

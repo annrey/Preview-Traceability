@@ -23,6 +23,8 @@ export type SpaceOptions = {
   selected: string;
   diff: SpaceDiff;
   onSelect: (id: string) => void;
+  onHover?: (id: string, x: number, y: number) => void;
+  onHoverEnd?: () => void;
 };
 
 export type SpaceHandle = {
@@ -79,6 +81,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   let selectedId = '', diff: SpaceDiff = null, frameCount = 0, wasSettled = false;
   let fly: { id: string; dir: Vec3; t: number } | null = null;
   let onSelect = options.onSelect;
+  let onHover = options.onHover;
+  let onHoverEnd = options.onHoverEnd;
 
   // Gently arched tube between endpoints — the "glowing conduit" look.
   const edgeCurve = (l: { a: SimNode; b: SimNode }) => {
@@ -275,6 +279,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
 
     buildAtmosphere();
     selectedId = opts.selected; diff = opts.diff; onSelect = opts.onSelect;
+    onHover = opts.onHover;
+    onHoverEnd = opts.onHoverEnd;
     buildSim(opts);
     buildNodeVisuals(opts);
     buildEdgeVisuals(opts);
@@ -359,6 +365,16 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
   let downX = 0, downY = 0, dragged: SimNode | null = null;
   const toSim = (o: InstanceType<typeof THREE.Object3D>) => state.sim.find(n => n.id === o.userData.id && !n.ghost && !n.context);
+  let hoveredId = '';
+  const pickId = (clientX: number, clientY: number) => {
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return '';
+    ptr.set((clientX - rect.left) / rect.width * 2 - 1, -(clientY - rect.top) / rect.height * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hit = ray.intersectObjects([...visuals.values()].map(v => v.mesh))[0];
+    if (!hit || hit.object.userData.ghost) return '';
+    return String(hit.object.userData.id ?? '');
+  };
   renderer.domElement.onpointerdown = e => {
     downX = e.clientX; downY = e.clientY; fly = null;
     wake();
@@ -369,14 +385,21 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     if (hit) { dragged = toSim(hit.object) ?? null; if (dragged) { dragged.fixed = true; controls.enabled = false; } }
   };
   renderer.domElement.onpointermove = e => {
-    if (!dragged) return;
-    const rect = renderer.domElement.getBoundingClientRect();
-    ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
-    ray.setFromCamera(ptr, camera);
-    const t = ray.ray.closestPointToPoint(new THREE.Vector3(dragged.pos.x, dragged.pos.y, dragged.pos.z), new THREE.Vector3());
-    dragged.pos = { x: t.x, y: t.y, z: t.z };
-    dragged.vel = { x: 0, y: 0, z: 0 };
-    alpha = Math.max(alpha, 0.4);
+    if (dragged) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
+      ray.setFromCamera(ptr, camera);
+      const t = ray.ray.closestPointToPoint(new THREE.Vector3(dragged.pos.x, dragged.pos.y, dragged.pos.z), new THREE.Vector3());
+      dragged.pos = { x: t.x, y: t.y, z: t.z };
+      dragged.vel = { x: 0, y: 0, z: 0 };
+      alpha = Math.max(alpha, 0.4);
+      return;
+    }
+    const id = pickId(e.clientX, e.clientY);
+    renderer.domElement.style.cursor = id ? 'pointer' : 'grab';
+    if (id) onHover?.(id, e.clientX, e.clientY);
+    else if (hoveredId) onHoverEnd?.();
+    hoveredId = id;
   };
   renderer.domElement.onpointerup = e => {
     const wasDrag = dragged;
@@ -390,6 +413,11 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     if (hit && !hit.object.userData.ghost) onSelect(hit.object.userData.id);
   };
   renderer.domElement.onpointercancel = () => { if (dragged) { dragged.fixed = false; dragged = null; controls.enabled = true; } };
+  renderer.domElement.onpointerleave = () => {
+    hoveredId = '';
+    renderer.domElement.style.cursor = 'grab';
+    onHoverEnd?.();
+  };
 
   const resize = () => {
     const w = mount.clientWidth, h = mount.clientHeight;

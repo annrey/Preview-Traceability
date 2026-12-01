@@ -10,6 +10,7 @@ import { choose, renderDetail, wire } from './detail';
 import { renderBottomDock } from './dock';
 import { renderRelationships } from './graph-view';
 import { renderPathPanel } from './paths';
+import { hideRecordedAnchor, showRecordedAnchor } from '../anchor-tip';
 import { canRunAssembly, currentGraph, detail, nodeFor, ui, viewer } from '../shell';
 
 export function spaceDiff() {
@@ -57,7 +58,17 @@ export function artifactCardMarkup() {
 
 export function spaceOptions(): SpaceOptions {
   const { nodes, edges, pathNodes, pathEdges } = currentGraph();
-  return { nodes, edges, pathNodes, pathEdges, selected: state.selected, diff: spaceDiff()?.diff ?? null, onSelect: id => activateCanvas(id) };
+  return {
+    nodes,
+    edges,
+    pathNodes,
+    pathEdges,
+    selected: state.selected,
+    diff: spaceDiff()?.diff ?? null,
+    onSelect: id => activateCanvas(id),
+    onHover: (id, x, y) => showRecordedAnchor(id, x, y),
+    onHoverEnd: () => hideRecordedAnchor(),
+  };
 }
 
 export function syncSpaceCompareChrome() {
@@ -199,7 +210,7 @@ export async function renderSpaceView(gen: number) {
   }
   renderBottomDock();
   const protoSection = viewer.querySelector<HTMLElement>('.space-proto')!;
-  protoSection.classList.toggle('collapsed', ui.protoCollapsed ?? viewer.clientHeight < 300);
+  protoSection.classList.toggle('collapsed', ui.protoCollapsed ?? true);
   const protoToggle = viewer.querySelector<HTMLButtonElement>('#space-proto-toggle')!;
   const syncProtoToggle = () => {
     const collapsed = protoSection.classList.contains('collapsed');
