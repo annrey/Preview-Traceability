@@ -9,7 +9,7 @@ import { renderLogicMap, renderRelationships } from './graph-view';
 import { renderImpactControl } from './impact-panel';
 import { pathQuery, renderPathPanel } from './paths';
 import { bottomDock, currentGraph, detail, directLinksMount, inspectorHeader, inspectorTriggerLabel, linksPane, nodeButton, nodesDrawer, pinned, setInspectorOpen, toggleInspectorBtn, ui, viewer } from '../shell';
-import { refreshSpaceCompare, spaceOptions, syncSpaceCompareChrome } from './space';
+import { refreshSpaceCompare, syncSpaceCompareChrome } from './space';
 import { compareMarkup } from './compare-panel';
 import { renderReading } from './reading-panel';
 
@@ -32,6 +32,7 @@ export function choose(id: string, openDetails = false) {
     : source?.closest('#nodes-drawer') ? nodesDrawer
     : undefined;
   state.selected = id;
+  state.holdEmptySelection = false;
   renderDetail();
   renderImpactControl();
   renderFinding();
@@ -39,16 +40,12 @@ export function choose(id: string, openDetails = false) {
   if (changed && state.mode === 'logic') renderLogicMap();
   if (changed && state.mode === 'context') {
     renderRelationships();
-    state.activeCamPreset = 'focus';
-    bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(b =>
-      b.setAttribute('aria-pressed', String(b.dataset.camPreset === 'focus')));
-    ui.scene3D?.rebuild(currentGraph(), state.selected, 'focus');
+    ui.scene3D?.rebuild(currentGraph(), state.selected, 'none');
   }
   if (changed && state.mode === 'space') {
     renderPathPanel();
     renderRelationships();
-    ui.spaceHandle?.update(spaceOptions());
-    ui.spaceHandle?.flyTo(state.selected);
+    ui.spaceHandle?.select(state.selected);
     syncSpaceCompareChrome();
   }
   document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);

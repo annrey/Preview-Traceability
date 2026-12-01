@@ -6,7 +6,8 @@ import { type CameraPreset } from '../scene3d';
 import { state } from '../state';
 import { renderAssembly } from './assembly';
 import { choose, reflectSelection } from './detail';
-import { renderLogicMap, renderRelationships } from './graph-view';
+import { nextSliceRoot } from '../viewport';
+import { focusLogicSelection, renderLogicMap, renderRelationships, restoreLogicView } from './graph-view';
 import { bottomDock, canRunAssembly, canvasPins, currentGraph, pinned, setRuntimePopoverOpen, ui, viewer } from '../shell';
 
 export function renderBottomDock() {
@@ -26,6 +27,7 @@ export function renderBottomDock() {
       <span class="hud-sep" aria-hidden="true"></span>
       <span id="canvas-hint" class="dock-hint">${esc(hint)}</span>
       <span id="canvas-count" class="dock-pin-count" role="status">${count} ${count === 1 ? 'pin' : 'pins'}</span>
+      ${state.mode === 'space' ? '<button type="button" id="space-focus">Focus</button>' : ''}
     `;
     bottomDock.querySelectorAll<HTMLButtonElement>('[data-canvas-tool]').forEach(btn => {
       btn.onclick = () => {
@@ -35,6 +37,8 @@ export function renderBottomDock() {
         if (canRunAssembly()) renderAssembly();
       };
     });
+    const spaceFocus = bottomDock.querySelector<HTMLButtonElement>('#space-focus');
+    if (spaceFocus) spaceFocus.onclick = () => ui.spaceHandle?.flyTo(state.selected);
     viewer.querySelectorAll<HTMLElement>('.canvas-pin-target').forEach(target =>
       target.classList.toggle('canvas-pinned', pinned(target.dataset.node!)));
     viewer.querySelectorAll<HTMLElement>('[data-canvas-action]').forEach(reflectSelection);
@@ -42,8 +46,14 @@ export function renderBottomDock() {
   }
 
   if (state.mode === 'logic' || state.mode === 'context') {
-    const cameraButtons = state.mode === 'context' ? `
+    const viewButtons = `
       <span class="hud-sep" aria-hidden="true"></span>
+      <div class="dock-group" role="group" aria-label="View the selected object">
+        ${state.mode === 'logic' ? '<button type="button" data-view-action="focus">Focus</button>' : ''}
+        <button type="button" data-view-action="expand">Expand</button>
+        <button type="button" data-view-action="back">Back</button>
+      </div>`;
+    const cameraButtons = state.mode === 'context' ? `
       <div class="dock-group" role="group" aria-label="3D camera presets">
         <button type="button" data-cam-preset="hero" aria-pressed="${state.activeCamPreset === 'hero'}">3D</button>
         <button type="button" data-cam-preset="top" aria-pressed="${state.activeCamPreset === 'top'}">Top</button>
@@ -62,6 +72,7 @@ export function renderBottomDock() {
       </label>
       <span id="graph-scope" class="dock-hint"></span>
       <span id="graph-legend" class="dock-legend"></span>
+      ${viewButtons}
       ${cameraButtons}
       ${runtimeBadge}
     `;
@@ -72,16 +83,41 @@ export function renderBottomDock() {
       if (state.mode === 'logic') renderLogicMap();
       else {
         renderRelationships();
-        ui.scene3D?.rebuild(currentGraph(), state.selected, 'fit');
+        ui.scene3D?.rebuild(currentGraph(), state.selected, 'none');
       }
       choose(state.selected, false);
     };
     bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(btn => {
       btn.onclick = () => {
-        state.activeCamPreset = btn.dataset.camPreset as CameraPreset;
+        const next = btn.dataset.camPreset as CameraPreset;
+        if (next !== state.activeCamPreset) state.cameraBack = state.activeCamPreset;
+        state.activeCamPreset = next;
         ui.scene3D?.setPreset(state.activeCamPreset);
         bottomDock.querySelectorAll<HTMLButtonElement>('[data-cam-preset]').forEach(other =>
           other.setAttribute('aria-pressed', String(other === btn)));
+      };
+    });
+    bottomDock.querySelectorAll<HTMLButtonElement>('[data-view-action]').forEach(btn => {
+      btn.onclick = () => {
+        const action = btn.dataset.viewAction;
+        if (action === 'expand') {
+          state.sliceRoot = nextSliceRoot(state.sliceRoot, state.selected, 'expand');
+          if (state.mode === 'logic') renderLogicMap();
+          else {
+            renderRelationships();
+            ui.scene3D?.rebuild(currentGraph(), state.selected, 'none');
+          }
+        } else if (action === 'focus') {
+          focusLogicSelection();
+        } else if (action === 'back') {
+          if (state.mode === 'logic') restoreLogicView();
+          else if (state.cameraBack) {
+            state.activeCamPreset = state.cameraBack;
+            state.cameraBack = '';
+            ui.scene3D?.setPreset(state.activeCamPreset);
+            renderBottomDock();
+          }
+        }
       };
     });
     const runtimeBtn = bottomDock.querySelector<HTMLButtonElement>('#dock-runtime-chip');

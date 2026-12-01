@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "versions": [
+    {
+      "id": "landing",
+      "label": "Landing | synthetic gap",
+      "nodes": [
+        {
+          "id": "target:character",
+          "kind": "target",
+          "label": "Landing character",
+          "description": "The character is above the ground. The side view shows a gap. 2D relations do not show that gap. The cause is unknown because no run receipt was supplied."
+        },
+        {
+          "id": "target:ground",
+          "kind": "target",
+          "label": "Ground",
+          "description": "The surface under the character. The gap is a spatial judgment, not a confirmed dependency."
+        }
+      ],
+      "edges": [
+        {
+          "from": "target:character",
+          "to": "target:ground",
+          "type": "dependsOn",
+          "inferred": true
+        }
+      ]
+    }
+  ]
+}

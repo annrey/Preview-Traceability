@@ -26,8 +26,10 @@ export function objectReading(version: Version, objectId: string): ReadingLine[]
     role: 'object',
     text: node.status === 'missing'
       ? `${name} is a ${place} marked missing in this snapshot.`
-      : `${name} is the ${place} in view.`,
-    confirmed: node.status !== 'missing',
+      : /cause is unknown/i.test(node.description ?? '')
+        ? `${name} is the ${place} in view. The cause is unknown.`
+        : `${name} is the ${place} in view.`,
+    confirmed: node.status !== 'missing' && !/cause is unknown/i.test(node.description ?? ''),
   }];
   const { incoming, outgoing } = explicitNodeLinks(version, objectId);
   for (const edge of outgoing) {

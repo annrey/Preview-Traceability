@@ -4,7 +4,13 @@ import { esc } from '../inspector';
 import { sameEdge } from '../path-query';
 import { state } from '../state';
 import { choose, wire } from './detail';
+import { frameAround, zoomFrame, type Frame } from '../viewport';
 import { currentGraph, layers } from '../shell';
+
+let logicLayout: { positions: Map<string, { x: number; y: number }>; full: Frame } = {
+  positions: new Map(),
+  full: { x: 0, y: 0, width: 840, height: 340 },
+};
 
 function paintGraphReading(graph: { nodes: Node[]; edges: unknown[]; limited: boolean }) {
   const scope = document.querySelector('#graph-scope');
@@ -92,8 +98,13 @@ export function renderLogicMap() {
     return `<g class="map-node ${pathNodes.has(n.id) ? 'path-highlight' : ''}" role="button" tabindex="0" data-node="${esc(n.id)}" aria-label="${esc(n.kind)}: ${esc(caption)}. ${esc(anchorHint(n))}" transform="translate(${x - 92} ${y - 25})"><rect width="184" height="50" rx="2" stroke="${nodeColor(n)}"/><text x="12" y="18" fill="${nodeColor(n)}" class="map-kind">${esc(n.kind)}</text><text x="12" y="36" class="map-title">${esc(trunc(caption, 24))}</text></g>`;
   }).join('');
 
+  const view = state.logicView ?? { x: 0, y: 0, width, height };
   const mount = document.querySelector('#logic-map')!;
-  mount.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a89880"/></marker></defs>${layers.map((label, i) => `<rect class="map-column" x="${i * 275 + 18}" y="14" width="254" height="${height - 28}" rx="2"/><text class="map-layer" text-anchor="middle" x="${i * 275 + 145}" y="42">${label}</text>`).join('')}${connections}${cards}</svg>`;
+  mount.innerHTML = `<svg width="100%" height="${height}" viewBox="${view.x} ${view.y} ${view.width} ${view.height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a89880"/></marker></defs>${layers.map((label, i) => `<rect class="map-column" x="${i * 275 + 18}" y="14" width="254" height="${height - 28}" rx="2"/><text class="map-layer" text-anchor="middle" x="${i * 275 + 145}" y="42">${label}</text>`).join('')}${connections}${cards}</svg>`;
+  const svg = mount.querySelector('svg')!;
+  const full = { x: 0, y: 0, width, height };
+  logicLayout = { positions, full };
+  bindLogicViewport(svg, full);
   mount.querySelectorAll<SVGGElement>('[data-node]').forEach(el => {
     el.onkeydown = e => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -103,4 +114,63 @@ export function renderLogicMap() {
     };
   });
   renderRelationships();
+}
+
+export function focusLogicSelection() {
+  const center = logicLayout.positions.get(state.selected);
+  if (!center) return;
+  const current = state.logicView ?? logicLayout.full;
+  state.logicBack = current;
+  state.logicView = frameAround(center, { width: 280, height: 180 }, logicLayout.full);
+  renderLogicMap();
+}
+
+export function restoreLogicView() {
+  if (!state.logicBack) return;
+  state.logicView = state.logicBack;
+  state.logicBack = null;
+  renderLogicMap();
+}
+
+function bindLogicViewport(svg: SVGSVGElement, full: Frame) {
+  svg.onwheel = event => {
+    event.preventDefault();
+    const current = state.logicView ?? full;
+    const point = svgPoint(svg, event.clientX, event.clientY);
+    state.logicView = zoomFrame(current, event.deltaY < 0 ? 1.12 : 0.9, point, full);
+    svg.setAttribute('viewBox', box(state.logicView));
+  };
+  let drag: { x: number; y: number; frame: Frame } | null = null;
+  svg.onpointerdown = event => {
+    if ((event.target as Element).closest('[data-node]')) return;
+    const frame = state.logicView ?? full;
+    drag = { x: event.clientX, y: event.clientY, frame };
+    svg.setPointerCapture(event.pointerId);
+  };
+  svg.onpointermove = event => {
+    if (!drag) return;
+    const rect = svg.getBoundingClientRect();
+    const dx = (event.clientX - drag.x) / Math.max(1, rect.width) * drag.frame.width;
+    const dy = (event.clientY - drag.y) / Math.max(1, rect.height) * drag.frame.height;
+    state.logicView = frameAround(
+      { x: drag.frame.x + drag.frame.width / 2 - dx, y: drag.frame.y + drag.frame.height / 2 - dy },
+      drag.frame,
+      full,
+    );
+    svg.setAttribute('viewBox', box(state.logicView));
+  };
+  svg.onpointerup = () => { drag = null; };
+}
+
+function box(frame: Frame): string {
+  return `${frame.x} ${frame.y} ${frame.width} ${frame.height}`;
+}
+
+function svgPoint(svg: SVGSVGElement, clientX: number, clientY: number): { x: number; y: number } {
+  const rect = svg.getBoundingClientRect();
+  const frame = state.logicView ?? logicLayout.full;
+  return {
+    x: frame.x + ((clientX - rect.left) / Math.max(1, rect.width)) * frame.width,
+    y: frame.y + ((clientY - rect.top) / Math.max(1, rect.height)) * frame.height,
+  };
 }

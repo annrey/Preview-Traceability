@@ -32,6 +32,22 @@ test('a reading names the object, its direct dependency, and its record, and ski
   assert.equal(lines.some(line => line.text.includes('Layout')), false);
 });
 
+test('a gap with no run receipt says the cause is unknown and does not confirm the ground link', () => {
+  const version = {
+    id: 'landing',
+    label: 'Landing',
+    nodes: [
+      { id: 'target:character', label: 'Landing character', kind: 'target', description: 'The cause is unknown because no run receipt was supplied.' },
+      { id: 'target:ground', label: 'Ground', kind: 'target' },
+    ],
+    edges: [{ from: 'target:character', to: 'target:ground', type: 'dependsOn', inferred: true }],
+  };
+  const lines = objectReading(version, 'target:character');
+  assert.match(lines[0].text, /cause is unknown/);
+  assert.equal(lines[0].confirmed, false);
+  assert.equal(lines[1].confirmed, false);
+});
+
 test('a missing object is not a confirmed surface, and an unknown id has no reading', () => {
   const version = { id: 'v1', label: 'v1', nodes: [{ ...surface, status: 'missing' }], edges: [] };
   const lines = objectReading(version, 'target:panel');

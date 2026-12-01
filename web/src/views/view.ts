@@ -12,7 +12,7 @@ import { clearImpact } from './impact-panel';
 import { renderProjectMap } from './project';
 import { canRunAssembly, currentGraph, detail, nodeButton, ui, viewer } from '../shell';
 import { artifactCardMarkup, disposeSpace, renderSpaceView } from './space';
-import { paintCanvasNotes } from './reading-panel';
+import { paintCanvasNotes, renderReading } from './reading-panel';
 
 export async function renderView() {
   if (!state.bundle) return;
@@ -30,8 +30,11 @@ export async function renderView() {
   document.querySelector('#targets')!.innerHTML = state.version.nodes.map(nodeButton).join('');
   document.querySelector('#graph-relationships')!.innerHTML = '';
 
-  const initial = state.version.nodes.some(n => n.id === state.selected) ? state.selected : targets[0]?.id || state.version.nodes[0]?.id || '';
+  const initial = state.holdEmptySelection
+    ? ''
+    : state.version.nodes.some(n => n.id === state.selected) ? state.selected : targets[0]?.id || state.version.nodes[0]?.id || '';
   state.selected = initial;
+  if (!state.version.nodes.some(n => n.id === state.sliceRoot)) state.sliceRoot = state.selected;
 
   const isDemo = state.previewMode === 'assembly-demo' && state.version.capture == null;
   const isArchivedFinding = state.previewMode === 'archived-finding';
@@ -137,7 +140,10 @@ export async function renderView() {
   if (state.selected) choose(state.selected, false);
   else {
     renderFinding();
-    detail.innerHTML = '<p class="muted">No nodes in this snapshot.</p>';
+    renderReading();
+    detail.innerHTML = state.viewpointNote
+      ? `<p class="warning">${esc(state.viewpointNote)}</p>`
+      : '<p class="muted">No nodes in this snapshot.</p>';
     document.querySelector('#count')!.textContent = '00';
   }
 }
