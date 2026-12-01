@@ -1,4 +1,4 @@
-import { type BoardNote, loadLocalBoard, loadServerBoard, saveLocalBoard, saveServerBoard } from './board';
+import { boardDocument, type BoardNote, loadLocalBoard, loadServerBoard, saveLocalBoard, saveServerBoard, mergeBoardNotes } from './board';
 import { esc } from './inspector';
 import { state } from './state';
 import { canvasNotes, canvasPins } from './shell';
@@ -59,7 +59,16 @@ export async function flushBoard() {
 
 export async function hydrateBoard() {
   const server = await loadServerBoard();
-  replaceNotes(server && server.length ? server : loadLocalBoard());
+  const local = loadLocalBoard();
+  if (!server) {
+    replaceNotes(local);
+    return;
+  }
+  const merged = mergeBoardNotes(local, server);
+  replaceNotes(merged);
+  if (boardDocument(merged) !== boardDocument(mergeBoardNotes([], server))) {
+    await flushBoard();
+  }
 }
 
 export function taskListMarkup(): string {

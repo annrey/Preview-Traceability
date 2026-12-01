@@ -48,6 +48,28 @@ export function adoptViewpointNote(
   };
 }
 
+function noteKey(note: Pick<BoardNote, 'snapshotId' | 'objectId'>): string {
+  return `${note.snapshotId}\n${note.objectId}`;
+}
+
+export function mergeBoardNotes(local: readonly BoardNote[], server: readonly BoardNote[]): BoardNote[] {
+  const merged = new Map<string, BoardNote>();
+  for (const note of server) merged.set(noteKey(note), { ...note });
+  for (const note of local) {
+    const existing = merged.get(noteKey(note));
+    if (!existing) {
+      merged.set(noteKey(note), { ...note });
+      continue;
+    }
+    const localText = note.text.trim();
+    const serverText = existing.text.trim();
+    const text = localText || serverText;
+    const status: NoteStatus = note.status === 'handled' || existing.status === 'handled' ? 'handled' : 'open';
+    merged.set(noteKey(note), { snapshotId: note.snapshotId, objectId: note.objectId, text, status });
+  }
+  return [...merged.values()].sort((a, b) => noteKey(a).localeCompare(noteKey(b)));
+}
+
 export function parseBoard(raw: string): BoardNote[] {
   try {
     const parsed = JSON.parse(raw) as { notes?: unknown };
