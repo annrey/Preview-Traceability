@@ -25,10 +25,12 @@ test('a reading names the object, its direct dependency, and its record, and ski
   assert.equal(lines[0].confirmed, true);
   assert.equal(lines.filter(line => line.role === 'dependency').length, 1);
   assert.match(lines[1].text, /depends on Placement/);
-  assert.equal(lines[1].confirmed, true);
+  assert.match(lines[1].text, /The link is declared/);
+  assert.equal(lines[1].basis, 'declared');
+  assert.equal(lines[1].confirmed, false);
   assert.equal(lines.at(-1).role, 'record');
   assert.equal(lines.at(-1).confirmed, false);
-  assert.match(lines.at(-1).text, /not confirmed/);
+  assert.match(lines.at(-1).text, /未验证/);
   assert.equal(lines.some(line => line.text.includes('Layout')), false);
 });
 
@@ -46,6 +48,21 @@ test('a gap with no run receipt says the cause is unknown and does not confirm t
   assert.match(lines[0].text, /cause is unknown/);
   assert.equal(lines[0].confirmed, false);
   assert.equal(lines[1].confirmed, false);
+  assert.match(lines[1].text, /未验证/);
+});
+
+test('a recorded observation keeps an inferred link unverified in name only as a receipt', () => {
+  const version = {
+    id: 'v1',
+    label: 'v1',
+    nodes: [surface, { ...service, check: { revision: 'v1', method: 'test', expected: 'runs', observed: 'ran' } }],
+    edges: [{ from: 'target:panel', to: 'service:place', type: 'dependsOn', inferred: true }],
+  };
+  const lines = objectReading(version, 'target:panel');
+  assert.equal(lines[1].basis, 'receipt');
+  assert.match(lines[1].text, /test receipt is recorded/);
+  assert.equal(lines[1].confirmed, false);
+  assert.equal(lines[1].text.includes('未验证'), false);
 });
 
 test('a missing object is not a confirmed surface, and an unknown id has no reading', () => {

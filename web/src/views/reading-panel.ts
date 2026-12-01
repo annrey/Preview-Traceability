@@ -24,7 +24,16 @@ export function renderReading() {
     return;
   }
   mount.hidden = false;
-  mount.innerHTML = `${note}${savedNote}<p class="reading-kicker">Reading</p><ol>${lines.map(line => `<li class="${line.confirmed ? 'is-confirmed' : 'is-open'}"><span>${esc(line.text)}</span>${line.confirmed ? '' : '<small>Not confirmed</small>'}</li>`).join('')}</ol>`;
+  mount.innerHTML = `${note}${savedNote}<p class="reading-kicker">Reading</p><ol>${lines.map(line => {
+    const mark = line.basis === 'unverified'
+      ? '<small>未验证</small>'
+      : line.basis === 'declared'
+        ? '<small>Declared</small>'
+        : line.basis === 'receipt'
+          ? '<small>Receipt recorded</small>'
+          : '';
+    return `<li class="${line.basis === 'confirmed' ? 'is-confirmed' : 'is-open'}"><span>${esc(line.text)}</span>${mark}</li>`;
+  }).join('')}</ol>`;
 }
 
 export function paintFindingNotes() {

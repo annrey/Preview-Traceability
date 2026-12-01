@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "1.0.0",
+  "versions": [
+    {
+      "id": "moments-v1",
+      "label": "Synthetic product moments",
+      "capture": {
+        "pngBase64": "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAATklEQVR4nO3PsQkAIBDAwB/F0tL9p3MIi0MIZIDL7LO+brigAS1oQAsa0IIGtKABLWhACxrQgga0oAEtaEALGtCCBrSgAS1oQAsa0ILHLv7CwC6bfim2AAAAAElFTkSuQmCC",
+        "width": 64,
+        "height": 32,
+        "hotspots": [
+          { "nodeId": "target:error", "x": 0, "y": 0, "width": 20, "height": 16 },
+          { "nodeId": "target:camera", "x": 22, "y": 0, "width": 20, "height": 16 },
+          { "nodeId": "target:button", "x": 44, "y": 0, "width": 20, "height": 16 }
+        ]
+      },
+      "nodes": [
+        {
+          "id": "target:error",
+          "kind": "target",
+          "label": "Placement rejected",
+          "description": "Shown when the landing rejects a placement.",
+          "codeLinks": [{ "path": "landing.ts", "symbol": "rejectPlacement" }]
+        },
+        {
+          "id": "target:camera",
+          "kind": "target",
+          "label": "Cut to the street",
+          "description": "Shown when the view cuts to the street.",
+          "codeLinks": [{ "path": "camera.ts", "symbol": "cutToStreet" }]
+        },
+        {
+          "id": "target:button",
+          "kind": "target",
+          "label": "Start assembly",
+          "description": "Shown when the player starts assembly.",
+          "codeLinks": [{ "path": "assembly.ts", "symbol": "start" }]
+        },
+        {
+          "id": "evidence:button-run",
+          "kind": "evidence",
+          "label": "Button run",
+          "description": "The selected test named this button.",
+          "check": {
+            "revision": "moments-v1",
+            "method": "test",
+            "expected": "The button runs.",
+            "observed": "The button ran."
+          }
+        },
+        {
+          "id": "service:gap",
+          "kind": "service",
+          "label": "Uncovered step",
+          "description": "Named by the scan and not by a test receipt."
+        }
+      ],
+      "edges": [
+        {
+          "from": "target:error",
+          "to": "service:gap",
+          "type": "dependsOn",
+          "inferred": true
+        },
+        {
+          "from": "target:button",
+          "to": "evidence:button-run",
+          "type": "supportedBy",
+          "inferred": true
+        }
+      ]
+    }
+  ]
+}
