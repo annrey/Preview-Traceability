@@ -12,6 +12,9 @@ import { clearImpact } from './impact-panel';
 import { renderProjectMap } from './project';
 import { canRunAssembly, currentGraph, detail, nodeButton, ui, viewer } from '../shell';
 import { artifactCardMarkup, disposeSpace, renderSpaceView } from './space';
+import { paintCanvasNotes, renderReading } from './reading-panel';
+import { renderLayerTree } from './layers';
+import { hideRecordedAnchor, showRecordedAnchor } from '../anchor-tip';
 
 export async function renderView() {
   if (!state.bundle) return;
@@ -23,14 +26,18 @@ export async function renderView() {
   ui.scene3D = undefined;
   disposeSpace();
   viewer.className = `canvas-stage mode-${state.mode}`;
-  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', (b as HTMLElement).dataset.mode === state.mode));
+  document.querySelectorAll('[data-dimension]').forEach(b => b.classList.toggle('active', state.boardMode === 'design' && (b as HTMLElement).dataset.dimension === state.dimension));
+  document.querySelectorAll('[data-board]').forEach(b => b.classList.toggle('active', (b as HTMLElement).dataset.board === state.boardMode));
 
   const targets = state.version.nodes.filter(n => n.kind === 'target');
   document.querySelector('#targets')!.innerHTML = state.version.nodes.map(nodeButton).join('');
   document.querySelector('#graph-relationships')!.innerHTML = '';
 
-  const initial = state.version.nodes.some(n => n.id === state.selected) ? state.selected : targets[0]?.id || state.version.nodes[0]?.id || '';
+  const initial = state.holdEmptySelection
+    ? ''
+    : state.version.nodes.some(n => n.id === state.selected) ? state.selected : targets[0]?.id || state.version.nodes[0]?.id || '';
   state.selected = initial;
+  if (!state.version.nodes.some(n => n.id === state.sliceRoot)) state.sliceRoot = state.selected;
 
   const isDemo = state.previewMode === 'assembly-demo' && state.version.capture == null;
   const isArchivedFinding = state.previewMode === 'archived-finding' || state.previewMode === 'portable-review';
@@ -66,7 +73,7 @@ export async function renderView() {
         themeVariables: {
           primaryColor: '#162433',
           primaryTextColor: '#e5edf3',
-          primaryBorderColor: '#67ddc8',
+          primaryBorderColor: '#d7b56a',
           lineColor: '#697e91',
           fontFamily: 'Inter, system-ui, sans-serif',
         },
@@ -121,7 +128,10 @@ export async function renderView() {
       const { mountScene3D } = await import('../scene3d');
       if (gen !== ui.generation) return;
       const mount = document.querySelector<HTMLDivElement>('#scene')!;
-      ui.scene3D = mountScene3D(mount, id => choose(id, true));
+      ui.scene3D = mountScene3D(mount, id => choose(id, true), {
+        onHover: (id, x, y) => showRecordedAnchor(id, x, y),
+        onHoverEnd: () => hideRecordedAnchor(),
+      });
       ui.scene3D?.rebuild(currentGraph(), state.selected, 'none');
     } catch {
       if (gen === ui.generation) {
@@ -132,10 +142,15 @@ export async function renderView() {
 
   if (gen !== ui.generation) return;
   wire();
+  paintCanvasNotes();
+  renderLayerTree();
   if (state.selected) choose(state.selected, false);
   else {
     renderFinding();
-    detail.innerHTML = '<p class="muted">No nodes in this snapshot.</p>';
+    renderReading();
+    detail.innerHTML = state.viewpointNote
+      ? `<p class="warning">${esc(state.viewpointNote)}</p>`
+      : '<p class="muted">No nodes in this snapshot.</p>';
     document.querySelector('#count')!.textContent = '00';
   }
 }

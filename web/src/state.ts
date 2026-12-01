@@ -4,7 +4,7 @@ import type { PathResult } from './path-query';
 import type { CameraPreset } from './scene3d';
 
 export type BundleVersion = Version & { capture?: unknown };
-export type Bundle = { schemaVersion: number; versions: BundleVersion[] };
+export type Bundle = { schemaVersion: number | string; versions: BundleVersion[] };
 export type ViewMode = 'space' | 'html' | 'logic' | 'context' | 'flow' | 'project';
 export type InspectorTab = 'overview' | 'links' | 'finding';
 
@@ -17,18 +17,27 @@ export type InspectorTab = 'overview' | 'links' | 'finding';
 export const state = {
   bundle: undefined as unknown as Bundle,
   bundleSha256: undefined as string | undefined,
+  bundleWritable: false,
   previewMode: null as string | null,
   version: undefined as unknown as BundleVersion,
   selected: '',
   mode: 'space' as ViewMode,
+  dimension: 'space' as 'space' | 'logic',
+  boardMode: 'design' as 'design' | 'prototype' | 'inspect',
   filter: 'all' as GraphFilter,
   pathResult: null as PathResult | null,
-  spaceCompare: '',
+  sliceRoot: '',
+  logicView: null as { x: number; y: number; width: number; height: number } | null,
+  logicBack: null as { x: number; y: number; width: number; height: number } | null,
+  cameraBack: '' as '' | CameraPreset,
+  viewpointNote: '',
+  holdEmptySelection: false,
   compareBase: '',
+  compareBaseObjectId: '',
   canvasTool: 'use' as CanvasTool,
   inspectorOpen: false,
   inspectorTab: 'overview' as InspectorTab,
-  nodesDrawerOpen: false,
+  nodesDrawerOpen: true,
   runtimePopoverOpen: false,
   activeCamPreset: 'hero' as CameraPreset,
 };

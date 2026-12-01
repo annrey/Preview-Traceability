@@ -3,7 +3,7 @@
 // which base snapshot the reviewer picked.
 
 import { esc } from '../inspector.ts';
-import { diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows, type CheckRow, type CodeLinkDiff, type DiffState, type FieldDiff, type LinkDiff } from '../compare.ts';
+import { diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows, compareChapters, type CheckRow, type CodeLinkDiff, type DiffState, type FieldDiff, type LinkDiff } from '../compare.ts';
 import { type Node, type Version } from '../graph.ts';
 
 const STATE_LABEL: Record<DiffState, string> = {
@@ -108,12 +108,18 @@ export function compareMarkup(
     ...evidenceCheckRows(beforeVersion, nodeId),
     ...evidenceCheckRows(afterVersion, nodeId),
   ];
+  const chapters = compareChapters(beforeVersion, afterVersion, nodeId);
+  const chapterMarkup = chapters.length
+    ? `<ol class="compare-chapters">${chapters.map(chapter => `<li><strong>${esc(chapter.title)}</strong><p>${esc(chapter.detail)}</p></li>`).join('')}</ol>`
+    : '<p class="muted">No change that alters the object, its direct links, or their confirmation.</p>';
   return `
     <div class="compare-view">
       <div class="compare-columns">
         ${columnHead(beforeVersion, beforeNode, 'Before')}
         ${columnHead(afterVersion, afterNode, 'After')}
       </div>
+      <h3>What changed, most important first</h3>
+      ${chapterMarkup}
       <h3>Fields</h3>
       ${fieldRowsMarkup(diffNodeFields(beforeNode, afterNode))}
       <h3>Code links</h3>

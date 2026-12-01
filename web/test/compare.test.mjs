@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows } from '../src/compare.ts';
+import { compareChapters, decideCompareBase, diffCodeLinks, diffLinks, diffNodeFields, evidenceCheckRows } from '../src/compare.ts';
 import { checkStripMarkup } from '../src/views/compare-panel.ts';
 
 const target = { id: 'target:start-control', label: 'Start', kind: 'target' };
@@ -159,6 +159,40 @@ test('documentation never masks forward support regardless of edge order', () =>
   }
 });
 
+test('a compare base stays with its object and clears for a different object', () => {
+  const kept = decideCompareBase({
+    compareBase: 'v1',
+    boundObjectId: 'target:start',
+    selectedObjectId: 'target:start',
+    otherSnapshotIds: ['v1', 'v3'],
+  });
+  assert.equal(kept.result, 'applies');
+  assert.equal(kept.compareBase, 'v1');
+  assert.equal(kept.boundObjectId, 'target:start');
+
+  // The new object's id equals the previous snapshot id. Keeping "v1"
+  // would look like the reviewer chose that snapshot for this object.
+  const moved = decideCompareBase({
+    compareBase: 'v1',
+    boundObjectId: 'target:start',
+    selectedObjectId: 'v1',
+    otherSnapshotIds: ['v1', 'v3'],
+  });
+  assert.equal(moved.result, 'clearedForDifferentObject');
+  assert.equal(moved.compareBase, '');
+  assert.equal(moved.boundObjectId, 'v1');
+
+  const sameObjectLostBase = decideCompareBase({
+    compareBase: 'v1',
+    boundObjectId: 'target:start',
+    selectedObjectId: 'target:start',
+    otherSnapshotIds: ['v3'],
+  });
+  assert.equal(sameObjectLostBase.result, 'inactive');
+  assert.equal(sameObjectLostBase.compareBase, '');
+  assert.equal(sameObjectLostBase.boundObjectId, 'target:start');
+});
+
 test('confirmed documentation never hides a candidate support association', () => {
   const evidence = { id: 'evidence:one', label: 'One', kind: 'evidence' };
   const tgt = { id: 'target:x', label: 'X', kind: 'target' };
@@ -170,4 +204,31 @@ test('confirmed documentation never hides a candidate support association', () =
     assert.equal(rows[0].support, 'candidate', 'candidate stays visible as candidate');
     assert.equal(rows[0].relation, 'supportedBy');
   }
+});
+
+test('comparison chapters put a missing object and a confirmation change ahead of a field edit', () => {
+  const beforeNode = { id: 'target:x', label: 'Before', kind: 'target' };
+  const afterNode = { id: 'target:x', label: 'After', kind: 'target' };
+  const service = { id: 'service:one', label: 'One', kind: 'service' };
+  const declared = { from: 'target:x', to: 'service:one', type: 'dependsOn' };
+  const unresolved = { ...declared, confirmation: { state: 'unresolved' } };
+  const present = compareChapters(
+    { id: 'v1', label: 'First', nodes: [beforeNode, service], edges: [declared] },
+    { id: 'v2', label: 'Second', nodes: [afterNode, service], edges: [unresolved] },
+    'target:x',
+  );
+  assert.deepEqual(present.map(chapter => chapter.id), ['confirmation', 'fields']);
+  const missing = compareChapters(
+    { id: 'v1', label: 'First', nodes: [beforeNode], edges: [] },
+    { id: 'v2', label: 'Second', nodes: [], edges: [] },
+    'target:x',
+  );
+  assert.equal(missing[0].id, 'presence');
+  assert.match(missing[0].detail, /original id/);
+  const quiet = compareChapters(
+    { id: 'v1', label: 'First', nodes: [beforeNode], edges: [] },
+    { id: 'v2', label: 'Second', nodes: [{ ...beforeNode }], edges: [] },
+    'target:x',
+  );
+  assert.deepEqual(quiet, []);
 });

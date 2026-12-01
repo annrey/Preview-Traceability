@@ -8,7 +8,9 @@ import { comparePortableMarkup } from './compare-panel';
 import { appendEvent, queueState, readEvents, type QaEvent } from '../qa-events';
 import { esc } from '../inspector';
 import { type Bundle, state } from '../state';
-import { currentRun, findingEditor, setInspectorTab, ui } from '../shell';
+import { viewpointQuery } from '../viewpoint';
+import { canvasNotes, currentRun, findingEditor, setInspectorTab, ui } from '../shell';
+import { paintFindingNotes, previewNotesText } from './reading-panel';
 
 export const findingFields = ['title', 'reproduction', 'expected', 'actual'] as const;
 export type FindingDraft = { input: FindingInput; runId?: string; candidateId?: string; receipt?: RunReceipt };
@@ -52,9 +54,11 @@ export function renderFinding() {
     return;
   }
   const snapshotId = state.version.id;
+  const portableReview = state.previewMode === 'portable-review';
   const run = currentRun();
   const draftKey = JSON.stringify([snapshotId, node.id]);
-  const renderKey = JSON.stringify([draftKey, run?.id]);
+  const noteText = canvasNotes.get(snapshotId)?.get(node.id) ?? '';
+  const renderKey = JSON.stringify([draftKey, run?.id, state.mode, noteText]);
   if (ui.renderedFindingKey === renderKey) {
     setInspectorTab(state.inspectorTab);
     return;
@@ -70,6 +74,7 @@ export function renderFinding() {
   const labels = ['Title', 'Steps to reproduce', 'Expected result', 'Actual result'];
   findingEditor.innerHTML = `<div class="finding-card">
     <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
+    ${portableReview ? '<p class="muted">Reviewing the original from this QA card. Return to the prior workbench to mark or save new findings.</p>' : `<p class="viewpoint-link"><label>Viewpoint <input readonly value="${esc(`${location.origin}${location.pathname}?${viewpointQuery(snapshotId, node.id, state.mode, canvasNotes.get(snapshotId)?.get(node.id) ?? '')}`)}" aria-label="Viewpoint link"></label></p>`}
     <p class="muted">Drafts stay in this page until reload. Nothing is uploaded.</p>
     ${state.previewMode === 'archived-finding' ? '<p class="muted">Viewing byte-verified archived original bundle bytes for a saved finding. This is a readback view, not a replay of the original run.</p>' : ''}
     ${state.bundleSha256 ? '' : '<p class="finding-unbound warning">The bundle digest is unavailable, so this finding cannot be bound to the exact bundle bytes. A reviewer will not be able to verify it was logged against this bundle.</p>'}
@@ -82,13 +87,15 @@ export function renderFinding() {
       <p class="muted runtime-reference-copy">${draft.receipt ? `Draft references frozen receipt ${esc(draft.receipt.runId)} captured at ${esc(draft.receipt.capturedAt)}. Runtime references do not create a development evidence link.` : 'Select a run to freeze its receipt into this draft. Runtime references do not create a development evidence link.'}</p>` : ''}
       <div class="finding-actions">
         <button type="submit">Download finding JSON</button>
-        <button type="button" name="save-workbench">Save to workbench</button>
+        <button type="button" name="save-workbench" ${portableReview ? 'disabled' : ''}>Save to workbench</button>
+        <button type="button" name="collect-notes" ${portableReview ? 'disabled' : ''}>Add preview notes to actual</button>
       </div>
       <section class="portable-reader" aria-label="Open portable QA card">
         <h4>Open portable QA card</h4><label>Import card JSON <input type="file" class="reader-file" accept="application/json,.json"></label>
         <label>Card ID <input class="reader-id" maxlength="64"></label><button type="button" class="reader-open">Open by ID</button>
         <button type="button" class="reader-restore" disabled>Open original context (review only)</button><button type="button" class="reader-export" disabled>Download card JSON (includes both complete bundles)</button><div class="reader-result" role="status"></div>
       </section>
+      <section id="finding-notes"></section>
       <section class="saved-findings" aria-label="Saved findings"></section>
       <p class="finding-status" role="status" aria-live="polite"></p>
     </form>
@@ -177,6 +184,21 @@ export function renderFinding() {
     }
   };
   const saveButton = form.elements.namedItem('save-workbench') as HTMLButtonElement;
+  const collectNotes = form.elements.namedItem('collect-notes') as HTMLButtonElement;
+  collectNotes.onclick = () => {
+    const block = previewNotesText(snapshotId);
+    if (!block) {
+      status.textContent = 'There are no preview notes to add.';
+      return;
+    }
+    const actual = form.elements.namedItem('actual') as HTMLTextAreaElement;
+    if (!actual.value.includes(block)) {
+      actual.value = actual.value.trim() ? `${actual.value.trim()}\n${block}` : block;
+      draft.input.actual = actual.value;
+    }
+    status.textContent = 'Preview notes were added to the actual result. They stay on the preview.';
+  };
+  paintFindingNotes();
   const savedSection = findingEditor.querySelector<HTMLElement>('.saved-findings')!;
   const reader = findingEditor.querySelector<HTMLElement>('.portable-reader')!;
   const readerFile = reader.querySelector<HTMLInputElement>('.reader-file')!;
@@ -417,7 +439,7 @@ export function renderFinding() {
       savedSection.innerHTML = '<p class="muted">The workbench store is unreachable — findings cannot be saved or reloaded right now.</p>';
     }
   };
-  void renderSaved();
+  if (!portableReview) void renderSaved();
   saveButton.onclick = async () => {
     status.textContent = '';
     let findingJson: string;

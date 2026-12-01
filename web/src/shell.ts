@@ -1,5 +1,5 @@
 import { type AssemblyRun, type Cell, isAssemblySnapshot } from './assembly';
-import { type Node, nodeCaption, nodeColor } from './graph';
+import { type Node, anchorHint, nodeCaption, nodeColor } from './graph';
 import { esc } from './inspector';
 import { pathGraph } from './path-query';
 import { type Scene3DController } from './scene3d';
@@ -27,12 +27,30 @@ export const ui = {
 // undefined = follow the viewport-height default; keeps the user's choice across overlay rebuilds
 
 export const canvasPins = new Map<string, Set<string>>();
+export const canvasNotes = new Map<string, Map<string, string>>();
 export const pinned = (id: string) => canvasPins.get(state.version.id)?.has(id) ?? false;
+
+export function notesFor(snapshotId: string): Map<string, string> {
+  let notes = canvasNotes.get(snapshotId);
+  if (!notes) {
+    notes = new Map();
+    canvasNotes.set(snapshotId, notes);
+  }
+  return notes;
+}
+
+export function collectedNotes(snapshotId: string): { objectId: string; text: string }[] {
+  return [...(canvasNotes.get(snapshotId)?.entries() ?? [])]
+    .map(([objectId, text]) => ({ objectId, text }))
+    .sort((a, b) => (a.objectId < b.objectId ? -1 : a.objectId > b.objectId ? 1 : 0));
+}
 
 export const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
   <div class="studio-shell">
     <main id="viewer" class="canvas-stage" aria-label="Workspace canvas"></main>
+    <aside id="reading-strip" class="reading-strip" aria-label="Reading of the selected object" hidden></aside>
+    <div id="anchor-tip" class="anchor-tip" role="tooltip" hidden></div>
 
     <div class="hud-layer" aria-label="Workspace controls">
       <div class="hud-pill hud-top-left">
@@ -46,12 +64,26 @@ app.innerHTML = `
       </div>
 
       <nav class="hud-pill hud-top-center" aria-label="Preview format">
-        <button type="button" data-mode="space" class="active">3D Space</button>
-        <button type="button" data-mode="html">Preview</button>
-        <button type="button" data-mode="logic">2D Logic</button>
-        <button type="button" data-mode="context">3D Context</button>
-        <button type="button" data-mode="flow">Flow</button>
-        <button type="button" data-mode="project">Project Map</button>
+        <div class="dock-group" role="group" aria-label="Graph dimension">
+          <button type="button" data-dimension="space" class="active">3D</button>
+          <button type="button" data-dimension="logic">2D</button>
+        </div>
+        <span class="hud-sep" aria-hidden="true"></span>
+        <div class="dock-group" role="group" aria-label="Board mode">
+          <button type="button" data-board="design" class="active">Design</button>
+          <button type="button" data-board="prototype">Prototype</button>
+          <button type="button" data-board="inspect">Inspect</button>
+        </div>
+        <span class="hud-sep" aria-hidden="true"></span>
+        <label class="snapshot-picker">
+          <span class="sr-only">More views</span>
+          <select id="more-view" aria-label="More views">
+            <option value="">More</option>
+            <option value="context">3D Context</option>
+            <option value="flow">Flow</option>
+            <option value="project">Project Map</option>
+          </select>
+        </label>
       </nav>
 
       <div class="hud-pill hud-top-right">
@@ -72,11 +104,14 @@ app.innerHTML = `
 
     <section id="runtime-popover" class="runtime-observations runtime-popover" aria-label="Runtime observations" aria-live="polite" hidden></section>
 
-    <section id="nodes-drawer" class="floating-drawer nodes-drawer" aria-label="Nodes and relationships" hidden>
+    <section id="nodes-drawer" class="floating-drawer nodes-drawer" aria-label="Layers">
       <div class="drawer-head">
-        <span class="eyebrow">Snapshot index</span>
+        <span class="eyebrow">Layers</span>
         <button type="button" id="close-nodes" class="icon-btn" aria-label="Close nodes panel">×</button>
       </div>
+      <label class="layer-find">Find
+        <input id="layer-find" type="search" aria-label="Find an object in this snapshot" placeholder="Name or id">
+      </label>
       <div class="drawer-scroll">
         <div id="targets" class="target-list" aria-label="Accessible graph node selection"></div>
         <div id="graph-relationships"></div>
@@ -163,7 +198,7 @@ export function setRuntimePopoverOpen(open: boolean) {
 toggleInspectorBtn.onclick = () => setInspectorOpen(!state.inspectorOpen);
 export const cellsText = (cells: readonly Cell[]) => cells.map(([x, y]) => `[${x}, ${y}]`).join(', ');
 
-export const nodeButton = (node: Node) => `<button type="button" data-node="${esc(node.id)}" title="${esc(node.kind)}"><i class="dot" style="background:${nodeColor(node)}"></i><span class="node-btn-label">${esc(nodeCaption(node))}</span><span class="node-btn-kind">${esc(node.kind)}</span></button>`;
+export const nodeButton = (node: Node) => `<button type="button" data-node="${esc(node.id)}" aria-label="${esc(node.kind)}: ${esc(nodeCaption(node))}. ${esc(anchorHint(node))}"><i class="dot" style="background:${nodeColor(node)}"></i><span class="node-btn-label">${esc(nodeCaption(node))}</span><span class="node-btn-kind">${esc(node.kind)}</span></button>`;
 
 export function nodeFor(index: number) {
   const ids = ['target:hero', 'target:cta', 'target:flow-review'];
@@ -172,7 +207,7 @@ export function nodeFor(index: number) {
 
 
 export const layers = ['Surface', 'Logic & architecture', 'Provenance & evidence'];
-export const currentGraph = () => pathGraph(state.version, state.selected, state.filter, state.pathResult);
+export const currentGraph = () => pathGraph(state.version, state.sliceRoot || state.selected, state.filter, state.pathResult);
 
 // The stored result feeds one shared state; whichever view is mounted
 // consumes it — a late response re-renders the open view instead of

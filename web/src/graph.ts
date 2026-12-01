@@ -22,10 +22,10 @@ export const isRecord = (node:Node) => ['evidence','session','agent','action'].i
 export const edgeGroup = (edge:Edge) => logic.has(edge.type) ? 'logic' : provenance.has(edge.type) ? 'evidence' : 'other';
 export const group = (node:Node) => isRecord(node) ? 2 : ['target','component'].includes(node.kind) ? 0 : 1;
 export const nodeColor = (node:Node) => node.status === 'missing' ? '#ea786f' : ({
-  target:'#67ddc8', decision:'#9b94ff', component:'#87afff', service:'#74c2ef', data:'#aaa3e8',
-  evidence:'#f4bb6d', session:'#f5d47c', agent:'#ed9bb6', action:'#f49d77',
+  target:'#c4a15a', decision:'#8aa0b5', component:'#9bb8a4', service:'#7f9a8c', data:'#b7a48a',
+  evidence:'#e0a15a', session:'#d7c4a2', agent:'#c4957a', action:'#d08a62',
 } as Record<string,string>)[node.kind] ?? '#9cafbf';
-export const edgeColor = (edge:Edge) => edgeGroup(edge) === 'logic' ? '#76c7ee' : edgeGroup(edge) === 'evidence' ? '#eed093' : '#9cafbf';
+export const edgeColor = (edge:Edge) => edgeGroup(edge) === 'logic' ? '#8faf98' : edgeGroup(edge) === 'evidence' ? '#d4b483' : '#a89880';
 export const isInferredEdge = (edge:Edge) => edge.inferred === true;
 // Lifecycle of a link. `inferred` marks the link's origin (importer-asserted);
 // `confirmation` is the review state set later and overrides it.
@@ -44,6 +44,20 @@ export function sourceLabel(node:Pick<Node,'source'>):string|undefined{
   if(trimmed&&[...trimmed].length<=256)return trimmed;
 }
 export const hasLocator=(node:Pick<Node,'source'|'codeLinks'>)=>sourceLabel(node)!==undefined||!!node.codeLinks?.length;
+
+// Hover text for a recorded locator. It names only what the bundle already
+// stores. It does not open a file and it is not a confirmed call.
+export function anchorHint(node:Pick<Node,'source'|'codeLinks'>):string{
+  const links=(node.codeLinks??[]).filter(link=>link.path.trim()&&link.symbol.trim()).slice(0,3);
+  if(links.length){
+    const shown=links.map(link=>`${link.path} :: ${link.symbol}`).join('; ');
+    const extra=(node.codeLinks?.length??0)-links.length;
+    return `Recorded anchor, not a confirmed call: ${shown}${extra>0?` (+${extra} more)`:''}`;
+  }
+  const source=sourceLabel(node);
+  if(source)return `Recorded source label, not a confirmed call: ${source}`;
+  return 'No source anchor recorded';
+}
 
 // Key order in an adapter's pluginData/codeLinks is not meaningful — compare
 // canonically so a reorder alone is not a change.

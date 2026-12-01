@@ -1,10 +1,10 @@
 # Classified Logic and Development Graph
 
-Preview-Traceability is a workbench for debugging Codex-assisted development. The source of a defect might be the interface, a rule, a service it calls, or an action that changed it. The graph preserves these distinctions. Persistent annotations and real agent ingestion remain out of scope.
+Preview-Traceability is a workbench for debugging Codex-assisted development. The source of a defect might be the interface, a rule, a service it calls, or an action that changed it. The graph preserves these distinctions. Persistent annotations and real agent ingestion remain out of scope. The operation gap with Penpot is recorded in [penpot-gap.md](penpot-gap.md).
 
 ## What the views share
 
-The 2D Logic Map and 3D Space use the same versioned nodes and typed edges. Select an object in the preview and follow its local neighborhood. Use 2D for reading and navigation, and the 3D space for inspecting how categories connect: it is the default view, a force-directed layout with the mapped prototype kept as a floating overlay so a reviewer can point at the artifact and follow the same object into the graph. The category of a node is separate from the meaning of each edge. For example, a service can be a dependency and also have its own development evidence.
+The workbench opens on 3D Space, the way a 3D force graph opens in three dimensions and can be switched to a flat drawing. The **3D** and **2D** controls keep the same snapshot and object id. 2D Logic is the flat reading of that object: three columns, direct links, and the numbered reading. 3D Space is the force-directed layout with the mapped prototype kept as a floating overlay. A click selects that object. Focus moves the view, and Expand is what recenters the neighborhood. The category of a node is separate from the meaning of each edge. For example, a service can be a dependency and also have its own development evidence.
 
 An edge can carry an optional `inferred` flag for relationships asserted by an importer rather than confirmed by a reviewer. Inferred edges render dashed and lower-contrast in every graph view and are labeled `inferred` in the relationship list. The 3D space can also overlay a second snapshot: added, changed, and removed objects are marked (removed objects appear as wireframe ghosts), and a walkthrough flies the camera through each change in order.
 

@@ -2,13 +2,22 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { candidates, diffVersions, edgeState, edgeStateLabel, hasLocator, isInferredEdge, isUnconfirmedEdge, nodeCaption, neighborhood, sourceLabel, trace } from '../src/graph.ts';
+import { anchorHint, candidates, diffVersions, edgeState, edgeStateLabel, hasLocator, isInferredEdge, isUnconfirmedEdge, nodeCaption, neighborhood, sourceLabel, trace } from '../src/graph.ts';
 
 const demo = JSON.parse(readFileSync(new URL('../../examples/demo.bundle.json', import.meta.url), 'utf8'));
 const version = demo.versions.find(({id}) => id === 'v2');
 const cta = 'target:cta';
 const action = 'action:validate-before-confirm';
 const service = 'service:placement';
+
+test('hover names a recorded anchor and does not invent one', () => {
+  const recorded = anchorHint({ codeLinks: [{ path: 'src/launcher.ts', symbol: 'startInstance' }] });
+  assert.equal(recorded, 'Recorded anchor, not a confirmed call: src/launcher.ts :: startInstance');
+  assert.equal(anchorHint({ source: 'src/pricing.rs :: price' }), 'Recorded source label, not a confirmed call: src/pricing.rs :: price');
+  assert.equal(anchorHint({}), 'No source anchor recorded');
+  assert.equal(anchorHint({ codeLinks: [] }), 'No source anchor recorded');
+  assert(!anchorHint({ codeLinks: [{ path: 'src/a.ts', symbol: 'open' }, { path: 'src/b.ts', symbol: 'close' }, { path: 'src/c.ts', symbol: 'wait' }, { path: 'src/d.ts', symbol: 'stop' }] }).includes('src/d.ts'));
+});
 
 test('logical dependencies do not pull in development evidence', () => {
   const logical = trace(version.edges, cta, 'logic');

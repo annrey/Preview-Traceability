@@ -1,24 +1,32 @@
 # Preview-Traceability
 
-Determine why it is here, when it was modified, and the basis for that change.
+Une planche de revue en 3D. On y sélectionne un objet, et le même identifiant reste quand on passe en 2D.
 
-Preview-Traceability is a local workbench for reviewing design decisions. Select an element in an HTML preview or a Mermaid diagram to inspect its rules, revision history, and supporting evidence. Switch to the Three.js view to see how those layers connect, or start from a record to find which elements it affects.
+Determine why it is here, when it was modified, and the basis for that change. The board opens in **3D**. **2D** is the flat reading of that same object. Frontend composition and backend logic stay in separate groups. A note is not a confirmed code link.
 
-The first demo is a synthetic auto-assembly prototype. It contains no real conversations, external logs, account credentials, or personal data.
+La première démo est un prototype synthétique d'assemblage. Pas de vraies conversations, pas de journaux externes, pas d'identifiants, pas de données personnelles.
 
-## Highlights
+## Features · Fonctions
 
-- **Full-screen canvas, floating HUD.** The preview fills the viewport; the view switcher, snapshot controls, node and relationship drawers, and a bottom tool dock float above it. The Inspector is a collapsible overlay, not a fixed sidebar.
-- **One graph, two readings.** The 2D Logic Map favors fast scanning and keyboard access; the 3D Context reads depth — Surface up front (+Z), Logic & architecture mid-plane, Provenance & evidence receding (−Z) — as thin schematic cards. Both render the same bounded neighborhood slice (2 hops, ≤ 15 nodes / ≤ 24 edges) around the selected object.
-- **Explicit relationships only.** Solid edges are declared dependencies; dashed edges are development evidence. A `missing` marker is a declared gap, never an inference.
-- **Agent-ready handoff.** Findings export as anchored JSON that `review` resolves to a snapshot, object, and linked record IDs for Codex or OpenCode.
-- **Rust-backed queries.** Project Map search and `index` share one snapshot index; `inspect`, `impact`, and `/api/impact` answer directly from the bundle — structural dependents are reported apart from evidence.
+- **3D d'abord, 2D à côté.** The opening view is 3D Space. The product prototype starts folded so the spheres stay reachable; expand it from its header. The **3D / 2D** switch keeps the snapshot and the object id. Design, Prototype, and Inspect are modes of that board. 3D Context, Flow, and Project Map stay under More.
+- **Liste à gauche, même sélection.** Frontend and Backend logic are two groups. Choosing a row selects that object and brings it into the current drawing. Clicking the drawing selects the same row.
+- **Inspect en deux groupes.** Frontend shows composition only when spacing, color, or assets were recorded. Backend logic shows links, whether each link is confirmed, and source anchors. An inferred link is not a measured layout.
+- **Notes qui restent.** Mark leaves a note on the preview. It is kept in the browser and, when the Rust server is running, in `~/.preview-traceability/board.json`. The viewpoint link can carry that note. Opening it adopts the text only when that object has no saved note. A missing id does not receive it. Checking an annotation task means it was handled. That check does not confirm a code link.
+- **Survol.** Hover on the preview, the logic map, or a 3D sprite names a stored `codeLinks` or `source` label. If neither is recorded, the tip says no source anchor is recorded. The tip does not open a file, select the object, or confirm a link.
+- **Un objet, une lecture.** The reading beside the view names the object, its direct dependency, and its records. A further hop is not written as a direct link. Unconfirmed links are labeled.
+- **Focus, Expand, Back.** A click only selects. Focus frames or flies to the object. Expand recenters the neighborhood. Back restores the previous frame.
+- **Viewpoint.** The finding tab shows a link with `snapshot`, `object`, `mode`, and the saved note when one exists. A missing id is reported and is not attached to a nearby object. The note on that link is not a confirmed link.
 
-| Preview canvas + Inspector | 2D Logic Map | 3D Context |
-|---|---|---|
-| ![The synthetic assembly prototype on the full-screen canvas, with the floating Inspector listing the selected service's supporting evidence](docs/images/workbench-preview.png) | ![The 2D Logic Map: three columns — Surface, Logic & architecture, Provenance & evidence — with solid dependency edges and dashed evidence edges around the selected node](docs/images/logic-map-2d.png) | ![The 3D Context: the same neighborhood as thin schematic cards on Z-depth planes, surface in front and provenance receding](docs/images/context-3d.png) |
+## Utilisation · How to use
 
-## Run locally
+1. Ouvrir le tableau. It opens on 3D. Select a sphere or a control on the prototype. The left list and Details follow that id.
+2. Passer en **2D**. The three columns show the same object. **Focus** cadre la carte. **Back** revient au plan large. **Expand** recentre le voisinage.
+3. Lire **Inspect**. Frontend et Backend logic sont séparés. An unconfirmed link stays unconfirmed.
+4. **Mark** un objet et écrire une note. Recharger la page: la note est encore dans Annotation tasks. Cocher la tâche ne crée pas de lien de code confirmé.
+5. Copier le lien Viewpoint et le rouvrir. Le même snapshot, le même objet, le même mode et la note reviennent. Si l'id n'existe pas, la page le dit, et la note n'est pas posée sur un autre objet.
+6. **Prototype** montre la planche du produit. **Design** revient au graphe 3D ou 2D déjà choisi.
+
+## Run locally · Lancer en local
 
 Requires Node.js 22.12+ or a supported newer LTS release, and stable Rust.
 
@@ -28,20 +36,33 @@ npm --prefix web run build
 cargo run --locked
 ```
 
-Open the address printed in the terminal. The Rust server listens on loopback and serves the built frontend and `GET /api/bundle`. For the bundled demo without Rust, use `npm --prefix web run dev`.
+Open the address printed in the terminal. The Rust server listens on loopback and serves the built frontend and `GET /api/bundle`. For the bundled demo without Rust, use `npm --prefix web run dev`. Notes then stay in the browser only. With the Rust server they also stay in `~/.preview-traceability/board.json`.
+
+## Build a local portable package
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
+cargo build --release --locked
+scripts/package-portable.sh
+```
+
+The script prints a `target/portable/preview-provenance-<version>-<platform>` directory. Copy that directory outside the checkout and run its `preview-provenance` binary; it expects `web/dist` and `examples/demo.bundle.json` beside the executable and fails closed if the frontend assets are missing. This is a local portable package, not yet a signed or tagged release.
 
 ## Try the trace
 
-1. In v2, use **Auto-assemble**, open **Inspect Logic**, and select the button to inspect the original request and revision record.
-2. Open **Revision Record** to see which two objects it affects.
-3. Reselect the button and switch to v1 to see its earlier label, **Start Assembly**.
-4. Select **Assembly Workbench** to see an explicit evidence gap. The 3D view does not fill in missing facts.
+1. En v2, utiliser **Auto-assemble**, puis sélectionner le bouton. The reading names its direct links. Unconfirmed links stay labeled as unconfirmed.
+2. Ouvrir **Revision Record** pour voir quels objets il touche.
+3. Resélectionner le bouton et passer à v1. The stable object id keeps the selection. The earlier label reads **Start Assembly**.
+4. Sélectionner **Assembly Workbench**. The viewer reports a declared evidence gap. It does not fill in missing facts.
+5. Basculer **2D**, puis revenir en **3D**. The same id is still selected.
 
 ## Repository layout
 
 - `web/`: TypeScript, Vite, Mermaid, and Three.js frontend.
 - `src/`: Rust/Axum bundle validation and HTTP server.
 - `examples/demo.bundle.json`: two synthetic design snapshots linked by stable object IDs.
+- [Where the review path still differs from Penpot](docs/penpot-gap.md)
 - [RPD: product scope, acceptance gates, and optional hook policy](docs/rpd.md)
 - [Product requirements and decision history](docs/requirements-and-decisions.md)
 - [Product specification](docs/product-spec.md)
@@ -50,7 +71,7 @@ Open the address printed in the terminal. The Rust server listens on loopback an
 - [Local small-model candidate mapping](docs/local-model-candidate-mapping.md)
 - [Agent integration proposal](docs/agent-integration.md)
 
-The current `schemaVersion: 1` groups nodes and edges by design snapshot. IDs persist across revisions; snapshot and node IDs must be nonblank and at most 128 Unicode characters, and edge endpoints must exist within the same snapshot. Optional node `description` and `content` fields must be strings or null. Nodes may also carry controlled channels — `pluginData` (namespaced adapter key/value pairs) and `codeLinks` (structured `path`/`symbol` source anchors) — shown in the Inspector but never echoed into review output or findings; edges may carry an `inferred` origin flag plus a `confirmation` lifecycle (`confirmed`/`unresolved`/`stale`). The server validates structure, not the truth of the evidence. Local one-shot agent transcripts are imported with `preview-provenance import codex|opencode|claudecode|devin` (see [agent integration](docs/agent-integration.md)); live ingestion is not implemented.
+The canonical bundle `schemaVersion` is release semver `"1.0.0"`; legacy integer `schemaVersion: 1` remains readable and `migrate` rewrites it to the canonical spelling without semantic changes. The bundle groups nodes and edges by design snapshot. IDs persist across revisions; snapshot and node IDs must be nonblank and at most 128 Unicode characters, and edge endpoints must exist within the same snapshot. Optional node `description` and `content` fields must be strings or null. Nodes may also carry controlled channels — `pluginData` (namespaced adapter key/value pairs) and `codeLinks` (structured `path`/`symbol` source anchors) — shown in the Inspector but never echoed into review output or findings; edges may carry an `inferred` origin flag plus a `confirmation` lifecycle (`confirmed`/`unresolved`/`stale`). The server validates structure, not the truth of the evidence. Local one-shot agent transcripts are imported with `preview-provenance import codex|opencode|claudecode|devin` (see [agent integration](docs/agent-integration.md)); live ingestion is not implemented.
 
 ## Sample bundles
 
@@ -59,6 +80,7 @@ Every sample is synthetic: no real conversations, credentials, logs, or app code
 | File | What it demonstrates |
 |---|---|
 | `examples/demo.bundle.json` | The built-in demo — two snapshots (v1/v2) of the auto-assembly prototype linked by stable object IDs, with decisions, evidence, and the only runnable synthetic assembly (**Use** tool, v2). |
+| `examples/ground-gap.bundle.json` | A synthetic landing gap. No run receipt. The reading says the cause is unknown, and the ground link stays unconfirmed. |
 | `examples/existing.bundle.json` | Reviewing an existing project: one order-review snapshot with a declared `missing` evidence gap, inspected without executing the original app. |
 | `examples/captured-orders.bundle.json` + `examples/captured-orders.logic.mjs` | A captured PNG frame whose two same-label **Review** hotspots are disambiguated by `contextLabel`; the `.mjs` file is the implementation the service nodes cite and is never loaded. |
 | `examples/demo.finding.json` | A finding export anchored to `v2` / `target:cta`; hand it to `review` to resolve the anchor. |
@@ -98,8 +120,8 @@ Browse the selected snapshot in **Project Map** or query it with `cargo run --lo
 ## Review new and existing software
 
 - **New feature:** use the built-in auto-assembly prototype, then open Inspect Logic to explain the observed result.
-- **Existing project:** serve a user-selected bundle to review mapped objects and evidence without executing the original app. Try the synthetic [captured-orders bundle](examples/captured-orders.bundle.json) to inspect two same-label controls with distinct review context and explicitly mapped image hotspots.
-- **CLI:** all command output uses the versioned JSON envelope in [the CLI contract](docs/cli-contract.md); use `validate <bundle.json>`, `inspect <bundle.json> <version-id> <object-id>`, `scan <source-dir> [snapshot-id]` (drafts a bundle of unconfirmed candidates from a TS/JS tree), `cache-candidate-model` then `map-candidates` (ranks unconfirmed artifact-to-source candidates with a cached local embedding model; generation is offline; `--out` plus `--format summary` separates the full draft bundle from a compact candidate table), `confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)` (promotes unconfirmed links to confirmed), `check-mapping-proof` (verifies exactly one provenance-bearing confirmed symptom-to-source candidate and optional digest-bound finding), `record-candidate-decision` (appends accepted/rejected candidate judgments to a local structured ledger without mutating the bundle), or `serve [bundle.json]` after `cargo run --locked --`.
+- **Existing project:** serve a user-selected bundle to review mapped objects and evidence without executing the original app. Try the synthetic [captured-orders bundle](examples/captured-orders.bundle.json) to inspect two same-label controls with distinct review context and explicitly mapped image hotspots. To keep a TypeScript or JavaScript tree in one local bundle, save the first `scan` and append the next pass with `scan <source-dir> <new-snapshot-id> --into <bundle.json>`. A confirmed edge is copied only when the same endpoints and type are still present. The earlier snapshot is not rewritten, a new edge stays unconfirmed, and a finding stays bound to the bundle bytes it was saved against. While `serve <bundle.json>` is open, an unconfirmed link can be confirmed from its row. That writes the same file. The built-in demo has no such button.
+- **CLI:** all command output uses the versioned JSON envelope in [the CLI contract](docs/cli-contract.md); use `validate <bundle.json> [--source-root <dir>] [--source-revision <rev>]` (reports schema status and unchecked/resolved/stale/missing/invalid source-reference coverage), `migrate <input-bundle.json> <output-bundle.json>` (rewrites a legacy integer-1 bundle to canonical semver without overwriting), `inspect <bundle.json> <version-id> <object-id>`, `scan <source-dir> [snapshot-id] [--into <bundle.json>]` (drafts unconfirmed candidates from a TS/JS tree, or appends the next snapshot to an existing bundle), `cache-candidate-model` then `map-candidates` (ranks unconfirmed artifact-to-source candidates with a cached local embedding model; generation is offline; `--out` plus `--format summary` separates the full draft bundle from a compact candidate table), `confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)` (promotes unconfirmed links to confirmed), `check-mapping-proof` (verifies exactly one provenance-bearing confirmed symptom-to-source candidate and optional digest-bound finding), `record-candidate-decision` (appends accepted/rejected candidate judgments to a local structured ledger without mutating the bundle), or `serve [bundle.json]` after `cargo run --locked --`.
 - **Agent workflow:** use the [opt-in review skill](skills/preview-traceability/SKILL.md) and [review guide](docs/review-workflow.md) with a selected bundle. They do not launch an agent or scan session directories.
 
 Only the built-in demo can run the synthetic assembly. An explicitly supplied bundle is read-only, even if it uses the same snapshot and object IDs. The CLI imports user-selected agent exports.
@@ -115,7 +137,7 @@ Rust validates inputs and reports what was linked. The Skill tells Codex or Open
 ```mermaid
 flowchart LR
     bundle["bundle.json · snapshots, nodes, edges, captures"] --> server["Rust server · validates, indexes, serves"]
-    server --> web["Canvas workbench · Preview / 2D Logic / 3D Context"]
+    server --> web["Canvas · 3D / 2D, Design / Prototype / Inspect"]
     web --> finding["finding.json · anchored report"]
     finding --> review["review CLI · resolves anchor + linked record IDs"]
     review --> agent["Codex / OpenCode · judges the evidence"]

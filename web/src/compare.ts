@@ -168,3 +168,85 @@ export function counterpartIn(versions: Version[], nodeId: string, versionId: st
   return { node: version.nodes.find(n => n.id === nodeId), version };
 }
 
+export type CompareBaseDecision =
+  | { result: 'applies'; compareBase: string; boundObjectId: string }
+  | { result: 'clearedForDifferentObject'; compareBase: ''; boundObjectId: string }
+  | { result: 'inactive'; compareBase: ''; boundObjectId: string };
+
+// The inspector compare control is about one object. A base chosen for
+// that object must not stay selected after the reviewer picks another
+// object, even when the new object id is the previous snapshot id.
+export function decideCompareBase(input: {
+  compareBase: string;
+  boundObjectId: string;
+  selectedObjectId: string;
+  otherSnapshotIds: readonly string[];
+}): CompareBaseDecision {
+  if (input.boundObjectId !== input.selectedObjectId) {
+    return { result: 'clearedForDifferentObject', compareBase: '', boundObjectId: input.selectedObjectId };
+  }
+  if (input.compareBase !== '' && input.otherSnapshotIds.includes(input.compareBase)) {
+    return { result: 'applies', compareBase: input.compareBase, boundObjectId: input.selectedObjectId };
+  }
+  return { result: 'inactive', compareBase: '', boundObjectId: input.selectedObjectId };
+}
+
+export type CompareChapter = {
+  id: 'presence' | 'confirmation' | 'links' | 'fields' | 'anchors';
+  title: string;
+  detail: string;
+};
+
+// Chapters are ordered by what would change a reviewer's judgment first:
+// the object missing, then a confirmation change, then links appearing or
+// disappearing, then recorded fields, then source anchors. An unchanged
+// field is not a chapter.
+export function compareChapters(before: Version, after: Version, nodeId: string): CompareChapter[] {
+  const beforeNode = before.nodes.find(node => node.id === nodeId);
+  const afterNode = after.nodes.find(node => node.id === nodeId);
+  const chapters: CompareChapter[] = [];
+  if (!beforeNode || !afterNode) {
+    chapters.push({
+      id: 'presence',
+      title: 'The object is not in both snapshots',
+      detail: !afterNode
+        ? `It is absent from ${after.label}. The selection stays on the original id.`
+        : `It is absent from ${before.label}. Nothing is matched by label.`,
+    });
+  }
+  const links = diffLinks(before, after, nodeId);
+  const confirmation = links.filter(link => link.state === 'changed');
+  const membership = links.filter(link => link.state === 'added' || link.state === 'removed');
+  if (confirmation.length) {
+    chapters.push({
+      id: 'confirmation',
+      title: 'A link’s confirmation changed',
+      detail: `${confirmation.length} direct ${confirmation.length === 1 ? 'link' : 'links'} changed confirmation. An unconfirmed link is not proof.`,
+    });
+  }
+  if (membership.length) {
+    chapters.push({
+      id: 'links',
+      title: 'Direct links were added or removed',
+      detail: `${membership.length} direct ${membership.length === 1 ? 'link was' : 'links were'} added or removed.`,
+    });
+  }
+  const fields = diffNodeFields(beforeNode, afterNode).filter(row => row.state !== 'unchanged');
+  if (fields.length) {
+    chapters.push({
+      id: 'fields',
+      title: 'Recorded fields differ',
+      detail: fields.map(row => row.field).join(', '),
+    });
+  }
+  const anchors = diffCodeLinks(beforeNode, afterNode).filter(row => row.state !== 'unchanged');
+  if (anchors.length) {
+    chapters.push({
+      id: 'anchors',
+      title: 'Source anchors differ',
+      detail: `${anchors.length} source ${anchors.length === 1 ? 'anchor' : 'anchors'} ${anchors.length === 1 ? 'was' : 'were'} added or removed.`,
+    });
+  }
+  return chapters;
+}
+

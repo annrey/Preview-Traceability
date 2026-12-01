@@ -23,6 +23,8 @@ export type SpaceOptions = {
   selected: string;
   diff: SpaceDiff;
   onSelect: (id: string) => void;
+  onHover?: (id: string, x: number, y: number) => void;
+  onHoverEnd?: () => void;
 };
 
 export type SpaceHandle = {
@@ -31,6 +33,7 @@ export type SpaceHandle = {
   /** Fly the camera to a node and return its current position, or null. */
   flyTo: (id: string) => void;
   positionOf: (id: string) => { x: number; y: number; z: number } | null;
+  select: (id: string) => void;
   dispose: () => void;
 };
 
@@ -56,12 +59,12 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   const THREE = await import('three');
   const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
 
+  const field = '#090d14';
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#e9edf4');
-  scene.fog = new THREE.Fog('#e9edf4', 26, 85);
+  scene.fog = new THREE.Fog(field, 28, 92);
   const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 220);
   camera.position.set(0, 7, 20);
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   mount.append(renderer.domElement);
   renderer.domElement.setAttribute('aria-label', 'Force-directed 3D logic space');
@@ -78,6 +81,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   let selectedId = '', diff: SpaceDiff = null, frameCount = 0, wasSettled = false;
   let fly: { id: string; dir: Vec3; t: number } | null = null;
   let onSelect = options.onSelect;
+  let onHover = options.onHover;
+  let onHoverEnd = options.onHoverEnd;
 
   // Gently arched tube between endpoints — the "glowing conduit" look.
   const edgeCurve = (l: { a: SimNode; b: SimNode }) => {
@@ -95,9 +100,11 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     const ctx = canvas.getContext('2d')!;
     ctx.font = '32px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const width = Math.min(630, ctx.measureText(text).width + 30);
-    ctx.fillStyle = 'rgba(255,255,255,.85)';
-    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect((640 - width) / 2, 18, width, 60, 16); ctx.fill(); }
-    else ctx.fillRect((640 - width) / 2, 18, width, 60);
+    ctx.fillStyle = 'rgba(9,13,20,.82)';
+    ctx.strokeStyle = 'rgba(230,238,247,.22)';
+    ctx.lineWidth = 2;
+    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect((640 - width) / 2, 18, width, 60, 2); ctx.fill(); ctx.stroke(); }
+    else { ctx.fillRect((640 - width) / 2, 18, width, 60); ctx.strokeRect((640 - width) / 2, 18, width, 60); }
     ctx.fillStyle = color; ctx.fillText(text, 320, 48, 610);
     const texture = new THREE.CanvasTexture(canvas);
     const mat = new THREE.SpriteMaterial({ map: texture, depthTest: false });
@@ -141,8 +148,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
 
   // Atmosphere: soft studio lighting plus a slow-drifting particle field.
   function buildAtmosphere() {
-    scene.add(new THREE.AmbientLight('#ffffff', 1.15));
-    const key = new THREE.DirectionalLight('#ffffff', 1.4); key.position.set(8, 14, 6); scene.add(key);
+    scene.add(new THREE.AmbientLight('#d5e4f2', 0.55));
+    const key = new THREE.DirectionalLight('#f4fbff', 1.15); key.position.set(8, 14, 6); scene.add(key);
     const fill = new THREE.DirectionalLight('#cdd9ff', 0.55); fill.position.set(-10, -4, -8); scene.add(fill);
     const dotCanvas = document.createElement('canvas'); dotCanvas.width = dotCanvas.height = 64;
     const dctx = dotCanvas.getContext('2d')!;
@@ -151,7 +158,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     dctx.fillStyle = grad; dctx.fillRect(0, 0, 64, 64);
     const dotTexture = new THREE.CanvasTexture(dotCanvas);
     const pcount = 420, ppos = new Float32Array(pcount * 3), pcol = new Float32Array(pcount * 3);
-    const palette = ['#57cfae', '#8f86ec', '#5fb2e8', '#e8a95c', '#e287a6', '#ffffff'].map(c => new THREE.Color(c));
+    const palette = ['#d7b56a', '#8faf98', '#8aa0b5', '#e0a15a', '#c4a15a', '#f3ecdf'].map(c => new THREE.Color(c));
     for (let i = 0; i < pcount; i++) {
       const a = seed('p' + i) * Math.PI * 2, b = Math.acos(2 * seed('p' + i + ':b') - 1), r = 11 + seed('p' + i + ':r') * 40;
       ppos.set([r * Math.sin(b) * Math.cos(a), r * Math.sin(b) * Math.sin(a) * 0.55, r * Math.cos(b)], i * 3);
@@ -161,7 +168,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     const pgeo = new THREE.BufferGeometry();
     pgeo.setAttribute('position', new THREE.BufferAttribute(ppos, 3));
     pgeo.setAttribute('color', new THREE.BufferAttribute(pcol, 3));
-    const pmat = new THREE.PointsMaterial({ size: 0.6, map: dotTexture, vertexColors: true, transparent: true, opacity: 0.75, depthWrite: false, sizeAttenuation: true });
+    const pmat = new THREE.PointsMaterial({ size: 0.45, map: dotTexture, vertexColors: true, transparent: true, opacity: 0.42, depthWrite: false, sizeAttenuation: true });
     particles = new THREE.Points(pgeo, pmat);
     scene.add(particles);
     resources.push(pgeo, pmat, dotTexture);
@@ -205,19 +212,19 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
         ? new THREE.MeshBasicMaterial({ color: '#d97f73', wireframe: true, transparent: true, opacity: 0.55 })
         : sn.context
           ? new THREE.MeshBasicMaterial({ color: '#8fa4b2', wireframe: true, transparent: true, opacity: 0.4 })
-          : new THREE.MeshPhysicalMaterial({ color: nodeColor(n), roughness: 0.16, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.2, transparent: true, opacity: n.status === 'missing' ? 0.8 : 0.94 });
+          : new THREE.MeshPhysicalMaterial({ color: nodeColor(n), emissive: nodeColor(n), emissiveIntensity: 0.28, roughness: 0.32, metalness: 0.12, clearcoat: 0.6, clearcoatRoughness: 0.35, transparent: true, opacity: n.status === 'missing' ? 0.72 : 0.94 });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(sn.pos.x, sn.pos.y, sn.pos.z);
       mesh.userData.id = sn.id;
       mesh.userData.ghost = sn.ghost || sn.context;
       resources.push(geo, mat); scene.add(mesh);
-      const label = sprite(nodeCaption(n), sn.ghost ? '#b05f52' : sn.context ? '#62778a' : '#3a4550', 3.4);
+      const label = sprite(nodeCaption(n), sn.ghost ? '#f0b2aa' : sn.context ? '#b7c6d4' : '#e6eef7', 3.4);
       label.position.y = 0.85;
       mesh.add(label);
       let ring: InstanceType<typeof THREE.Mesh> | undefined;
       if (opts.pathNodes.has(n.id) || (diff && (diff.added.has(n.id) || diff.changed.has(n.id)))) {
         const rgeo = new THREE.TorusGeometry(0.62, 0.05, 10, 40);
-        const rmat = new THREE.MeshBasicMaterial({ color: opts.pathNodes.has(n.id) ? '#ff5900' : diff?.added.has(n.id) ? '#7be3a3' : '#f4bb6d' });
+        const rmat = new THREE.MeshBasicMaterial({ color: opts.pathNodes.has(n.id) ? '#d7b56a' : diff?.added.has(n.id) ? '#8faf98' : '#e0a15a' });
         ring = new THREE.Mesh(rgeo, rmat);
         mesh.add(ring); resources.push(rgeo, rmat);
       }
@@ -230,7 +237,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       const unconfirmed = isUnconfirmedEdge(link.e);
       const curve = edgeCurve(link);
       const onPath = !link.removed && opts.pathEdges.some(edge => sameEdge(edge, link.e));
-      const color = onPath ? '#ff5900' : link.added ? '#4cc58a' : edgeColor(link.e);
+      const color = onPath ? '#d7b56a' : link.added ? '#8faf98' : edgeColor(link.e);
       const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh>; radius?: number } = { radius: onPath ? 0.12 : 0.05 };
       if (link.removed || unconfirmed) {
         // Dashed cue: removed links and unconfirmed links (importer-asserted,
@@ -263,7 +270,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
 
   function rebuild(opts: SpaceOptions) {
     scene.clear();
-    scene.background = new THREE.Color('#e9edf4');
+    scene.background = null;
+    scene.fog = new THREE.Fog(field, 28, 92);
     disposeEdgeGeometries();
     resources.forEach(r => r.dispose()); resources = [];
     visuals.clear(); edgeVisuals.length = 0;
@@ -271,10 +279,16 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
 
     buildAtmosphere();
     selectedId = opts.selected; diff = opts.diff; onSelect = opts.onSelect;
+    onHover = opts.onHover;
+    onHoverEnd = opts.onHoverEnd;
     buildSim(opts);
     buildNodeVisuals(opts);
     buildEdgeVisuals(opts);
     alpha = 1;
+  }
+
+  function wake() {
+    if (alive && !raf) raf = requestAnimationFrame(tick);
   }
 
   function tick() {
@@ -318,9 +332,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       const want = sn.id === selectedId ? 1.45 : 1;
       const s = v.mesh.scale.x + (want - v.mesh.scale.x) * 0.2;
       v.mesh.scale.setScalar(s);
-      if (v.ring) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
+      if (v.ring && !settled) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
     }
-    if (particles) particles.rotation.y += 0.0006;
+    if (particles && !settled) particles.rotation.y += 0.0006;
     // Tube geometry is re-uploaded every other frame while the layout
     // settles, then once more on the final frame, instead of per frame.
     if (!settled && (frameCount & 1) === 0) syncEdges();
@@ -342,15 +356,28 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     }
     controls.update();
     renderer.render(scene, camera);
-    if (alive) raf = requestAnimationFrame(tick);
+    const highlighting = [...visuals.values()].some(v => Math.abs(v.mesh.scale.x - (v.mesh.userData.id === selectedId ? 1.45 : 1)) > 0.02);
+    if (alive && (!settled || fly || dragged || highlighting)) raf = requestAnimationFrame(tick);
+    else raf = 0;
   }
 
   // Picking + dragging
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
   let downX = 0, downY = 0, dragged: SimNode | null = null;
   const toSim = (o: InstanceType<typeof THREE.Object3D>) => state.sim.find(n => n.id === o.userData.id && !n.ghost && !n.context);
+  let hoveredId = '';
+  const pickId = (clientX: number, clientY: number) => {
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return '';
+    ptr.set((clientX - rect.left) / rect.width * 2 - 1, -(clientY - rect.top) / rect.height * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hit = ray.intersectObjects([...visuals.values()].map(v => v.mesh))[0];
+    if (!hit || hit.object.userData.ghost) return '';
+    return String(hit.object.userData.id ?? '');
+  };
   renderer.domElement.onpointerdown = e => {
     downX = e.clientX; downY = e.clientY; fly = null;
+    wake();
     const rect = renderer.domElement.getBoundingClientRect();
     ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
     ray.setFromCamera(ptr, camera);
@@ -358,14 +385,21 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     if (hit) { dragged = toSim(hit.object) ?? null; if (dragged) { dragged.fixed = true; controls.enabled = false; } }
   };
   renderer.domElement.onpointermove = e => {
-    if (!dragged) return;
-    const rect = renderer.domElement.getBoundingClientRect();
-    ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
-    ray.setFromCamera(ptr, camera);
-    const t = ray.ray.closestPointToPoint(new THREE.Vector3(dragged.pos.x, dragged.pos.y, dragged.pos.z), new THREE.Vector3());
-    dragged.pos = { x: t.x, y: t.y, z: t.z };
-    dragged.vel = { x: 0, y: 0, z: 0 };
-    alpha = Math.max(alpha, 0.4);
+    if (dragged) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      ptr.set((e.clientX - rect.left) / rect.width * 2 - 1, -(e.clientY - rect.top) / rect.height * 2 + 1);
+      ray.setFromCamera(ptr, camera);
+      const t = ray.ray.closestPointToPoint(new THREE.Vector3(dragged.pos.x, dragged.pos.y, dragged.pos.z), new THREE.Vector3());
+      dragged.pos = { x: t.x, y: t.y, z: t.z };
+      dragged.vel = { x: 0, y: 0, z: 0 };
+      alpha = Math.max(alpha, 0.4);
+      return;
+    }
+    const id = pickId(e.clientX, e.clientY);
+    renderer.domElement.style.cursor = id ? 'pointer' : 'grab';
+    if (id) onHover?.(id, e.clientX, e.clientY);
+    else if (hoveredId) onHoverEnd?.();
+    hoveredId = id;
   };
   renderer.domElement.onpointerup = e => {
     const wasDrag = dragged;
@@ -379,6 +413,11 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     if (hit && !hit.object.userData.ghost) onSelect(hit.object.userData.id);
   };
   renderer.domElement.onpointercancel = () => { if (dragged) { dragged.fixed = false; dragged = null; controls.enabled = true; } };
+  renderer.domElement.onpointerleave = () => {
+    hoveredId = '';
+    renderer.domElement.style.cursor = 'grab';
+    onHoverEnd?.();
+  };
 
   const resize = () => {
     const w = mount.clientWidth, h = mount.clientHeight;
@@ -398,11 +437,13 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   }
 
   return {
-    update(opts) { rebuild(opts); },
+    update(opts) { rebuild(opts); wake(); },
+    select(id) { selectedId = id; wake(); },
     flyTo(id) {
       if (!state.sim.some(n => n.id === id)) return;
       const dir = camera.position.clone().sub(controls.target).normalize();
       fly = { id, dir: { x: dir.x, y: dir.y, z: dir.z }, t: 0 };
+      wake();
     },
     positionOf(id) { const sn = state.sim.find(n => n.id === id); return sn ? { ...sn.pos } : null; },
     dispose() {

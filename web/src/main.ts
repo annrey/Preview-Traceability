@@ -1,17 +1,62 @@
 import './style.css';
+import { compatibleBundleSchemaVersion } from './bundle-schema';
 import { bundleSha256Hex } from './finding';
 import { loadCard } from './qa-portable';
 import { esc } from './inspector';
+import { hideRecordedAnchor, showRecordedAnchor } from './anchor-tip';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
+import { parseViewpoint, viewpointNoteText } from './viewpoint';
 import { renderAssembly } from './views/assembly';
 import { renderBottomDock } from './views/dock';
 import { pathQuery } from './views/paths';
 import { canRunAssembly, detail, setInspectorOpen, setInspectorTab, setNodesDrawerOpen, setRuntimePopoverOpen, toggleNodesBtn, viewer } from './shell';
+import { captureNotes, flushBoard, hydrateBoard, replaceNotes } from './board-live';
+import { adoptViewpointNote } from './board';
 import { renderView } from './views/view';
+import { renderLayerTree } from './views/layers';
+
+let anchorTipNode: HTMLElement | null = null;
+
+document.addEventListener('mouseover', event => {
+  const target = (event.target as Element | null)?.closest?.('[data-node]') as HTMLElement | null;
+  if (!target || !state.bundle) {
+    if (!target) {
+      anchorTipNode = null;
+      hideRecordedAnchor();
+    }
+    return;
+  }
+  if (target === anchorTipNode) return;
+  const objectId = target.dataset.node ?? '';
+  if (!state.version.nodes.some(item => item.id === objectId)) {
+    anchorTipNode = null;
+    hideRecordedAnchor();
+    return;
+  }
+  anchorTipNode = target;
+  showRecordedAnchor(objectId, event.clientX, event.clientY);
+});
+
+document.addEventListener('mousemove', event => {
+  const el = document.querySelector<HTMLElement>('#anchor-tip');
+  if (anchorTipNode && el && !el.hidden) showRecordedAnchor(anchorTipNode.dataset.node ?? '', event.clientX, event.clientY);
+});
+
+document.addEventListener('mouseout', event => {
+  const from = (event.target as Element | null)?.closest?.('[data-node]');
+  const to = (event.relatedTarget as Node | null) instanceof Element
+    ? (event.relatedTarget as Element).closest('[data-node]')
+    : null;
+  if (from && from !== to) {
+    anchorTipNode = null;
+    hideRecordedAnchor();
+  }
+});
 
 document.querySelector<HTMLButtonElement>('#close-inspector')!.onclick = () => setInspectorOpen(false);
 toggleNodesBtn.onclick = () => setNodesDrawerOpen(!state.nodesDrawerOpen);
 document.querySelector<HTMLButtonElement>('#close-nodes')!.onclick = () => setNodesDrawerOpen(false);
+document.querySelector<HTMLInputElement>('#layer-find')!.oninput = () => renderLayerTree();
 
 document.querySelectorAll<HTMLButtonElement>('[data-inspector-tab]').forEach(btn => {
   btn.onclick = () => setInspectorTab(btn.dataset.inspectorTab as InspectorTab);
@@ -26,16 +71,42 @@ window.addEventListener('keydown', e => {
     return;
   }
   if (state.runtimePopoverOpen) setRuntimePopoverOpen(false);
-  else if (state.nodesDrawerOpen) setNodesDrawerOpen(false);
   else if (state.inspectorOpen) setInspectorOpen(false);
 });
 
-document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b => {
-  b.onclick = () => {
-    state.mode = b.dataset.mode as ViewMode;
+document.querySelectorAll<HTMLButtonElement>('[data-dimension]').forEach(button => {
+  button.onclick = () => {
+    const dimension = button.dataset.dimension === 'logic' ? 'logic' : 'space';
+    state.dimension = dimension;
+    state.boardMode = 'design';
+    state.mode = dimension;
     void renderView();
   };
 });
+
+document.querySelectorAll<HTMLButtonElement>('[data-board]').forEach(button => {
+  button.onclick = () => {
+    const board = button.dataset.board;
+    if (board === 'inspect') {
+      state.boardMode = 'inspect';
+      setInspectorOpen(true);
+      setInspectorTab('overview');
+      document.querySelectorAll('[data-board]').forEach(item => item.classList.toggle('active', (item as HTMLElement).dataset.board === 'inspect'));
+      return;
+    }
+    state.boardMode = board === 'prototype' ? 'prototype' : 'design';
+    state.mode = state.boardMode === 'prototype' ? 'html' : state.dimension;
+    void renderView();
+  };
+});
+
+document.querySelector<HTMLSelectElement>('#more-view')!.onchange = event => {
+  const mode = (event.target as HTMLSelectElement).value;
+  (event.target as HTMLSelectElement).value = '';
+  if (mode !== 'context' && mode !== 'flow' && mode !== 'project') return;
+  state.mode = mode;
+  void renderView();
+};
 
 document.querySelector<HTMLSelectElement>('#version')!.onchange = e => {
   if (!state.bundle) return;
@@ -107,12 +178,13 @@ async function init() {
       state.bundleSha256 = headerDigest && /^[0-9a-f]{64}$/.test(headerDigest)
         ? headerDigest
         : await bundleSha256Hex(new TextEncoder().encode(text)).catch(() => undefined);
+      state.bundleWritable = response.headers.get('X-Bundle-Writable') === 'true';
       previewMode = response.headers.get('X-Preview-Mode');
     }
 
     const loaded: Bundle = JSON.parse(text);
-    if (loaded?.schemaVersion !== 1 || !Array.isArray(loaded.versions) || !loaded.versions.length) {
-      throw new Error('Expected schemaVersion 1 with nonempty versions');
+    if (!compatibleBundleSchemaVersion(loaded?.schemaVersion) || !Array.isArray(loaded.versions) || !loaded.versions.length) {
+      throw new Error('Expected legacy schemaVersion 1 or compatible major-one semver with nonempty versions');
     }
     state.bundle = loaded;
     state.previewMode = previewMode;
@@ -123,6 +195,26 @@ async function init() {
       throw new Error(`Archived finding snapshot ${archivedAnchor.snapshotId} is not in its original bundle.`);
     }
     state.version = anchoredVersion ?? state.bundle.versions.find(v => v.id === 'v2') ?? state.bundle.versions[0];
+    const viewpoint = archivedAnchor ? { status: 'absent-query' as const } : parseViewpoint(params, state.bundle.versions);
+    if (viewpoint.status === 'applied') {
+      const version = state.bundle.versions.find(v => v.id === viewpoint.snapshotId);
+      if (version) state.version = version;
+      state.selected = viewpoint.objectId;
+      state.mode = viewpoint.mode;
+      state.sliceRoot = viewpoint.objectId;
+      state.viewpointNote = '';
+      state.holdEmptySelection = false;
+    } else if (viewpoint.status === 'missing-object') {
+      const version = state.bundle.versions.find(v => v.id === viewpoint.snapshotId);
+      if (version) state.version = version;
+      state.selected = '';
+      state.holdEmptySelection = true;
+      state.viewpointNote = `${viewpoint.objectId} is not in snapshot ${viewpoint.snapshotId}. It was not attached to a nearby object.`;
+    } else if (viewpoint.status === 'missing-snapshot') {
+      state.holdEmptySelection = true;
+      state.selected = '';
+      state.viewpointNote = `Snapshot ${viewpoint.snapshotId} is not in this bundle.`;
+    }
     if (archivedAnchor) {
       if (!state.version.nodes.some(n => n.id === archivedAnchor.objectId)) {
         throw new Error(`Archived finding object ${archivedAnchor.objectId} is not in snapshot ${state.version.id}.`);
@@ -132,7 +224,18 @@ async function init() {
     const select = document.querySelector<HTMLSelectElement>('#version')!;
     select.innerHTML = state.bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
     select.value = state.version.id;
+    // Portable cards restore exact original bytes, not notes from the currently served bundle.
+    if (!cardId) await hydrateBoard();
+    const carried = viewpointNoteText(viewpoint);
+    if (viewpoint.status === 'applied' && carried) {
+      const next = adoptViewpointNote(captureNotes(), viewpoint.snapshotId, viewpoint.objectId, carried);
+      if (next.outcome === 'adopted') {
+        replaceNotes(next.notes);
+        await flushBoard();
+      }
+    }
     await renderView();
+    setNodesDrawerOpen(true);
     if (archivedAnchor) {
       setInspectorOpen(true);
       setInspectorTab('finding');

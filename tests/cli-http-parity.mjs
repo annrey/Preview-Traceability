@@ -1,4 +1,4 @@
-// Run after `cargo build --locked`: node tests/cli-http-parity.mjs
+// Run after `npm --prefix web ci`, `npm --prefix web run build`, and `cargo build --locked`: node tests/cli-http-parity.mjs
 // One synthetic bundle exercises the CLI, the HTTP API, and the
 // TypeScript query layer against the same fixture so the duplicated
 // Rust/TS relation rules cannot drift unnoticed.

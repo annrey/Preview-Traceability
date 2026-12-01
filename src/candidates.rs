@@ -219,11 +219,26 @@ fn comma_values(value: Option<&str>) -> BTreeSet<String> {
     value.map(|value| value.split(',').map(str::trim).filter(|part| !part.is_empty()).map(str::to_string).collect()).unwrap_or_default()
 }
 
+fn is_han(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
+}
+
+/// A capture label token can match visible text when it is at least three
+/// characters, or when it is a two-character Han word. Two-character Latin
+/// tokens stay below that bar. A longer Han string is one token; it is not
+/// split into words.
+fn significant_label_token(token: &str) -> bool {
+    if matches!(token, "the" | "and" | "for" | "with" | "that" | "this" | "from" | "choosing" | "choose" | "editor") {
+        return false;
+    }
+    let count = token.chars().count();
+    count >= 3 || (count >= 2 && token.chars().any(is_han))
+}
+
 fn significant_object_tokens(object: &ArtifactObject) -> BTreeSet<String> {
     tokens(&object_text(object))
         .into_iter()
-        .filter(|token| token.chars().count() >= 3 && !matches!(token.as_str(),
-            "the" | "and" | "for" | "with" | "that" | "this" | "from" | "choosing" | "choose" | "editor"))
+        .filter(|token| significant_label_token(token))
         .collect()
 }
 
@@ -866,6 +881,31 @@ mod tests {
         let owner=ranked.iter().find(|candidate| candidate.source_node_id=="owner").unwrap();
         let factless=ranked.iter().find(|candidate| candidate.source_node_id=="factless").unwrap();
         assert!(owner.score > factless.score, "owner {owner:?} factless {factless:?}");
+    }
+
+    #[test]
+    fn two_character_han_label_matches_visible_text_and_a_short_latin_label_does_not() {
+        let save = ArtifactObject { node_id: "target:save".into(), label: "保存".into(), context_label: None, description: None };
+        let owner = SourceSymbol {
+            node_id: "module:save.tsx".into(), label: "save".into(), path: "save.tsx".into(), symbol: "Save".into(),
+            visible_text: Some("保存,取消".into()), ..Default::default()
+        };
+        let other = SourceSymbol {
+            node_id: "module:other.tsx".into(), label: "other".into(), path: "other.tsx".into(), symbol: "Other".into(),
+            visible_text: Some("取消".into()), ..Default::default()
+        };
+        let (score, fields) = structural_score(&save, &owner);
+        assert!(fields.iter().any(|field| field == "structure:visibleText"), "{fields:?}");
+        assert!(score > 0.0, "{score}");
+        let (_, other_fields) = structural_score(&save, &other);
+        assert!(!other_fields.iter().any(|field| field == "structure:visibleText"), "{other_fields:?}");
+        let latin = ArtifactObject { node_id: "target:ok".into(), label: "ok".into(), context_label: None, description: None };
+        let latin_source = SourceSymbol {
+            node_id: "module:ok.ts".into(), label: "ok".into(), path: "ok.ts".into(), symbol: "ok".into(),
+            visible_text: Some("ok".into()), ..Default::default()
+        };
+        let (_, latin_fields) = structural_score(&latin, &latin_source);
+        assert!(!latin_fields.iter().any(|field| field == "structure:visibleText"), "{latin_fields:?}");
     }
 
     #[test]

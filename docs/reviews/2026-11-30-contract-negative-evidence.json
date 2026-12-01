@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "status": "verified",
+  "evidenceCommand": "node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs",
+  "fixtureScope": "synthetic contract fixtures only; no target project executed or modified",
+  "digestFixtureSha256": "5a379e250d53ebd250f1d26892702482e0aca830b37d126e5a9400b597ddd593",
+  "cases": {
+    "confirmedVsCandidate": {
+      "expected": "confirmed support and unresolved candidate support remain distinct",
+      "observed": [
+        "confirmed",
+        "candidate"
+      ]
+    },
+    "documentedVsSupported": {
+      "expected": "confirmed documentation is adjacent context and cannot mask support",
+      "observed": [
+        "adjacent",
+        "documentation-order-preserves-supportedBy"
+      ]
+    },
+    "missingCheckVsNotRun": {
+      "expected": "absence of a structured check is not execution evidence",
+      "observed": [
+        "No check recorded observed in evidence:no-check absence cell",
+        "Not run observed in evidence:not-run observed-result cell"
+      ]
+    },
+    "invalidVsUnavailableSource": {
+      "expected": "invalid references and unavailable files are distinct; offline absence remains visible",
+      "observed": [
+        "invalidReference",
+        "missingSource",
+        "notChecked"
+      ]
+    },
+    "wrongVsAbsentDigest": {
+      "expected": "wrong digest fails closed; absent digest remains readable but unverified",
+      "observed": [
+        "bundle_digest_mismatch",
+        "legacyUnverified"
+      ]
+    },
+    "legacyVsUnsupportedSchema": {
+      "expected": "legacy integer 1 remains compatible while unsupported majors fail",
+      "observed": [
+        "legacy-v1",
+        "invalid_bundle"
+      ]
+    }
+  }
+}

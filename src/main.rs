@@ -3,16 +3,18 @@ use std::{
     env, fmt, fs,
     io::{self, Read},
     net::SocketAddr,
-    path::{Path, PathBuf},
-    sync::Arc,
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
+use cap_fs_ext::OpenOptionsSyncExt;
+use cap_std::{ambient_authority, fs::{Dir as CapDir, OpenOptions as CapOpenOptions}};
 use axum::{
     body::Bytes,
     extract::State,
     http::header::CONTENT_TYPE,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use serde::{
@@ -89,6 +91,7 @@ use sha2::{Digest, Sha256};
 use tower_http::services::ServeDir;
 
 mod adapters;
+mod assets;
 mod candidates;
 mod capture;
 mod confirm;
@@ -99,7 +102,8 @@ mod project_index;
 mod scan;
 
 const USAGE: &str = "Usage:
-  preview-provenance validate <bundle.json>
+  preview-provenance validate <bundle.json> [--source-root <dir>] [--source-revision <rev>]
+  preview-provenance migrate <input-bundle.json> <output-bundle.json>
   preview-provenance inspect <bundle.json> <version-id> <object-id>
   preview-provenance index <bundle.json> <snapshot-id> [query]
   preview-provenance impact <bundle.json> <snapshot-id> <object-id>
@@ -111,7 +115,7 @@ const USAGE: &str = "Usage:
   preview-provenance import claudecode <transcript.jsonl>
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json] [--bundle bundle.json --snapshot id]
-  preview-provenance scan <source-dir> [snapshot-id]
+  preview-provenance scan <source-dir> [snapshot-id] [--into <bundle.json>]
   preview-provenance cache-candidate-model [--cache-dir <dir>]
   preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
   preview-provenance check-mapping-proof <bundle.json> <snapshot-id> <object-id> [--finding <finding.json>]
@@ -266,6 +270,19 @@ fn classified_operation_error(error: impl fmt::Display) -> CliError {
     cli_error(code, message)
 }
 
+fn migrate_cli_error(error: impl fmt::Display) -> CliError {
+    let message = error.to_string();
+    if message.starts_with("invalid bundle") {
+        invalid_bundle(message)
+    } else if message.starts_with("bundle schemaVersion is already semver") {
+        invalid_input(message)
+    } else if message.contains("readable ceiling") {
+        cli_error("input_too_large", message)
+    } else {
+        operation_failed(message)
+    }
+}
+
 fn import_cli_error(error: impl fmt::Display) -> CliError {
     let message = error.to_string();
     if message.starts_with("usage: import")
@@ -393,8 +410,103 @@ fn parse_output_format(args: &[std::ffi::OsString]) -> Result<(CliOutputFormat, 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Bundle {
-    schema_version: u64,
+    schema_version: Value,
     versions: Vec<Version>,
+}
+
+pub(crate) const CURRENT_BUNDLE_SCHEMA_VERSION: &str = "1.0.0";
+
+#[derive(Clone, Copy, Debug)]
+enum SchemaCompatibility {
+    LegacyV1,
+    Current,
+    CompatibleNewer,
+}
+
+impl SchemaCompatibility {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::LegacyV1 => "legacy-v1",
+            Self::Current => "current",
+            Self::CompatibleNewer => "compatible-newer",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SchemaAssessment {
+    input_version: String,
+    compatibility: SchemaCompatibility,
+}
+
+fn parse_release_semver(text: &str) -> Result<(u64, u64, u64), String> {
+    let (core, build) = match text.split_once('+') {
+        Some((core, build)) => (core, Some(build)),
+        None => (text, None),
+    };
+    if core.contains('-') {
+        return Err(format!("unsupported pre-release schemaVersion {text}"));
+    }
+    if let Some(build) = build {
+        let valid_build = !build.is_empty()
+            && build.split('.').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            });
+        if !valid_build {
+            return Err(format!("malformed schemaVersion {text}"));
+        }
+    }
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return Err(format!("malformed schemaVersion {text}"));
+    }
+    let mut numbers = [0_u64; 3];
+    for (index, part) in parts.iter().enumerate() {
+        if part.is_empty()
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return Err(format!("malformed schemaVersion {text}"));
+        }
+        numbers[index] = part.parse::<u64>().map_err(|_| format!("malformed schemaVersion {text}"))?;
+    }
+    Ok((numbers[0], numbers[1], numbers[2]))
+}
+
+fn assess_schema_version(schema_version: &Value) -> Result<SchemaAssessment, String> {
+    if let Some(integer) = schema_version.as_u64() {
+        let input_version = integer.to_string();
+        if integer == 1 {
+            return Ok(SchemaAssessment {
+                input_version,
+                compatibility: SchemaCompatibility::LegacyV1,
+            });
+        }
+        return Err(format!(
+            "unsupported schemaVersion {integer}; expected legacy integer 1 or release semver {CURRENT_BUNDLE_SCHEMA_VERSION}"
+        ));
+    }
+    let Some(text) = schema_version.as_str() else {
+        return Err("schemaVersion must be legacy integer 1 or a release semver string".into());
+    };
+    let input_version = text.to_owned();
+    let (major, minor, patch) = parse_release_semver(text)?;
+    if major != 1 {
+        return Err(format!(
+            "unsupported schemaVersion {text}; major {major} is not compatible with major 1"
+        ));
+    }
+    let current = parse_release_semver(CURRENT_BUNDLE_SCHEMA_VERSION).expect("current schema version is valid");
+    let compatibility = if (major, minor, patch) == current {
+        SchemaCompatibility::Current
+    } else {
+        SchemaCompatibility::CompatibleNewer
+    };
+    Ok(SchemaAssessment {
+        input_version,
+        compatibility,
+    })
 }
 
 #[derive(Deserialize, Serialize)]
@@ -762,14 +874,107 @@ impl Relation {
     }
 }
 
-fn validate(bytes: &[u8]) -> Result<(), String> {
-    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if bundle.schema_version != 1 {
+fn skip_json_whitespace(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && matches!(bytes[index], b' ' | b'\n' | b'\r' | b'\t') {
+        index += 1;
+    }
+    index
+}
+
+fn json_string_end(bytes: &[u8], start: usize) -> Result<usize, String> {
+    if bytes.get(start) != Some(&b'"') {
+        return Err("invalid bundle: expected object key".into());
+    }
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'"' => return Ok(index),
+            _ => index += 1,
+        }
+    }
+    Err("invalid bundle: unterminated object key".into())
+}
+
+fn json_value_end(bytes: &[u8], start: usize) -> Result<usize, String> {
+    let mut stream = serde_json::Deserializer::from_slice(&bytes[start..]).into_iter::<Value>();
+    match stream.next() {
+        Some(Ok(_)) => Ok(start + stream.byte_offset()),
+        Some(Err(error)) => Err(format!("invalid bundle: {error}")),
+        None => Err("invalid bundle: missing value".into()),
+    }
+}
+
+fn root_schema_version_value_span(bytes: &[u8]) -> Result<(usize, usize), String> {
+    let mut index = skip_json_whitespace(bytes, 0);
+    if bytes.get(index) != Some(&b'{') {
+        return Err("invalid bundle: root must be an object".into());
+    }
+    index += 1;
+    loop {
+        index = skip_json_whitespace(bytes, index);
+        if bytes.get(index) == Some(&b'}') {
+            return Err("invalid bundle: missing schemaVersion".into());
+        }
+        let key_start = index;
+        let key_end = json_string_end(bytes, key_start)?;
+        let key: String = serde_json::from_slice(&bytes[key_start..=key_end])
+            .map_err(|error| format!("invalid bundle object key: {error}"))?;
+        index = skip_json_whitespace(bytes, key_end + 1);
+        if bytes.get(index) != Some(&b':') {
+            return Err("invalid bundle: expected object colon".into());
+        }
+        let value_start = skip_json_whitespace(bytes, index + 1);
+        let value_end = json_value_end(bytes, value_start)?;
+        if key == "schemaVersion" {
+            return Ok((value_start, value_end));
+        }
+        index = skip_json_whitespace(bytes, value_end);
+        match bytes.get(index) {
+            Some(b',') => index += 1,
+            Some(b'}') => return Err("invalid bundle: missing schemaVersion".into()),
+            _ => return Err("invalid bundle: expected object separator".into()),
+        }
+    }
+}
+
+fn ensure_migrated_size_readable(input_len: usize) -> Result<(), String> {
+    let replacement_len = CURRENT_BUNDLE_SCHEMA_VERSION.len() + 2;
+    let output_len = input_len + replacement_len - 1;
+    if output_len as u64 > MAX_BUNDLE_BYTES {
         return Err(format!(
-            "unsupported schemaVersion {}; expected 1",
-            bundle.schema_version
+            "migrated bundle would exceed the {} MiB readable ceiling; nothing was written",
+            MAX_BUNDLE_BYTES / (1024 * 1024)
         ));
     }
+    Ok(())
+}
+
+fn migrate_bundle_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    findings::reject_duplicate_object_keys(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    validate(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    let schema_version: Value = serde_json::from_slice(bytes).map_err(|error| format!("invalid bundle: {error}"))?;
+    let schema_version = schema_version.get("schemaVersion").cloned().ok_or("invalid bundle: missing schemaVersion")?;
+    if schema_version.as_u64() != Some(1) {
+        if schema_version.is_string() {
+            return Err("bundle schemaVersion is already semver; migration is only needed for legacy integer 1".into());
+        }
+        return Err("invalid bundle: unsupported schemaVersion".into());
+    }
+    ensure_migrated_size_readable(bytes.len())?;
+    let (start, end) = root_schema_version_value_span(bytes)?;
+    let replacement = format!("\"{CURRENT_BUNDLE_SCHEMA_VERSION}\"");
+    let mut migrated = Vec::with_capacity(bytes.len() + replacement.len());
+    migrated.extend_from_slice(&bytes[..start]);
+    migrated.extend_from_slice(replacement.as_bytes());
+    migrated.extend_from_slice(&bytes[end..]);
+    validate(&migrated).map_err(|error| format!("migration produced an invalid bundle: {error}"))?;
+    Ok(migrated)
+}
+
+fn validate_bundle(bytes: &[u8]) -> Result<(Bundle, SchemaAssessment), String> {
+    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let assessment = assess_schema_version(&bundle.schema_version)?;
     if bundle.versions.is_empty() {
         return Err("bundle must contain at least one version".into());
     }
@@ -799,7 +1004,232 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
             validate_edge(&version.id, index, edge, &nodes, &version_ids_all)?;
         }
     }
-    Ok(())
+    Ok((bundle, assessment))
+}
+
+fn validate(bytes: &[u8]) -> Result<SchemaAssessment, String> {
+    validate_bundle(bytes).map(|(_, assessment)| assessment)
+}
+
+const MAX_SOURCE_REFERENCES_IN_REPORT: usize = 200;
+
+fn safe_source_relative_path(relative: &str) -> bool {
+    if relative.trim().is_empty() || relative.contains('\\') {
+        return false;
+    }
+    let path = Path::new(relative);
+    !path.is_absolute()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+}
+
+fn resolve_source_reference(
+    source_dir: &CapDir,
+    source_revision: Option<&str>,
+    link: &CodeLink,
+) -> (&'static str, Option<String>) {
+    if let Some(revision) = source_revision {
+        if link.revision.as_deref() != Some(revision) {
+            let recorded = link.revision.as_deref().unwrap_or("<missing>");
+            return (
+                "staleRevision",
+                Some(format!("recorded revision {recorded} does not match selected source revision {revision}")),
+            );
+        }
+    }
+    if !safe_source_relative_path(&link.path) {
+        return (
+            "invalidReference",
+            Some("path must be a relative source-root path without parent traversal or backslashes".into()),
+        );
+    }
+    let mut options = CapOpenOptions::new();
+    options.read(true);
+    options.nonblock(true);
+    let mut file = match source_dir.open_with(&link.path, &options) {
+        Ok(file) => file,
+        Err(error) => {
+            let message = error.to_string();
+            if message.contains("escape") || message.contains("outside") {
+                return (
+                    "invalidReference",
+                    Some("path resolves outside the selected source root".into()),
+                );
+            }
+            return ("missingSource", Some(format!("source file is unavailable: {error}")));
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => return ("missingSource", Some(format!("source file metadata is unavailable: {error}"))),
+    };
+    if !metadata.is_file() {
+        return ("missingSource", Some("source path is not a file".into()));
+    }
+    let size = metadata.len();
+    if size > MAX_BUNDLE_BYTES {
+        return (
+            "missingSource",
+            Some(format!("source file is over the {} MiB readable ceiling", MAX_BUNDLE_BYTES / (1024 * 1024))),
+        );
+    }
+    if !scan::source_language_supported(&link.path, link.language.as_deref()) {
+        return (
+            "notChecked",
+            Some(format!(
+                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
+                link.language.as_deref().unwrap_or("<unspecified>")
+            )),
+        );
+    }
+    let mut text = String::new();
+    if let Err(error) = file.read_to_string(&mut text) {
+        return ("missingSource", Some(format!("source file cannot be read as UTF-8: {error}")));
+    }
+    match scan::lookup_source_symbol(&text, &link.path, &link.symbol, link.language.as_deref()) {
+        scan::SourceSymbolLookup::Found => ("resolved", None),
+        scan::SourceSymbolLookup::NotFound => (
+            "symbolNotFound",
+            Some(format!("symbol {} is not declared in {}", link.symbol, link.path)),
+        ),
+        scan::SourceSymbolLookup::Unparseable => (
+            "invalidReference",
+            Some(format!("source file {} cannot be completely parsed", link.path)),
+        ),
+        scan::SourceSymbolLookup::Unsupported => (
+            "notChecked",
+            Some(format!(
+                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
+                link.language.as_deref().unwrap_or("<unspecified>")
+            )),
+        ),
+    }
+}
+
+fn source_resolution_report(
+    bundle: &Bundle,
+    source_root: Option<&Path>,
+    source_revision: Option<&str>,
+) -> Result<Value, CliError> {
+    let mut counts = BTreeMap::<&str, usize>::from([
+        ("total", 0),
+        ("resolved", 0),
+        ("staleRevision", 0),
+        ("missingSource", 0),
+        ("symbolNotFound", 0),
+        ("invalidReference", 0),
+        ("notChecked", 0),
+    ]);
+    let mut references = Vec::new();
+    let mut omitted = 0_usize;
+
+    let source_dir = if let Some(root) = source_root {
+        let metadata = fs::metadata(root).map_err(|error| {
+            invalid_input(format!("source root {} cannot be read: {error}", root.display()))
+        })?;
+        if !metadata.is_dir() {
+            return Err(invalid_input(format!("source root {} is not a directory", root.display())));
+        }
+        Some(CapDir::open_ambient_dir(root, ambient_authority()).map_err(|error| {
+            invalid_input(format!("source root {} cannot be opened as a capability directory: {error}", root.display()))
+        })?)
+    } else {
+        None
+    };
+
+    for version in &bundle.versions {
+        for node in &version.nodes {
+            for link in node.code_links.as_deref().unwrap_or(&[]) {
+                *counts.get_mut("total").expect("total count exists") += 1;
+                let (status, reason) = if let Some(source_dir) = source_dir.as_ref() {
+                    resolve_source_reference(source_dir, source_revision, link)
+                } else {
+                    ("notChecked", Some("source root not supplied".into()))
+                };
+                *counts.get_mut(status).expect("source reference status count exists") += 1;
+                if references.len() < MAX_SOURCE_REFERENCES_IN_REPORT {
+                    let mut reference = serde_json::json!({
+                        "snapshot": version.id,
+                        "nodeId": node.id,
+                        "path": link.path,
+                        "symbol": link.symbol,
+                        "status": status,
+                    });
+                    if let Some(revision) = &link.revision {
+                        reference["revision"] = serde_json::json!(revision);
+                    }
+                    if let Some(reason) = reason {
+                        reference["reason"] = serde_json::json!(reason);
+                    }
+                    references.push(reference);
+                } else {
+                    omitted += 1;
+                }
+            }
+        }
+    }
+
+    let total = counts["total"];
+    let resolved = counts["resolved"];
+    let status = if source_root.is_none() {
+        "notChecked"
+    } else if total == 0 {
+        "noReferences"
+    } else if resolved == total {
+        "resolved"
+    } else {
+        "issuesFound"
+    };
+    let mut report = serde_json::json!({
+        "status": status,
+        "revisionChecked": source_revision.is_some(),
+        "counts": counts,
+        "references": references,
+        "referencesOmitted": omitted,
+        "scope": "Syntactic source presence in the explicitly selected root only; the selected revision is caller-supplied and not independently verified; source authenticity, execution, behavior, and causality are not verified.",
+    });
+    if let Some(root) = source_root {
+        report["root"] = serde_json::json!(root.display().to_string());
+    }
+    if let Some(revision) = source_revision {
+        report["revision"] = serde_json::json!(revision);
+    }
+    Ok(report)
+}
+
+struct ValidateArgs {
+    bundle: PathBuf,
+    source_root: Option<PathBuf>,
+    source_revision: Option<String>,
+}
+
+fn parse_validate_args(args: &[std::ffi::OsString]) -> Result<ValidateArgs, CliError> {
+    if args.len() < 2 {
+        return Err(usage_error());
+    }
+    let bundle = PathBuf::from(&args[1]);
+    let mut source_root = None;
+    let mut source_revision = None;
+    let mut index = 2;
+    while index < args.len() {
+        let flag = args[index].to_str().ok_or_else(usage_error)?;
+        let value = args.get(index + 1).ok_or_else(usage_error)?;
+        match flag {
+            "--source-root" => {
+                source_root = Some(PathBuf::from(value));
+            }
+            "--source-revision" => {
+                source_revision = Some(value.to_str().ok_or_else(usage_error)?.to_string());
+            }
+            _ => return Err(usage_error()),
+        }
+        index += 2;
+    }
+    if source_revision.is_some() && source_root.is_none() {
+        return Err(usage_error());
+    }
+    Ok(ValidateArgs { bundle, source_root, source_revision })
 }
 
 /// Map of node id to kind for one version, rejecting blank or
@@ -1033,24 +1463,54 @@ fn valid_symbol(symbol: &str) -> bool {
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\''))
 }
 
-#[derive(Clone)]
-struct ServerState {
+struct LiveBundle {
     bytes: Bytes,
     bundle: Arc<Bundle>,
-    /// SHA-256 of `bytes`, computed once at startup so findings exported
-    /// from the browser can bind to the exact bundle a receiver loads.
+    /// SHA-256 of `bytes`. Findings exported from the browser bind to this
+    /// digest. Confirming one edge replaces it and writes the served file.
     sha256: String,
+    /// Present only when `serve` was given an explicit bundle path. The
+    /// built-in demo has no path and cannot be confirmed from the browser.
+    path: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+struct ServerState {
+    live: Arc<Mutex<LiveBundle>>,
     mode: &'static str,
 }
 
+impl ServerState {
+    fn new(bytes: Vec<u8>, mode: &'static str, path: Option<PathBuf>) -> Self {
+        let sha256 = sha256_hex(&bytes);
+        let bundle = Arc::new(serde_json::from_slice(&bytes).expect("served bundle is valid JSON"));
+        Self {
+            live: Arc::new(Mutex::new(LiveBundle {
+                bytes: Bytes::from(bytes),
+                bundle,
+                sha256,
+                path,
+            })),
+            mode,
+        }
+    }
+
+    fn read_live(&self) -> std::sync::MutexGuard<'_, LiveBundle> {
+        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 async fn get_bundle(State(state): State<ServerState>) -> impl IntoResponse {
+    let live = state.read_live();
+    let writable = if live.path.is_some() { "true" } else { "false" };
     (
         [
             (CONTENT_TYPE.as_str(), "application/json; charset=utf-8"),
             ("x-preview-mode", state.mode),
+            ("x-bundle-writable", writable),
         ],
-        [("x-bundle-sha256", state.sha256)],
-        state.bytes,
+        [("x-bundle-sha256", live.sha256.clone())],
+        live.bytes.clone(),
     )
 }
 
@@ -1105,38 +1565,41 @@ fn bundle_selection_response(error: BundleSelectionError) -> Response {
         .into_response()
 }
 
-enum SelectedBundle<'a> {
-    Current(&'a Bundle),
+enum SelectedBundle {
+    Current(Arc<Bundle>),
     Archived(Bundle),
 }
 
-impl<'a> SelectedBundle<'a> {
+impl SelectedBundle {
     fn as_ref(&self) -> &Bundle {
         match self {
-            Self::Current(bundle) => bundle,
+            Self::Current(bundle) => bundle.as_ref(),
             Self::Archived(bundle) => bundle,
         }
     }
 }
 
-/// Select the bundle a query runs against. The default is the server startup
-/// bundle; an explicit digest selects byte-verified archived original bytes,
-/// so reopening a finding never mixes the archived view with the wrong graph.
-fn select_bundle<'a>(
-    state: &'a ServerState,
+/// Select the bundle a query runs against. The default is the server's
+/// current bundle; an explicit digest selects byte-verified archived
+/// original bytes, so reopening a finding never mixes the archived view
+/// with the wrong graph.
+fn select_bundle(
+    state: &ServerState,
     store_root: &Path,
     digest: Option<&str>,
-) -> Result<SelectedBundle<'a>, BundleSelectionError> {
+) -> Result<SelectedBundle, BundleSelectionError> {
+    let live = state.read_live();
     let Some(requested) = digest else {
-        return Ok(SelectedBundle::Current(state.bundle.as_ref()));
+        return Ok(SelectedBundle::Current(Arc::clone(&live.bundle)));
     };
     if requested.len() != 64 || !requested.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(BundleSelectionError::InvalidDigest);
     }
     let normalized = requested.to_ascii_lowercase();
-    if normalized == state.sha256 {
-        return Ok(SelectedBundle::Current(state.bundle.as_ref()));
+    if normalized == live.sha256 {
+        return Ok(SelectedBundle::Current(Arc::clone(&live.bundle)));
     }
+    drop(live);
     let bytes = findings::verified_archive(store_root, &normalized, sha256_hex).map_err(
         |error| match error {
             findings::VerifiedArchive::Missing => BundleSelectionError::Missing,
@@ -1943,6 +2406,23 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        std::io::Write::write_all(&mut file, bytes)
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
 fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let tmp = target.with_extension(format!("write-{}-tmp", std::process::id()));
@@ -2182,9 +2662,45 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
 fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError> {
     let command = args.first().and_then(|arg| arg.to_str()).ok_or_else(usage_error)?;
     match command {
-        "validate" if args.len() == 2 => {
-            read_bundle_cli(Path::new(&args[1]))?;
-            Ok(cli_success("validate", serde_json::json!({"status":"valid"}), Some("Valid bundle".into())))
+        "migrate" if args.len() == 3 => {
+            let input_path = Path::new(&args[1]);
+            let output_path = Path::new(&args[2]);
+            let bytes = read_bundle_cli(input_path)?;
+            let migrated = migrate_bundle_bytes(&bytes).map_err(migrate_cli_error)?;
+            write_new_file(output_path, &migrated).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    cli_error("conflict", format!("output bundle already exists: {}", output_path.display()))
+                } else {
+                    write_failed(error)
+                }
+            })?;
+            Ok(cli_success("migrate", serde_json::json!({
+                "status":"migrated",
+                "inputPath":input_path.display().to_string(),
+                "outputPath":output_path.display().to_string(),
+                "fromVersion":"1",
+                "toVersion":CURRENT_BUNDLE_SCHEMA_VERSION,
+            }), Some(format!("Migrated bundle schemaVersion 1 -> {CURRENT_BUNDLE_SCHEMA_VERSION}"))))
+        }
+        "validate" => {
+            let validate_args = parse_validate_args(args)?;
+            let bytes = read_bundle_cli(&validate_args.bundle)?;
+            let (bundle, assessment) = validate_bundle(&bytes).map_err(|error| invalid_bundle(format!("invalid bundle: {error}")))?;
+            let source_resolution = source_resolution_report(
+                &bundle,
+                validate_args.source_root.as_deref(),
+                validate_args.source_revision.as_deref(),
+            )?;
+            let result = serde_json::json!({
+                "status":"valid",
+                "schema":{
+                    "inputVersion":assessment.input_version,
+                    "compatibility":assessment.compatibility.as_str(),
+                    "currentVersion":CURRENT_BUNDLE_SCHEMA_VERSION,
+                },
+                "sourceResolution":source_resolution,
+            });
+            Ok(cli_success("validate", result, Some("Valid bundle".into())))
         }
         "inspect" if args.len() == 4 => {
             let version = args[2].to_str().ok_or("version id must be valid UTF-8")?;
@@ -2315,11 +2831,48 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             };
             Ok(cli_success("map-candidates", result, None))
         }
-        "scan" if args.len() == 2 || args.len() == 3 => {
+        "scan" if args.len() == 2 || args.len() == 3 || args.len() == 5 => {
             let root = PathBuf::from(&args[1]);
-            let snapshot = args.get(2).and_then(|value| value.to_str()).unwrap_or("scan");
-            let (bundle, warnings) = scan::scan_with_warnings(&root, snapshot).map_err(classified_operation_error)?;
-            let mut output = cli_success("scan", bundle, None);
+            let into = if args.len() == 5 {
+                if args[3].to_str() != Some("--into") {
+                    return Err(usage_error());
+                }
+                Some(PathBuf::from(&args[4]))
+            } else {
+                None
+            };
+            let snapshot = if args.len() >= 3 {
+                args[2].to_str().ok_or_else(|| invalid_input("snapshot id must be valid UTF-8"))?
+            } else {
+                "scan"
+            };
+            let (scanned, warnings) = scan::scan_with_warnings(&root, snapshot).map_err(classified_operation_error)?;
+            let (result, warnings) = if let Some(path) = into.as_deref() {
+                let bytes = read_bundle_cli(path)?;
+                validate(&bytes).map_err(|error| invalid_bundle(format!("invalid project bundle: {error}")))?;
+                let mut bundle: Value = serde_json::from_slice(&bytes).map_err(|error| invalid_bundle(error.to_string()))?;
+                let report = scan::append_scanned_snapshot(&mut bundle, &scanned).map_err(|error| {
+                    if error.starts_with("conflict:") {
+                        cli_error("conflict", error.trim_start_matches("conflict: ").to_string())
+                    } else {
+                        classified_operation_error(error)
+                    }
+                })?;
+                let written = serde_json::to_vec_pretty(&bundle)?;
+                validate(&written).map_err(|error| operation_failed(format!("iterated bundle is invalid: {error}")))?;
+                write_file_atomic(path, &written).map_err(write_failed)?;
+                (serde_json::json!({
+                    "status": "appended",
+                    "outputPath": path.display().to_string(),
+                    "snapshot": snapshot,
+                    "previousSnapshot": report.previous_snapshot,
+                    "carriedConfirmed": report.carried_confirmed,
+                    "freshEdges": report.fresh_edges,
+                }), warnings)
+            } else {
+                (scanned, warnings)
+            };
+            let mut output = cli_success("scan", result, None);
             output.warnings = warnings;
             Ok(output)
         }
@@ -2329,7 +2882,6 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let raw_args: Vec<_> = env::args_os().skip(1).collect();
     let (format, args) = match parse_output_format(&raw_args) {
         Ok(parsed) => parsed,
@@ -2351,15 +2903,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let serve_target = match (command, args.as_slice()) {
-        (Some("serve"), [_]) | (None, []) => Some((root.join("examples/demo.bundle.json"), "assembly-demo")),
-        (Some("serve"), [_, path]) => Some((PathBuf::from(path), "read-only")),
+        (Some("serve"), [_]) | (None, []) => Some((assets::demo_bundle_path(), "assembly-demo", None)),
+        (Some("serve"), [_, path]) => {
+            let path = PathBuf::from(path);
+            Some((path.clone(), "read-only", Some(path)))
+        }
         (Some(command), _) if command.starts_with('-') => None,
-        (Some("validate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
-        (Some(_), [_]) => args.first().map(|path| (PathBuf::from(path), "read-only")),
+        (Some("validate" | "migrate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
+        (Some(_), [_]) => args.first().map(|path| {
+            let path = PathBuf::from(path);
+            (path.clone(), "read-only", Some(path))
+        }),
         _ => None,
     };
 
-    if let Some((path, mode)) = serve_target {
+    if let Some((path, mode, writable_path)) = serve_target {
         let bytes = match read_bundle_cli(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -2367,7 +2925,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         };
-        if let Err(error) = serve(root, bytes, mode, format).await {
+        if let Err(error) = serve(bytes, mode, writable_path, format).await {
             print_cli_error("serve", &error, &[], format);
             std::process::exit(1);
         }
@@ -2421,12 +2979,206 @@ fn save_bundle_source(
     bound_digest: Option<String>,
 ) -> Result<(String, Vec<u8>), findings::VerifiedArchive> {
     match bound_digest {
-        Some(bound) if !bound.eq_ignore_ascii_case(&state.sha256) => {
+        Some(bound) if !bound.eq_ignore_ascii_case(&state.read_live().sha256) => {
             let normalized = bound.to_ascii_lowercase();
             findings::verified_archive(root, &normalized, sha256_hex)
                 .map(|bytes| (normalized, bytes))
         }
-        _ => Ok((state.sha256.clone(), state.bytes.to_vec())),
+        _ => {
+            let live = state.read_live();
+            Ok((live.sha256.clone(), live.bytes.to_vec()))
+        }
+    }
+}
+
+fn confirm_loaded_edge(bytes: &[u8], snapshot: &str, from: &str, to: &str, relation: &str) -> Result<Vec<u8>, String> {
+    let mut bundle: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let changed = confirm::confirm_edges(&mut bundle, snapshot, Some(from), Some(to), Some(relation), false)?;
+    if changed != 1 {
+        return Err(format!("no unconfirmed edge {from} -{relation}-> {to} in snapshot {snapshot}"));
+    }
+    let written = serde_json::to_vec_pretty(&bundle).map_err(|error| error.to_string())?;
+    validate(&written)?;
+    Ok(written)
+}
+
+async fn confirm_edge(State(state): State<ServerState>, headers: axum::http::HeaderMap, body: Bytes) -> impl IntoResponse {
+    let json_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if !json_type {
+        return (
+            axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "edge confirmation must be posted as application/json".to_string(),
+        )
+            .into_response();
+    }
+    let request: Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(_) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                serde_json::json!({"status":"rejected","error":"confirmation body must be an object"}).to_string(),
+            )
+                .into_response();
+        }
+    };
+    let field = |name: &str| request.get(name).and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_string);
+    let (Some(snapshot), Some(from), Some(to), Some(relation)) = (field("snapshot"), field("from"), field("to"), field("type")) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            serde_json::json!({"status":"rejected","error":"snapshot, from, to, and type are required"}).to_string(),
+        )
+            .into_response();
+    };
+    let (path, previous, bytes) = {
+        let live = state.read_live();
+        let Some(path) = live.path.clone() else {
+            return (
+                axum::http::StatusCode::FORBIDDEN,
+                serde_json::json!({"status":"rejected","error":"the built-in demo bundle cannot be confirmed from the browser"}).to_string(),
+            )
+                .into_response();
+        };
+        (path, live.sha256.clone(), live.bytes.to_vec())
+    };
+    let written = match confirm_loaded_edge(&bytes, &snapshot, &from, &to, &relation) {
+        Ok(written) => written,
+        Err(error) => {
+            return (
+                axum::http::StatusCode::CONFLICT,
+                serde_json::json!({"status":"rejected","error":error}).to_string(),
+            )
+                .into_response();
+        }
+    };
+    if let Err(error) = write_file_atomic(&path, &written) {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({"status":"rejected","error":error.to_string()}).to_string(),
+        )
+            .into_response();
+    }
+    let sha256 = sha256_hex(&written);
+    {
+        let mut live = state.read_live();
+        if live.sha256 != previous {
+            return (
+                axum::http::StatusCode::CONFLICT,
+                serde_json::json!({"status":"rejected","error":"the served bundle changed while this link was being confirmed"}).to_string(),
+            )
+                .into_response();
+        }
+        live.bundle = Arc::new(serde_json::from_slice(&written).expect("confirmed bundle was validated"));
+        live.bytes = Bytes::from(written);
+        live.sha256 = sha256.clone();
+    }
+    (
+        axum::http::StatusCode::OK,
+        serde_json::json!({
+            "status": "confirmed",
+            "snapshot": snapshot,
+            "from": from,
+            "to": to,
+            "type": relation,
+            "edgesConfirmed": 1,
+            "previousSha256": previous,
+            "bundleSha256": sha256,
+            "scope": "One edge was confirmed in the served file. The inferred origin is unchanged. A finding saved earlier stays bound to the bytes it was exported against.",
+        })
+        .to_string(),
+    )
+        .into_response()
+}
+
+fn board_file() -> PathBuf {
+    findings::store_root().join("board.json")
+}
+
+fn validate_board(body: &[u8]) -> Result<String, String> {
+    let value: Value = serde_json::from_slice(body).map_err(|error| format!("board notes are not JSON: {error}"))?;
+    if value.get("schemaVersion").and_then(|v| v.as_u64()) != Some(1) {
+        return Err("board schemaVersion must be 1".into());
+    }
+    let notes = value.get("notes").and_then(|v| v.as_array()).ok_or("board notes must be an array")?;
+    if notes.len() > 200 {
+        return Err("board notes are limited to 200".into());
+    }
+    for note in notes {
+        let text = note.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        if text.chars().count() > 280 {
+            return Err("a board note is limited to 280 characters".into());
+        }
+        let status = note.get("status").and_then(|v| v.as_str()).unwrap_or("open");
+        if status != "open" && status != "handled" {
+            return Err("a board note status must be open or handled".into());
+        }
+        if note.get("confirmsEdge").and_then(|v| v.as_bool()) == Some(true) {
+            return Err("a board note cannot confirm a code link".into());
+        }
+        for key in ["snapshotId", "objectId"] {
+            let id = note.get(key).and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() || id.chars().count() > 128 {
+                return Err(format!("board note {key} must contain 1 to 128 characters"));
+            }
+        }
+    }
+    serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+}
+
+async fn get_board() -> impl IntoResponse {
+    match fs::read(board_file()) {
+        Ok(bytes) => (axum::http::StatusCode::OK, [(CONTENT_TYPE, "application/json")], bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (
+            axum::http::StatusCode::OK,
+            [(CONTENT_TYPE, "application/json")],
+            br#"{"schemaVersion":1,"notes":[]}"#.to_vec(),
+        ),
+        Err(error) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+            error.to_string().into_bytes(),
+        ),
+    }
+}
+
+async fn put_board(headers: axum::http::HeaderMap, body: Bytes) -> impl IntoResponse {
+    let json_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.starts_with("application/json"))
+        .unwrap_or(false);
+    if !json_type {
+        return (
+            axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+            b"board notes must be sent as application/json".to_vec(),
+        );
+    }
+    match validate_board(&body) {
+        Ok(pretty) => {
+            if let Some(parent) = board_file().parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(error) = write_file_atomic(&board_file(), pretty.as_bytes()) {
+                return (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    error.to_string().into_bytes(),
+                );
+            }
+            (
+                axum::http::StatusCode::OK,
+                [(CONTENT_TYPE, "application/json")],
+                pretty.into_bytes(),
+            )
+        }
+        Err(error) => (
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+            error.into_bytes(),
+        ),
     }
 }
 
@@ -2701,30 +3453,27 @@ async fn get_finding_bundle(
 }
 
 async fn serve(
-    root: &Path,
     bytes: Vec<u8>,
     mode: &'static str,
+    source_path: Option<PathBuf>,
     output_format: CliOutputFormat,
 ) -> Result<(), CliError> {
-    let sha256 = sha256_hex(&bytes);
-    let startup_sha256 = sha256.clone();
-    let bundle = Arc::new(serde_json::from_slice(&bytes)?);
+    let web_dist = assets::web_dist_dir()
+        .map_err(|message| cli_error("assets_unavailable", message))?;
+    let startup_sha256 = sha256_hex(&bytes);
     let app = Router::new()
         .route("/api/bundle", get(get_bundle))
         .route("/api/project-index", get(project_index::get_index))
         .route("/api/impact", get(impact::get_impact))
         .route("/api/path", get(path_query::get_path))
         .route("/api/findings", get(list_findings).post(save_finding))
+        .route("/api/board", get(get_board).put(put_board))
+        .route("/api/confirm-edge", post(confirm_edge))
         .route("/api/findings/{id}", get(get_finding))
         .route("/api/findings/{id}/bundle", get(get_finding_bundle))
-        .fallback_service(ServeDir::new(root.join("web/dist")))
+        .fallback_service(ServeDir::new(web_dist))
         .layer(axum::middleware::from_fn(loopback_host_guard))
-        .with_state(ServerState {
-            bytes: Bytes::from(bytes),
-            bundle,
-            sha256,
-            mode,
-        });
+        .with_state(ServerState::new(bytes, mode, source_path));
     let port = env::var("PORT").unwrap_or_else(|_| "3000".into()).parse().map_err(|_| invalid_input("PORT must be a decimal port number"))?;
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await.map_err(|error| cli_error("unavailable", format!("could not bind preview listener: {error}")))?;
     let url = format!("http://{}", listener.local_addr().map_err(operation_failed)?);
@@ -2749,9 +3498,9 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::{
-        cli_success, envelope_error, envelope_success, inspect, parse_output_format, read_bundle, review,
+        cli_success, ensure_migrated_size_readable, envelope_error, envelope_success, inspect, migrate_bundle_bytes, parse_output_format, read_bundle, review, write_new_file,
         review_with_reproduction, select_bundle, sha256_hex, validate, BundleSelectionError, CliOutputFormat,
-        ReviewError, MAX_BUNDLE_BYTES,
+        ReviewError, SchemaCompatibility, MAX_BUNDLE_BYTES,
     };
 
     #[test]
@@ -3181,6 +3930,129 @@ mod tests {
     }
 
     #[test]
+    fn schema_version_assessment_distinguishes_legacy_current_and_compatible_newer() {
+        let bundle = |schema_version: serde_json::Value| serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": schema_version,
+            "versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]
+        })).unwrap();
+
+        let legacy = validate(&bundle(serde_json::json!(1))).unwrap();
+        assert!(matches!(legacy.compatibility, SchemaCompatibility::LegacyV1));
+        assert_eq!(legacy.input_version, "1");
+
+        let current = validate(&bundle(serde_json::json!("1.0.0"))).unwrap();
+        assert!(matches!(current.compatibility, SchemaCompatibility::Current));
+        assert_eq!(current.input_version, "1.0.0");
+
+        let newer = validate(&bundle(serde_json::json!("1.1.0"))).unwrap();
+        assert!(matches!(newer.compatibility, SchemaCompatibility::CompatibleNewer));
+        assert_eq!(newer.input_version, "1.1.0");
+
+        let build = validate(&bundle(serde_json::json!("1.0.0+build.7"))).unwrap();
+        assert!(matches!(build.compatibility, SchemaCompatibility::Current));
+        assert_eq!(build.input_version, "1.0.0+build.7");
+    }
+
+    #[test]
+    fn schema_version_assessment_rejects_unsupported_and_prerelease_versions() {
+        let bundle = |schema_version: serde_json::Value| serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": schema_version,
+            "versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]
+        })).unwrap();
+
+        for version in [
+            serde_json::json!(2),
+            serde_json::json!("2.0.0"),
+            serde_json::json!("1.0"),
+            serde_json::json!("1.1.0-alpha"),
+        ] {
+            assert!(validate(&bundle(version)).is_err());
+        }
+    }
+
+    #[test]
+    fn schema_version_assessment_tolerates_unknown_additive_fields() {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":"1.0.0",
+            "futureRootField":{"nested":true},
+            "versions":[{
+                "id":"v1","label":"Review",
+                "futureVersionField":1,
+                "nodes":[{"id":"c","label":"Component","kind":"component","futureNodeField":"x"}],
+                "edges":[]
+            }]
+        })).unwrap();
+        let assessment = validate(&bytes).unwrap();
+        assert!(matches!(assessment.compatibility, SchemaCompatibility::Current));
+    }
+
+    #[test]
+    fn migrate_bundle_rewrites_legacy_marker_and_preserves_unknown_fields() {
+        let input = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1,
+            "futureRootField":{"kept":true},
+            "versions":[{
+                "id":"v1","label":"Review","futureVersionField":"kept",
+                "nodes":[{"id":"c","label":"Component","kind":"component","futureNodeField":3}],
+                "edges":[{"from":"c","to":"c","type":"dependsOn","futureEdgeField":"kept"}]
+            }]
+        })).unwrap();
+        let migrated = migrate_bundle_bytes(&input).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&migrated).unwrap();
+        assert_eq!(value["schemaVersion"], serde_json::json!("1.0.0"));
+        assert_eq!(value["futureRootField"], serde_json::json!({"kept":true}));
+        assert_eq!(value["versions"][0]["futureVersionField"], serde_json::json!("kept"));
+        assert_eq!(value["versions"][0]["nodes"][0]["futureNodeField"], serde_json::json!(3));
+        assert_eq!(value["versions"][0]["edges"][0]["futureEdgeField"], serde_json::json!("kept"));
+    }
+
+    #[test]
+    fn migrate_bundle_preserves_exact_numeric_lexemes() {
+        let precise = "1.23456789012345678901234567890123456789";
+        let input = format!(
+            r#"{{"schemaVersion":1,"precision":{precise},"versions":[{{"id":"v1","label":"Review","nodes":[{{"id":"c","label":"Component","kind":"component","precision":{precise}}}],"edges":[]}}]}}"#
+        );
+        let migrated = migrate_bundle_bytes(input.as_bytes()).unwrap();
+        let migrated_text = String::from_utf8(migrated).unwrap();
+        assert_eq!(migrated_text.matches(precise).count(), 2, "{migrated_text}");
+    }
+
+    #[test]
+    fn migrate_bundle_rejects_output_over_the_readable_ceiling() {
+        assert!(ensure_migrated_size_readable(MAX_BUNDLE_BYTES as usize).is_err());
+        assert!(ensure_migrated_size_readable(MAX_BUNDLE_BYTES as usize - 6).is_ok());
+    }
+
+    #[test]
+    fn migrate_bundle_rejects_duplicate_keys_and_already_semver_inputs() {
+        let duplicate = br#"{"schemaVersion":1,"schemaVersion":1,"versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]}"#;
+        let error = migrate_bundle_bytes(duplicate).unwrap_err();
+        assert!(error.contains("duplicate object key"), "{error}");
+
+        let already = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":"1.0.0",
+            "versions":[{"id":"v1","label":"Review","nodes":[{"id":"c","label":"Component","kind":"component"}],"edges":[]}]
+        })).unwrap();
+        let error = migrate_bundle_bytes(&already).unwrap_err();
+        assert!(error.contains("already semver"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migrate_output_uses_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pt-migrate-permissions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("input.json");
+        let output = dir.join("output.json");
+        std::fs::write(&input, "{}").unwrap();
+        std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_new_file(&output, b"{}").unwrap();
+        assert_eq!(std::fs::metadata(&output).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn review_binds_finding_to_the_exported_bundle_bytes() {
         let bundle_json = serde_json::json!({"schemaVersion":1,"versions":[{
             "id":"v1","label":"Review","nodes":[
@@ -3318,7 +4190,7 @@ mod tests {
             ("action", "session", "recordedIn"),
             ("action", "agent", "performedBy"),
         ] {
-            assert_eq!(validate(&bundle(from, to, relation)), Ok(()), "{relation}");
+            assert!(validate(&bundle(from, to, relation)).is_ok(), "{relation}");
         }
         for (from, to, relation) in [
             ("action", "component", "documentedBy"),
@@ -3470,15 +4342,11 @@ mod tests {
 
         let current = serde_json::json!({"schemaVersion":1,"versions":[{"id":"v1","label":"Current","nodes":[{"id":"target:other","label":"Other","kind":"target"}],"edges":[]}]});
         let current_bytes = serde_json::to_vec(&current).unwrap();
-        let state = super::ServerState {
-            bytes: current_bytes.clone().into(),
-            bundle: std::sync::Arc::new(serde_json::from_slice(&current_bytes).unwrap()),
-            sha256: sha256_hex(&current_bytes),
-            mode: "read-only",
-        };
+        let state = super::ServerState::new(current_bytes.clone(), "read-only", None);
         let selected = select_bundle(&state, &root, Some(&archived_digest)).unwrap();
         assert_eq!(selected.as_ref().versions[0].nodes[0].id, "target:start");
-        let current = select_bundle(&state, &root, Some(&state.sha256.to_uppercase())).unwrap();
+        let current_digest = state.read_live().sha256.clone();
+        let current = select_bundle(&state, &root, Some(&current_digest.to_uppercase())).unwrap();
         assert_eq!(current.as_ref().versions[0].nodes[0].id, "target:other");
         assert!(matches!(
             select_bundle(&state, &root, Some("not-a-digest")),
@@ -3944,16 +4812,45 @@ mod tests {
     }
 
     #[test]
+    fn one_edge_confirmation_writes_that_edge_and_leaves_another_unconfirmed() {
+        let bundle = serde_json::json!({
+            "schemaVersion": "1.0.0",
+            "versions": [{
+                "id": "scan",
+                "label": "Scanned draft — all links unconfirmed",
+                "nodes": [
+                    {"id": "module:a.ts", "label": "a", "kind": "service"},
+                    {"id": "module:b.ts", "label": "b", "kind": "service"},
+                    {"id": "module:c.ts", "label": "c", "kind": "service"}
+                ],
+                "edges": [
+                    {"from": "module:a.ts", "to": "module:b.ts", "type": "dependsOn", "inferred": true},
+                    {"from": "module:a.ts", "to": "module:c.ts", "type": "dependsOn", "inferred": true}
+                ]
+            }]
+        });
+        let bytes = serde_json::to_vec(&bundle).unwrap();
+        let written = super::confirm_loaded_edge(&bytes, "scan", "module:a.ts", "module:b.ts", "dependsOn").unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        let edges = value["versions"][0]["edges"].as_array().unwrap();
+        assert_eq!(edges[0]["confirmation"]["state"], "confirmed");
+        assert_eq!(edges[0]["confirmation"]["sinceVersion"], "scan");
+        assert_eq!(edges[0]["inferred"], true);
+        assert!(edges[1].get("confirmation").is_none());
+        assert!(super::confirm_loaded_edge(&written, "scan", "module:a.ts", "module:b.ts", "dependsOn").is_err());
+        let path = std::env::temp_dir().join(format!("pt-confirm-{}-{}.json", std::process::id(), "one"));
+        super::write_file_atomic(&path, &written).unwrap();
+        let stored = std::fs::read(&path).unwrap();
+        assert_eq!(stored, written);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn save_bundle_source_accepts_mixed_case_current_digest() {
         let bundle = serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"versions":[]}))
             .unwrap();
         let digest = sha256_hex(&bundle);
-        let state = super::ServerState {
-            bytes: bundle.clone().into(),
-            bundle: std::sync::Arc::new(serde_json::from_slice(&bundle).unwrap()),
-            sha256: digest.clone(),
-            mode: "read-only",
-        };
+        let state = super::ServerState::new(bundle.clone(), "read-only", None);
         let root = http_test_root("save-digest");
         let (selected, bytes) = super::save_bundle_source(
             &state,

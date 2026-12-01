@@ -11,18 +11,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
       - name: Build
         run: cargo build --locked
+      - name: Install web assets
+        run: npm --prefix web ci
+      - name: Build web assets
+        run: npm --prefix web run build
+      - name: Contract negative evidence
+        run: |
+          node --disable-warning=ExperimentalWarning --experimental-strip-types tests/contract-negative-evidence.mjs > /tmp/contract-negative-evidence.json
+          cmp docs/reviews/2026-11-30-contract-negative-evidence.json /tmp/contract-negative-evidence.json
       - name: CLI output envelope
         run: node tests/cli-output-envelope.mjs
       - name: CLI/HTTP parity
         run: node tests/cli-http-parity.mjs
       - name: Candidate mapping acceptance
         run: node tests/candidate-mapping-acceptance.mjs
+      - name: Portable package smoke
+        run: |
+          PROFILE=debug scripts/package-portable.sh
+          node tests/portable-release-smoke.mjs > /tmp/portable-release-smoke.json
+          cmp docs/reviews/2026-11-30-portable-smoke.json /tmp/portable-release-smoke.json
 
   web:
     runs-on: ubuntu-latest
