@@ -2,7 +2,6 @@ import { anchorHint, edgeColor, edgeGroup, edgeStateLabel, group, isUnconfirmedE
 import { kindCounts, scopeLine } from '../graph-reading';
 import { esc } from '../inspector';
 import { interiorMarkup, nodeInterior, recordedReceipt, threadFromVersions } from '../node-interior';
-import { showsUnverified } from '../reading';
 import { readCapture } from '../capture';
 import { sameEdge } from '../path-query';
 import { state } from '../state';
@@ -80,7 +79,7 @@ export function renderLogicMap() {
     const by = b.y + delta + (self ? 8 : 0);
     const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta;
     const active = e.from === state.selected || e.to === state.selected;
-    return { e, color, active, ax, ay, bx, by, bend, labelX: bend, labelY, unverified: showsUnverified(e, nodes) };
+    return { e, color, active, ax, ay, bx, by, bend, labelX: bend, labelY, unverified: isUnconfirmedEdge(e) };
   });
   const byLabelX = [...edgeSpecs].sort((s, t) => s.labelX - t.labelX || s.labelY - t.labelY);
   for (let i = 0; i < byLabelX.length; i++) {

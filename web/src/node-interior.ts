@@ -1,4 +1,4 @@
-import type { Node } from './graph';
+import { isUnconfirmedEdge, type Check, type Edge, type Node } from './graph.ts';
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] ?? char));
 
@@ -26,7 +26,7 @@ export function nodeInterior(
   const trigger = node.description?.trim() || node.check?.expected.trim() || '';
   const link = node.codeLinks?.find(item => item.path.trim() && item.symbol.trim());
   const code = link ? `${link.path} :: ${link.symbol}` : node.source?.trim() || '';
-  const receipt = node.check?.observed.trim() || receiptNote.trim();
+  const receipt = formatReceipt(node.check) || receiptNote.trim();
   return [
     { key: 'frame', title: '画面', text: hasFrame ? '已记录画面' : EMPTY.frame, recorded: hasFrame },
     { key: 'trigger', title: '触发条件', text: trigger || EMPTY.trigger, recorded: Boolean(trigger) },
@@ -46,31 +46,35 @@ export function interiorMarkup(cells: readonly InteriorCell[], imageSrc = ''): s
 
 export type ProposedLine = { text: string; verified: false; confirmsEdge: false };
 
+function formatReceipt(check?: Check): string {
+  const observation = check?.observed.trim();
+  if (!observation) return '';
+  const scope = [check?.revision.trim(), check?.method.trim()].filter(Boolean).join(' · ');
+  return scope ? `${observation} (${scope})` : observation;
+}
+
 export function recordedReceipt(
   nodeId: string,
   nodes: readonly Pick<Node, 'id' | 'kind' | 'check'>[],
-  edges: readonly { from: string; to: string }[] = [],
+  edges: readonly Edge[] = [],
 ): string {
-  const self = nodes.find(node => node.id === nodeId);
-  const own = self?.check?.observed.trim() ?? '';
+  const own = formatReceipt(nodes.find(node => node.id === nodeId)?.check);
   if (own) return own;
-  const evidenceIds = new Set(
-    nodes.filter(node => node.kind === 'evidence' && node.check?.observed.trim()).map(node => node.id),
-  );
-  const linked = edges.some(edge =>
-    (edge.from === nodeId && evidenceIds.has(edge.to)) || (edge.to === nodeId && evidenceIds.has(edge.from)),
-  );
-  if (!linked) return '';
-  const evidence = nodes.find(node => evidenceIds.has(node.id) && edges.some(edge =>
-    (edge.from === nodeId && edge.to === node.id) || (edge.to === nodeId && edge.from === node.id),
-  ));
-  return evidence?.check?.observed.trim() ?? '';
+
+  // Only an explicit subject-to-evidence association can scope a separate
+  // receipt. A dependency, reverse link, or candidate never supplies one.
+  const evidenceIds = new Set(edges.filter(edge =>
+    edge.from === nodeId && edge.type === 'supportedBy' && !isUnconfirmedEdge(edge),
+  ).map(edge => edge.to));
+  const receipts = nodes.filter(node => node.kind === 'evidence' && evidenceIds.has(node.id))
+    .map(node => formatReceipt(node.check)).filter(Boolean);
+  return receipts.join(' / ');
 }
 
 export function threadFromVersions(
   versions: readonly {
     nodes: readonly Pick<Node, 'id' | 'kind' | 'check'>[];
-    edges?: readonly { from: string; to: string }[];
+    edges?: readonly Edge[];
   }[],
   candidates: readonly { objectId: string; source: string; rank: number }[] = [],
 ) {

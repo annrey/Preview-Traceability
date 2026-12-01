@@ -3,10 +3,10 @@
 // not a sentence. An unconfirmed link is named as unconfirmed.
 
 import { explicitNodeLinks } from './canvas.ts';
-import { edgeState, nodeCaption, type Edge, type Node, type Version } from './graph.ts';
+import { edgeState, nodeCaption, type Edge, type Version } from './graph.ts';
 
 export type ReadingRole = 'object' | 'dependency' | 'record';
-export type ReadingBasis = 'confirmed' | 'declared' | 'unverified' | 'receipt';
+export type ReadingBasis = 'confirmed' | 'declared' | 'unconfirmed';
 
 export type ReadingLine = {
   role: ReadingRole;
@@ -24,6 +24,7 @@ export function objectReading(version: Version, objectId: string): ReadingLine[]
   const byId = new Map(version.nodes.map(item => [item.id, item]));
   const name = nodeCaption(node);
   const place = node.kind === 'target' || node.kind === 'component' ? 'surface object' : node.kind;
+  const known = node.status !== 'missing' && !/cause is unknown/i.test(node.description ?? '');
   const lines: ReadingLine[] = [{
     role: 'object',
     text: node.status === 'missing'
@@ -31,13 +32,13 @@ export function objectReading(version: Version, objectId: string): ReadingLine[]
       : /cause is unknown/i.test(node.description ?? '')
         ? `${name} is the ${place} in view. The cause is unknown.`
         : `${name} is the ${place} in view.`,
-    confirmed: node.status !== 'missing' && !/cause is unknown/i.test(node.description ?? ''),
-    basis: node.status !== 'missing' && !/cause is unknown/i.test(node.description ?? '') ? 'confirmed' : 'unverified',
+    confirmed: known,
+    basis: known ? 'confirmed' : 'unconfirmed',
   }];
   const { incoming, outgoing } = explicitNodeLinks(version, objectId);
   for (const edge of outgoing) {
     if (!LOGIC.has(edge.type)) continue;
-    lines.push(dependencyLine(name, edge, caption(byId, edge.to), byId));
+    lines.push(dependencyLine(name, edge, caption(byId, edge.to)));
   }
   const seen = new Set<string>();
   for (const edge of [...outgoing, ...incoming]) {
@@ -45,7 +46,7 @@ export function objectReading(version: Version, objectId: string): ReadingLine[]
     const key = `${edge.from}|${edge.to}|${edge.type}|${edgeState(edge)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    lines.push(recordLine(name, edge, objectId, caption(byId, edge.from === objectId ? edge.to : edge.from), byId));
+    lines.push(recordLine(name, edge, objectId, caption(byId, edge.from === objectId ? edge.to : edge.from)));
   }
   return lines;
 }
@@ -55,48 +56,38 @@ function caption(byId: Map<string, { label: string; contextLabel?: string }>, id
   return node ? nodeCaption(node) : id;
 }
 
-function receiptCovers(edge: Edge, byId: Map<string, Node>): boolean {
-  return [edge.from, edge.to].some(id => Boolean(byId.get(id)?.check?.observed.trim()));
-}
-
-export function showsUnverified(edge: Edge, nodes: readonly Node[]): boolean {
-  return linkBasis(edge, new Map(nodes.map(node => [node.id, node]))) === 'unverified';
-}
-
-function linkBasis(edge: Edge, byId: Map<string, Node>): ReadingBasis {
+function linkBasis(edge: Edge): ReadingBasis {
   const state = edgeState(edge);
   if (state === 'confirmed') return 'confirmed';
   if (state === 'declared') return 'declared';
-  if (receiptCovers(edge, byId)) return 'receipt';
-  return 'unverified';
+  return 'unconfirmed';
 }
 
-function linkClause(edge: Edge, byId: Map<string, Node>): string {
-  const basis = linkBasis(edge, byId);
+function linkClause(edge: Edge): string {
+  const basis = linkBasis(edge);
   if (basis === 'confirmed') return 'The link is confirmed.';
   if (basis === 'declared') return 'The link is declared.';
-  if (basis === 'receipt') return 'A test receipt is recorded. The link is not confirmed.';
-  return '未验证';
+  return 'The link is not confirmed.';
 }
 
-function dependencyLine(name: string, edge: Edge, other: string, byId: Map<string, Node>): ReadingLine {
+function dependencyLine(name: string, edge: Edge, other: string): ReadingLine {
   const verb = edge.type === 'calls' ? 'calls' : edge.type === 'readsFrom' ? 'reads' : 'depends on';
-  const basis = linkBasis(edge, byId);
+  const basis = linkBasis(edge);
   return {
     role: 'dependency',
-    text: `${name} ${verb} ${other}. ${linkClause(edge, byId)}`,
+    text: `${name} ${verb} ${other}. ${linkClause(edge)}`,
     confirmed: basis === 'confirmed',
     basis,
   };
 }
 
-function recordLine(name: string, edge: Edge, objectId: string, other: string, byId: Map<string, Node>): ReadingLine {
+function recordLine(name: string, edge: Edge, objectId: string, other: string): ReadingLine {
   const outward = edge.from === objectId;
-  const basis = linkBasis(edge, byId);
   const text = edge.type === 'affects'
     ? outward
-      ? `${name} affects ${other}. ${linkClause(edge, byId)}`
-      : `${other} affects ${name}. ${linkClause(edge, byId)}`
-    : `${other} is a record on ${name}. ${linkClause(edge, byId)}`;
+      ? `${name} affects ${other}. ${linkClause(edge)}`
+      : `${other} affects ${name}. ${linkClause(edge)}`
+    : `${other} is a record on ${name}. ${linkClause(edge)}`;
+  const basis = linkBasis(edge);
   return { role: 'record', text, confirmed: basis === 'confirmed', basis };
 }

@@ -150,7 +150,7 @@ function createPlaneBorder(width: number, height: number, color: string, opacity
 export function mountScene3D(
   mount: HTMLDivElement,
   onSelect: (id: string) => void,
-  hover: { onHover?: (id: string, x: number, y: number) => void; onHoverEnd?: () => void } = {},
+  hover: { onHover?: (id: string, x: number, y: number) => void; onHoverEnd?: () => void; camera?: CameraPreset } = {},
 ): Scene3DController {
   mount.innerHTML = '';
   mount.classList.add('scene-host');
@@ -611,7 +611,7 @@ export function mountScene3D(
 
     if (!hasInitialFit) {
       hasInitialFit = true;
-      frameCamera('hero', false);
+      frameCamera(hover.camera ?? 'hero', false);
     } else if (cameraMode === 'fit') {
       fitCurrentView(true);
     } else if (cameraMode === 'focus' && selectedId && nodePositions.has(selectedId)) {

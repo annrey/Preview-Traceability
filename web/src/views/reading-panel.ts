@@ -25,13 +25,7 @@ export function renderReading() {
   }
   mount.hidden = false;
   mount.innerHTML = `${note}${savedNote}<p class="reading-kicker">Reading</p><ol>${lines.map(line => {
-    const mark = line.basis === 'unverified'
-      ? '<small>未验证</small>'
-      : line.basis === 'declared'
-        ? '<small>Declared</small>'
-        : line.basis === 'receipt'
-          ? '<small>Receipt recorded</small>'
-          : '';
+    const mark = line.basis === 'declared' ? '<small>Declared</small>' : line.basis === 'unconfirmed' ? '<small>Not confirmed</small>' : '';
     return `<li class="${line.basis === 'confirmed' ? 'is-confirmed' : 'is-open'}"><span>${esc(line.text)}</span>${mark}</li>`;
   }).join('')}</ol>`;
 }

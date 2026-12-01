@@ -65,8 +65,7 @@
         {
           "from": "target:button",
           "to": "evidence:button-run",
-          "type": "supportedBy",
-          "inferred": true
+          "type": "supportedBy"
         }
       ]
     }

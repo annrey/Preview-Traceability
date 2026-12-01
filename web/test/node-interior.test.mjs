@@ -71,3 +71,23 @@ test('the synthetic moment frame belongs only to the three recorded targets', ()
   assert.equal(errorCells.find(cell => cell.key === 'receipt').text, '没有测试回执');
   assert.equal(thread.proposed[0].confirmsEdge, false);
 });
+
+test('only direct scoped evidence can supply a different node receipt', () => {
+  const subject = { id: 'target:gap', kind: 'target' };
+  const neighbor = { id: 'evidence:other', kind: 'evidence', check: button.check };
+  const nodes = [subject, neighbor];
+  const scoped = { from: subject.id, to: neighbor.id, type: 'supportedBy' };
+  for (const edge of [
+    { ...scoped, type: 'dependsOn' },
+    { ...scoped, type: 'dependsOn', inferred: true },
+    { ...scoped, inferred: true },
+    { ...scoped, confirmation: { state: 'stale' } },
+    { ...scoped, from: neighbor.id, to: subject.id },
+  ]) {
+    assert.equal(recordedReceipt(subject.id, nodes, [edge]), '');
+    assert.equal(nodeInterior(subject, false, recordedReceipt(subject.id, nodes, [edge]))
+      .find(cell => cell.key === 'receipt').recorded, false);
+  }
+  assert.match(recordedReceipt(subject.id, nodes, [scoped]), /The button ran.*v1.*browser/);
+  assert.match(recordedReceipt(subject.id, [{ ...subject, check: button.check }]), /The button ran/);
+});
