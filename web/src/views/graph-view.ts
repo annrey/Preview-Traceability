@@ -83,7 +83,7 @@ export function renderLogicMap() {
       }
     }
   }
-  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#ff5900' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}</text></g>`).join('');
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#67ddc8' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}</text></g>`).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
   const cards = nodes.map(n => {
