@@ -5,6 +5,7 @@ import { nodeCaption } from '../graph';
 import { esc } from '../inspector';
 import { type Bundle, state } from '../state';
 import { currentRun, findingEditor, setInspectorTab, ui } from '../shell';
+import { paintFindingNotes, previewNotesText } from './reading-panel';
 
 export const findingFields = ['title', 'reproduction', 'expected', 'actual'] as const;
 export type FindingDraft = { input: FindingInput; runId?: string; candidateId?: string; receipt?: RunReceipt };
@@ -79,7 +80,9 @@ export function renderFinding() {
       <div class="finding-actions">
         <button type="submit">Download finding JSON</button>
         <button type="button" name="save-workbench">Save to workbench</button>
+        <button type="button" name="collect-notes">Add preview notes to actual</button>
       </div>
+      <section id="finding-notes"></section>
       <section class="saved-findings" aria-label="Saved findings"></section>
       <p class="finding-status" role="status" aria-live="polite"></p>
     </form>
@@ -168,6 +171,21 @@ export function renderFinding() {
     }
   };
   const saveButton = form.elements.namedItem('save-workbench') as HTMLButtonElement;
+  const collectNotes = form.elements.namedItem('collect-notes') as HTMLButtonElement;
+  collectNotes.onclick = () => {
+    const block = previewNotesText(snapshotId);
+    if (!block) {
+      status.textContent = 'There are no preview notes to add.';
+      return;
+    }
+    const actual = form.elements.namedItem('actual') as HTMLTextAreaElement;
+    if (!actual.value.includes(block)) {
+      actual.value = actual.value.trim() ? `${actual.value.trim()}\n${block}` : block;
+      draft.input.actual = actual.value;
+    }
+    status.textContent = 'Preview notes were added to the actual result. They stay on the preview.';
+  };
+  paintFindingNotes();
   const savedSection = findingEditor.querySelector<HTMLElement>('.saved-findings')!;
   const renderSaved = async () => {
     try {

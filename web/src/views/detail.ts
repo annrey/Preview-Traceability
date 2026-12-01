@@ -11,6 +11,7 @@ import { pathQuery, renderPathPanel } from './paths';
 import { bottomDock, currentGraph, detail, directLinksMount, inspectorHeader, inspectorTriggerLabel, linksPane, nodeButton, nodesDrawer, pinned, setInspectorOpen, toggleInspectorBtn, ui, viewer } from '../shell';
 import { refreshSpaceCompare, spaceOptions, syncSpaceCompareChrome } from './space';
 import { compareMarkup } from './compare-panel';
+import { renderReading } from './reading-panel';
 
 export function reflectSelection(el: HTMLElement) {
   const actionOnly = el.dataset.canvasAction !== undefined && state.canvasTool === 'use';
@@ -105,6 +106,7 @@ export function renderDetail() {
     inspectorHeader.innerHTML = '<span class="eyebrow">No selection</span><h2>Select an object</h2>';
     detail.innerHTML = '<p class="muted">Select an element on the canvas to inspect its lineage.</p>';
     directLinksMount.innerHTML = '';
+    renderReading();
     return;
   }
 
@@ -173,4 +175,5 @@ export function renderDetail() {
     };
   });
   wire();
+  renderReading();
 }
