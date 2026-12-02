@@ -1,6 +1,8 @@
 import './style.css';
 import { compatibleBundleSchemaVersion } from './bundle-schema';
 import { bundleSha256Hex } from './finding';
+import { loadCard } from './qa-portable';
+import { browserCardStorage } from './qa-card-storage';
 import { esc } from './inspector';
 import { hideRecordedAnchor, showRecordedAnchor } from './anchor-tip';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
@@ -119,11 +121,18 @@ async function init() {
   try {
     const params = new URLSearchParams(window.location.search);
     const findingId = params.get('finding');
+    const cardId = params.get('qa');
     let text: string;
     let previewMode: string | null;
     let archivedAnchor: { snapshotId: string; objectId: string } | null = null;
 
-    if (findingId) {
+    if (cardId) {
+      const card = await loadCard(browserCardStorage, cardId);
+      text = card.original.bundleJson;
+      state.bundleSha256 = card.original.bundleDigest;
+      archivedAnchor = { snapshotId: card.original.snapshotId, objectId: card.original.objectId };
+      previewMode = 'portable-review';
+    } else if (findingId) {
       if (!/^[0-9a-f]{64}$/.test(findingId)) {
         throw new Error('Finding links use a 64-character lowercase sha256 finding ID.');
       }
@@ -221,7 +230,8 @@ async function init() {
     const select = document.querySelector<HTMLSelectElement>('#version')!;
     select.innerHTML = state.bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
     select.value = state.version.id;
-    await hydrateBoard();
+    // Portable cards restore exact original bytes, not notes from the currently served bundle.
+    if (!cardId) await hydrateBoard();
     const carried = viewpointNoteText(viewpoint);
     if (viewpoint.status === 'applied' && carried) {
       const next = adoptViewpointNote(captureNotes(), viewpoint.snapshotId, viewpoint.objectId, carried);

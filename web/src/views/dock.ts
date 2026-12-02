@@ -14,7 +14,8 @@ export function renderBottomDock() {
   if (state.mode === 'html' || state.mode === 'space') {
     setRuntimePopoverOpen(false);
     const runnable = canRunAssembly();
-    if (!runnable && state.canvasTool === 'use') state.canvasTool = 'select';
+    const portableReview = state.previewMode === 'portable-review';
+    if ((!runnable && state.canvasTool === 'use') || portableReview) state.canvasTool = 'select';
     const count = canvasPins.get(state.version.id)?.size ?? 0;
     const hint = (runnable ? '' : 'Read-only · ') + (state.canvasTool === 'use' ? 'Interact with prototype'
       : state.canvasTool === 'select' ? 'Inspect mapped object' : 'Pin & log finding');
@@ -22,7 +23,7 @@ export function renderBottomDock() {
       <div class="dock-group" role="group" aria-label="Canvas tools">
         <button type="button" data-canvas-tool="use" ${!runnable ? 'disabled' : ''} aria-pressed="${state.canvasTool === 'use'}">Use</button>
         <button type="button" data-canvas-tool="select" aria-pressed="${state.canvasTool === 'select'}">Select</button>
-        <button type="button" data-canvas-tool="mark" aria-pressed="${state.canvasTool === 'mark'}">Mark</button>
+        <button type="button" data-canvas-tool="mark" ${portableReview ? 'disabled' : ''} aria-pressed="${state.canvasTool === 'mark'}">Mark</button>
       </div>
       <span class="hud-sep" aria-hidden="true"></span>
       <span id="canvas-hint" class="dock-hint">${esc(hint)}</span>

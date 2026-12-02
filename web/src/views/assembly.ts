@@ -70,7 +70,7 @@ export function wireAssembly() {
 
 export function activateCanvas(id?: string, action?: () => void) {
   if (state.mode !== 'html' && state.mode !== 'space') return;
-  const intent = resolveCanvasIntent(state.canvasTool, !!action && canRunAssembly());
+  const intent = resolveCanvasIntent(state.previewMode === 'portable-review' ? 'select' : state.canvasTool, !!action && canRunAssembly());
   if (intent === 'run') {
     action?.();
     return;
@@ -87,6 +87,10 @@ export function activateCanvas(id?: string, action?: () => void) {
     pins.add(id);
     paintCanvasNotes();
     scheduleSave();
+    if (state.bundleSha256) {
+      ui.pendingMarkedAnchor = { snapshotId: state.version.id, objectId: id, digest: state.bundleSha256 };
+      ui.renderedFindingKey = '';
+    }
   }
   choose(id, true);
   if (intent === 'mark') {

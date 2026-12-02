@@ -79,6 +79,14 @@ function columnHead(version: Version, node: Node | undefined, side: 'Before' | '
   return `<div class="compare-col-head"><strong>${side} · ${esc(version.id)}</strong><span>${esc(version.label)}</span>${node ? '' : '<p class="compare-missing">Not present in this snapshot. The original selection is unchanged — no counterpart is guessed from labels.</p>'}</div>`;
 }
 
+// Explicit cross-bundle pairing: IDs may differ; never infer a counterpart.
+export function comparePortableMarkup(before: Version, beforeId: string, after: Version | undefined, afterId: string): string {
+  const first = before.nodes.find(n => n.id === beforeId);
+  const second = after?.nodes.find(n => n.id === afterId);
+  if (!after || !second) return `<p class="compare-missing">Candidate counterpart unavailable: <code>${esc(afterId)}</code>. No object was guessed; original selection is unchanged.</p>`;
+  return `<div class="compare-view"><div class="compare-columns">${columnHead(before, first, 'Before')}${columnHead(after, second, 'After')}</div><h3>Fields</h3>${fieldRowsMarkup(diffNodeFields(first, second))}<p class="muted">Explicit pairing is supplied by the reviewer; it is not proof of lineage or execution.</p></div>`;
+}
+
 export function compareMarkup(
   versions: Version[],
   baseId: string,
