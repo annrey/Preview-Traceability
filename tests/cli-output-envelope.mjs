@@ -75,6 +75,7 @@ function finding(objectId, bundleDigest = digest) {
     staleRevision: 0,
     missingSource: 0,
     symbolNotFound: 0,
+    ambiguousSymbol: 0,
     invalidReference: 0,
     notChecked: 1,
   });
@@ -192,10 +193,20 @@ function finding(objectId, bundleDigest = digest) {
   rustLink.language = 'rust';
   delete rustLink.revision;
   writeFileSync(rustBundlePath, JSON.stringify(rustBundle));
-  const unsupported = envelope(['validate', rustBundlePath, '--source-root', dir]).result.sourceResolution;
-  assert.equal(unsupported.counts.notChecked, 1);
-  assert.equal(unsupported.references[0].status, 'notChecked');
-  assert.match(unsupported.references[0].reason, /not supported/);
+  const rustResult = () => envelope(['validate', rustBundlePath, '--source-root', dir]).result;
+  assert.equal(rustResult().sourceResolution.references[0].status, 'resolved');
+  writeFileSync(join(dir, 'lib.rs'), 'fn caller() { route(); } // fn route() {}\n');
+  assert.equal(rustResult().status, 'valid');
+  assert.equal(rustResult().sourceResolution.references[0].status, 'symbolNotFound');
+  writeFileSync(join(dir, 'lib.rs'), 'struct Gateway; impl Gateway { fn route(&self) {} }\n');
+  assert.equal(rustResult().sourceResolution.references[0].status, 'resolved');
+  writeFileSync(join(dir, 'lib.rs'), 'mod one { fn route() {} } mod two { fn route() {} }\n');
+  assert.equal(rustResult().sourceResolution.references[0].status, 'ambiguousSymbol');
+  writeFileSync(join(dir, 'lib.rs'), 'fn route( {\n');
+  assert.equal(rustResult().sourceResolution.references[0].status, 'invalidReference');
+  rustLink.language = 'unknown-language';
+  writeFileSync(rustBundlePath, JSON.stringify(rustBundle));
+  assert.equal(rustResult().sourceResolution.references[0].status, 'notChecked');
 
   if (process.platform !== 'win32') {
     execFileSync('mkfifo', [join(dir, 'pipe.ts')]);

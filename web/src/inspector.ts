@@ -93,8 +93,8 @@ export function detailMarkup(view: DetailView, nodeButton: (n: Node) => string, 
     </section>
     <section class="inspect-backend"><h3>Backend logic</h3>
     <p class="description">${esc(node.description || 'No description provided for this node.')}</p>
-    ${!evidenceSelection && sourceHint ? `<p class="source">Source: ${esc(sourceHint)}</p>` : ''}
-    ${node.codeLinks?.length ? `<div class="channel-block"><h3>Code links</h3>${node.codeLinks.map(l => `<div class="channel-row"><code>${esc(l.path)} :: ${esc(l.symbol)}</code>${l.language || l.revision ? ` <small>${esc([l.language, l.revision ? `rev ${l.revision}` : ''].filter(Boolean).join(' · '))}</small>` : ''}</div>`).join('')}</div>` : ''}
+    ${!evidenceSelection && sourceHint ? `<p class="source">Recorded source: ${esc(sourceHint)}</p>` : ''}
+    ${node.codeLinks?.length ? `<div class="channel-block"><h3>Recorded code links</h3><p class="muted">Source presence is not checked in this view.</p>${node.codeLinks.map(l => `<div class="channel-row"><code>${esc(l.path)} :: ${esc(l.symbol)}</code>${l.language || l.revision ? ` <small>${esc([l.language, l.revision ? `rev ${l.revision}` : ''].filter(Boolean).join(' · '))}</small>` : ''}</div>`).join('')}</div>` : ''}
     ${node.pluginData && Object.keys(node.pluginData).length ? `<div class="channel-block"><h3>Adapter data</h3>${Object.entries(node.pluginData).map(([key, value]) => `<div class="channel-row"><code>${esc(key)}=${esc(value)}</code></div>`).join('')}</div>` : ''}
     <div class="status ${missing ? 'warning' : ''}">${missing ? '◌ Evidence gap detected' : '✓ Supporting records available'}<small>${missing ? 'Missing records are not inferred or fabricated.' : 'Linked records are not independently verified.'}</small>${unconfirmedNotice([...view.incoming, ...view.outgoing], 'small')}</div>
     <h3>${evidenceSelection ? 'Selected development record' : 'Supporting evidence'}</h3>

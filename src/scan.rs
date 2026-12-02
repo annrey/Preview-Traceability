@@ -493,7 +493,17 @@ fn syntax_declares_symbol(root: tree_sitter::Node<'_>, source: &str, symbol: &st
     })
 }
 
+fn rust_source(relative_path: &str, language: Option<&str>) -> bool {
+    match language {
+        Some(language) => language.eq_ignore_ascii_case("rust") || language.eq_ignore_ascii_case("rs"),
+        None => Path::new(relative_path).extension().is_some_and(|ext| ext == "rs"),
+    }
+}
+
 pub fn source_language_supported(relative_path: &str, language: Option<&str>) -> bool {
+    if rust_source(relative_path, language) {
+        return true;
+    }
     if let Some(language) = language {
         return matches!(
             language.to_ascii_lowercase().as_str(),
@@ -519,6 +529,7 @@ pub fn source_language_supported(relative_path: &str, language: Option<&str>) ->
 pub enum SourceSymbolLookup {
     Found,
     NotFound,
+    Ambiguous,
     Unparseable,
     Unsupported,
 }
@@ -546,12 +557,69 @@ fn uses_tsx_for_language(relative_path: &str, language: Option<&str>) -> bool {
         .is_some_and(|language| matches!(language, "javascript" | "js" | "mjs" | "cjs"))
 }
 
+// Parse declarations, not comments, strings, call sites or macro bodies.
+// A bare name with more than one declaration is ambiguous, not a verified anchor.
+fn lookup_rust_symbol(text: &str, symbol: &str) -> SourceSymbolLookup {
+    use syn::visit::{self, Visit};
+
+    struct Counter<'a> {
+        name: &'a str,
+        matches: usize,
+    }
+    impl Counter<'_> {
+        fn record(&mut self, ident: &syn::Ident) {
+            if ident == self.name {
+                self.matches += 1;
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Counter<'_> {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            let ident = match item {
+                syn::Item::Const(node) => &node.ident,
+                syn::Item::Enum(node) => &node.ident,
+                syn::Item::Fn(node) => &node.sig.ident,
+                syn::Item::Mod(node) => &node.ident,
+                syn::Item::Static(node) => &node.ident,
+                syn::Item::Struct(node) => &node.ident,
+                syn::Item::Trait(node) => &node.ident,
+                syn::Item::Type(node) => &node.ident,
+                syn::Item::Union(node) => &node.ident,
+                _ => return visit::visit_item(self, item),
+            };
+            self.record(ident);
+            visit::visit_item(self, item);
+        }
+        fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+            self.record(&method.sig.ident);
+            visit::visit_impl_item_fn(self, method);
+        }
+    }
+
+    if syn::parse_str::<syn::Ident>(symbol).is_err() {
+        return SourceSymbolLookup::Unsupported;
+    }
+    let Ok(file) = syn::parse_file(text) else {
+        return SourceSymbolLookup::Unparseable;
+    };
+    let mut counter = Counter { name: symbol, matches: 0 };
+    counter.visit_file(&file);
+    match counter.matches {
+        0 => SourceSymbolLookup::NotFound,
+        1 => SourceSymbolLookup::Found,
+        _ => SourceSymbolLookup::Ambiguous,
+    }
+}
+
 pub fn lookup_source_symbol(
     text: &str,
     relative_path: &str,
     symbol: &str,
     language: Option<&str>,
 ) -> SourceSymbolLookup {
+    if rust_source(relative_path, language) {
+        return lookup_rust_symbol(text, symbol);
+    }
     if !source_language_supported(relative_path, language) {
         return SourceSymbolLookup::Unsupported;
     }

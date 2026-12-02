@@ -1,8 +1,10 @@
 import { hitTestHotspots, hotspotPercent, readCapture } from '../capture';
 import { displayContextLabel, group, nodeCaption } from '../graph';
 import { esc } from '../inspector';
-import { state } from '../state';
+import { screenshotBundle } from '../capture-draft';
+import { state, type Bundle } from '../state';
 import { viewer } from '../shell';
+import { captureDraftMarkup, wireCaptureDraft } from './capture-draft-controls';
 import { activateCanvas } from './assembly';
 
 // One module-level registration tracks the single open picker. A per-picker
@@ -23,20 +25,22 @@ window.addEventListener('keydown', e => {
   activeCapturePicker.close();
 }, true);
 
-export function renderCapture(mount: HTMLElement = viewer) {
-  const capture = readCapture(state.version.capture, state.version.nodes);
+export function renderCapture(mount: HTMLElement = viewer, bundle: Bundle = state.bundle, snapshot = state.version) {
+  const capture = readCapture(snapshot.capture, snapshot.nodes);
   if (!capture) {
     mount.innerHTML = '<div class="artboard-stage"><div class="artboard-card empty-card">This capture is invalid. No image or hotspots are shown.</div></div>';
     return;
   }
-  const nodes = new Map(state.version.nodes.map(node => [node.id, node]));
+  const nodes = new Map(snapshot.nodes.map(node => [node.id, node]));
   const hotspots = capture.hotspots.map(box => ({ box, node: nodes.get(box.nodeId)! }));
+  const mapped = new Set(hotspots.map(({ box }) => box.nodeId));
+  const unmapped = snapshot.nodes.filter(node => node.kind === 'target' && !mapped.has(node.id));
   const contextual = hotspots.filter(({ node }) => displayContextLabel(node.contextLabel));
   mount.innerHTML = `<div class="artboard-stage">
     <div class="artboard-card capture-card">
-      <p id="capture-status" class="capture-status" role="status">Captured frame · ${capture.hotspots.length ? 'Select a mapped region' : 'No mapped regions'}</p>
+      <p id="capture-status" class="capture-status" role="status">${bundle === state.bundle ? 'Captured frame' : 'Local screenshot draft'} · ${capture.hotspots.length ? 'Select a mapped region' : 'No mapped regions'}</p>
       <div id="capture-frame" style="aspect-ratio:${capture.width}/${capture.height}">
-        <img id="capture-image" src="${capture.imageSrc}" alt="Stored screenshot of ${esc(state.version.label)}">
+        <img id="capture-image" src="${capture.imageSrc}" alt="Stored screenshot of ${esc(snapshot.label)}">
         ${hotspots.map(({ box, node }) => {
           const caption = esc(nodeCaption(node) + ' · ' + node.id);
           const { left, top, width, height } = hotspotPercent(box, capture);
@@ -44,6 +48,7 @@ export function renderCapture(mount: HTMLElement = viewer) {
             aria-label="${caption}" title="${caption}" style="left:${left}%;top:${top}%;width:${width}%;height:${height}%"></button>`;
         }).join('')}
       </div>
+      ${captureDraftMarkup(unmapped)}
       ${contextual.length ? `<div id="capture-captions" role="group" aria-label="Mapped objects">
         <span>Mapped</span>
         ${contextual.map(({ node }) => `<button type="button" data-node="${esc(node.id)}"
@@ -57,6 +62,8 @@ export function renderCapture(mount: HTMLElement = viewer) {
     mount.querySelector<HTMLElement>('#capture-frame')!.hidden = true;
     const captions = mount.querySelector<HTMLElement>('#capture-captions');
     if (captions) captions.hidden = true;
+    mount.querySelector<HTMLButtonElement>('.capture-draw')!.hidden = true;
+    mount.querySelector<HTMLFormElement>('.capture-draft')!.hidden = true;
     mount.querySelector('#capture-status')!.textContent = 'The stored screenshot could not be decoded. No hotspots are shown.';
   };
   image.onerror = showImageError;
@@ -74,6 +81,7 @@ export function renderCapture(mount: HTMLElement = viewer) {
     picker = undefined;
     if (activeCapturePicker?.close === closePicker) activeCapturePicker = undefined;
   };
+  wireCaptureDraft(mount, frame, capture, bundle, snapshot.id, closePicker);
   const applyHit = (nodeId: string) => {
     closePicker();
     activateCanvas(nodeId);
@@ -137,4 +145,44 @@ export function renderCapture(mount: HTMLElement = viewer) {
       openPicker(hits, x, y);
     };
   });
+}
+
+
+// Start a separate local capture: no screenshots leave the browser and it
+// does not replace the currently served bundle or write to the source project.
+export function appendScreenshotImport(mount: HTMLElement, onClose: () => void) {
+  const entry = document.createElement('div');
+  entry.className = 'capture-import';
+  entry.innerHTML = '<label>Map a local PNG <input type="file" accept="image/png"></label><p role="status"></p>';
+  mount.querySelector('.artboard-stage')!.prepend(entry);
+  const input = entry.querySelector<HTMLInputElement>('input')!;
+  const status = entry.querySelector('p')!;
+  input.onchange = () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 786_432) {
+      status.textContent = 'This screenshot exceeds 768 KiB.';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (!entry.isConnected || input.files?.[0] !== file) return;
+      try {
+        const draft = screenshotBundle(String(reader.result).split(',')[1] ?? '');
+        renderCapture(mount, draft, draft.versions[0]);
+        const exit = document.createElement('button');
+        exit.type = 'button';
+        exit.className = 'capture-import';
+        exit.textContent = 'Back to prototype';
+        exit.onclick = onClose;
+        mount.querySelector('.capture-card, .empty-card')!.prepend(exit);
+        mount.querySelector('.artboard-stage')!.classList.add('capture-local');
+        mount.querySelector<HTMLButtonElement>('.capture-draw')?.focus();
+      } catch {
+        status.textContent = 'Choose a PNG up to 768 KiB and 4,096 pixels per side.';
+      }
+    };
+    reader.onerror = () => { status.textContent = 'Could not read the local file.'; };
+    reader.readAsDataURL(file);
+  };
 }
