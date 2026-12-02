@@ -2703,6 +2703,165 @@ fn edge_key(edge: &Value) -> Option<(String, String, String)> {
     ))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProjectSync {
+    pub status: &'static str,
+    pub snapshot: String,
+    pub previous_snapshot: Option<String>,
+    pub added_nodes: Vec<String>,
+    pub removed_nodes: Vec<String>,
+    pub added_edges: Vec<(String, String, String)>,
+    pub removed_edges: Vec<(String, String, String)>,
+    pub carried_confirmed: usize,
+    pub fresh_edges: usize,
+}
+
+fn node_ids(version: &Value) -> BTreeSet<String> {
+    version
+        .get("nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|node| node.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect()
+}
+
+fn edge_ids(version: &Value) -> BTreeSet<(String, String, String)> {
+    version
+        .get("edges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(edge_key)
+        .collect()
+}
+
+struct SnapshotDelta {
+    added_nodes: Vec<String>,
+    removed_nodes: Vec<String>,
+    added_edges: Vec<(String, String, String)>,
+    removed_edges: Vec<(String, String, String)>,
+}
+
+fn snapshot_delta(previous: Option<&Value>, next: &Value) -> SnapshotDelta {
+    let old_nodes = previous.map(node_ids).unwrap_or_default();
+    let new_nodes = node_ids(next);
+    let old_edges = previous.map(edge_ids).unwrap_or_default();
+    let new_edges = edge_ids(next);
+    let mut added_nodes: Vec<_> = new_nodes.difference(&old_nodes).cloned().collect();
+    let mut removed_nodes: Vec<_> = old_nodes.difference(&new_nodes).cloned().collect();
+    let mut added_edges: Vec<_> = new_edges.difference(&old_edges).cloned().collect();
+    let mut removed_edges: Vec<_> = old_edges.difference(&new_edges).cloned().collect();
+    added_nodes.sort();
+    removed_nodes.sort();
+    added_edges.sort();
+    removed_edges.sort();
+    SnapshotDelta { added_nodes, removed_nodes, added_edges, removed_edges }
+}
+
+/// Create a project bundle from the first scan, or append a later scan.
+/// The previous snapshot is kept. A removed edge is reported and is not
+/// copied onto a different pair. Confirmed state travels only with the
+/// same endpoints and type.
+pub fn project_sync(existing: Option<Value>, scanned: &Value) -> Result<(Value, ProjectSync), String> {
+    let new_version = scanned
+        .get("versions")
+        .and_then(Value::as_array)
+        .and_then(|versions| versions.first())
+        .ok_or("scanned bundle has no snapshot")?;
+    let snapshot = new_version
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("scanned snapshot id must be a string")?
+        .to_string();
+    if existing.is_none() {
+        let delta = snapshot_delta(None, new_version);
+        let fresh_edges = new_version.get("edges").and_then(Value::as_array).map(|edges| edges.len()).unwrap_or(0);
+        return Ok((
+            scanned.clone(),
+            ProjectSync {
+                status: "created",
+                snapshot,
+                previous_snapshot: None,
+                added_nodes: delta.added_nodes,
+                removed_nodes: delta.removed_nodes,
+                added_edges: delta.added_edges,
+                removed_edges: delta.removed_edges,
+                carried_confirmed: 0,
+                fresh_edges,
+            },
+        ));
+    }
+    let mut bundle = existing.unwrap();
+    let previous = bundle
+        .get("versions")
+        .and_then(Value::as_array)
+        .and_then(|versions| versions.last())
+        .cloned();
+    let appended = append_scanned_snapshot(&mut bundle, scanned)?;
+    let next = bundle
+        .get("versions")
+        .and_then(Value::as_array)
+        .and_then(|versions| versions.last())
+        .ok_or("synced bundle has no snapshot")?;
+    let delta = snapshot_delta(previous.as_ref(), next);
+    Ok((
+        bundle,
+        ProjectSync {
+            status: "updated",
+            snapshot,
+            previous_snapshot: appended.previous_snapshot,
+            added_nodes: delta.added_nodes,
+            removed_nodes: delta.removed_nodes,
+            added_edges: delta.added_edges,
+            removed_edges: delta.removed_edges,
+            carried_confirmed: appended.carried_confirmed,
+            fresh_edges: appended.fresh_edges,
+        },
+    ))
+}
+
+fn edge_list(edges: &[(String, String, String)]) -> Value {
+    Value::Array(
+        edges
+            .iter()
+            .map(|(from, to, kind)| json!({"from": from, "to": to, "type": kind}))
+            .collect(),
+    )
+}
+
+pub fn agent_packet(bundle: &Value) -> Result<Value, String> {
+    let versions = bundle
+        .get("versions")
+        .and_then(Value::as_array)
+        .filter(|versions| !versions.is_empty())
+        .ok_or("bundle versions must be a nonempty array")?;
+    let latest = versions.last().unwrap();
+    let previous = versions.len().checked_sub(2).map(|index| &versions[index]);
+    let snapshot = latest.get("id").and_then(Value::as_str).unwrap_or("");
+    let delta = snapshot_delta(previous, latest);
+    let unconfirmed = latest
+        .get("edges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|edge| edge.get("inferred").and_then(Value::as_bool) == Some(true))
+        .filter(|edge| edge.get("confirmation").and_then(|confirmation| confirmation.get("state")).and_then(Value::as_str) != Some("confirmed"))
+        .count();
+    Ok(json!({
+        "schemaVersion": 1,
+        "role": "ai-tool-packet",
+        "latestSnapshot": snapshot,
+        "previousSnapshot": previous.and_then(|version| version.get("id")).and_then(Value::as_str),
+        "addedNodes": delta.added_nodes,
+        "removedNodes": delta.removed_nodes,
+        "addedEdges": edge_list(&delta.added_edges),
+        "removedEdges": edge_list(&delta.removed_edges),
+        "unconfirmedScanEdges": unconfirmed,
+        "limits": "Inferred edges are not confirmed. This packet does not run the project.",
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2752,6 +2911,56 @@ mod tests {
         assert_eq!(edges[0]["inferred"], true);
         assert!(edges[1].get("confirmation").is_none());
         assert!(append_scanned_snapshot(&mut bundle, &scanned).unwrap_err().starts_with("conflict:"));
+    }
+
+    #[test]
+    fn a_new_project_lists_additions_and_a_later_scan_lists_removals() {
+        let first = json!({
+            "schemaVersion": "1.0.0",
+            "versions": [{
+                "id": "scan-1",
+                "label": "Scanned draft — all links unconfirmed",
+                "nodes": [
+                    {"id": "module:a.ts", "label": "a", "kind": "service"},
+                    {"id": "module:b.ts", "label": "b", "kind": "service"}
+                ],
+                "edges": [
+                    {"from": "module:a.ts", "to": "module:b.ts", "type": "dependsOn", "inferred": true, "confirmation": {"state": "confirmed", "sinceVersion": "scan-1"}}
+                ]
+            }]
+        });
+        let (created, created_report) = project_sync(None, &first).unwrap();
+        assert_eq!(created_report.status, "created");
+        assert_eq!(created_report.added_nodes, vec!["module:a.ts".to_string(), "module:b.ts".to_string()]);
+        assert!(created_report.removed_nodes.is_empty());
+        assert_eq!(created_report.removed_edges.len(), 0);
+        let second = json!({
+            "schemaVersion": "1.0.0",
+            "versions": [{
+                "id": "scan-2",
+                "label": "Scanned draft — all links unconfirmed",
+                "nodes": [
+                    {"id": "module:a.ts", "label": "a", "kind": "service"},
+                    {"id": "module:c.ts", "label": "c", "kind": "service"}
+                ],
+                "edges": [
+                    {"from": "module:a.ts", "to": "module:c.ts", "type": "dependsOn", "inferred": true}
+                ]
+            }]
+        });
+        let (updated, report) = project_sync(Some(created), &second).unwrap();
+        assert_eq!(report.status, "updated");
+        assert_eq!(report.added_nodes, vec!["module:c.ts".to_string()]);
+        assert_eq!(report.removed_nodes, vec!["module:b.ts".to_string()]);
+        assert_eq!(report.added_edges, vec![("module:a.ts".into(), "module:c.ts".into(), "dependsOn".into())]);
+        assert_eq!(report.removed_edges, vec![("module:a.ts".into(), "module:b.ts".into(), "dependsOn".into())]);
+        assert!(!report.added_nodes.iter().any(|id| id == "module:a.ts"));
+        assert!(updated["versions"][1]["edges"][0].get("confirmation").is_none());
+        assert_eq!(updated["versions"][0]["edges"][0]["confirmation"]["state"], "confirmed");
+        let packet = agent_packet(&updated).unwrap();
+        assert_eq!(packet["latestSnapshot"], "scan-2");
+        assert_eq!(packet["removedNodes"][0], "module:b.ts");
+        assert_eq!(packet["limits"], "Inferred edges are not confirmed. This packet does not run the project.");
     }
 
     #[test]
