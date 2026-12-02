@@ -11,7 +11,7 @@ use cap_fs_ext::OpenOptionsSyncExt;
 use cap_std::{ambient_authority, fs::{Dir as CapDir, OpenOptions as CapOpenOptions}};
 use axum::{
     body::Bytes,
-    extract::State,
+    extract::{Path as AxumPath, State},
     http::header::CONTENT_TYPE,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -3107,8 +3107,11 @@ async fn confirm_edge(State(state): State<ServerState>, headers: axum::http::Hea
         .into_response()
 }
 
-fn board_file() -> PathBuf {
-    findings::store_root().join("board.json")
+fn board_file(state: &ServerState, store_root: &Path, digest: &str) -> Result<PathBuf, BundleSelectionError> {
+    // Require a known live bundle or a byte-verified archived original.
+    // Never fall back to the legacy unscoped board.json (left untouched).
+    select_bundle(state, store_root, Some(digest))?;
+    Ok(store_root.join("boards").join(format!("{}.json", digest.to_ascii_lowercase())))
 }
 
 fn validate_board(body: &[u8]) -> Result<String, String> {
@@ -3142,8 +3145,12 @@ fn validate_board(body: &[u8]) -> Result<String, String> {
     serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
 }
 
-async fn get_board() -> impl IntoResponse {
-    match fs::read(board_file()) {
+async fn get_board(State(state): State<ServerState>, AxumPath(digest): AxumPath<String>) -> Response {
+    let path = match board_file(&state, &findings::store_root(), &digest) {
+        Ok(path) => path,
+        Err(error) => return bundle_selection_response(error),
+    };
+    match fs::read(path) {
         Ok(bytes) => (axum::http::StatusCode::OK, [(CONTENT_TYPE, "application/json")], bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (
             axum::http::StatusCode::OK,
@@ -3155,10 +3162,15 @@ async fn get_board() -> impl IntoResponse {
             [(CONTENT_TYPE, "text/plain; charset=utf-8")],
             error.to_string().into_bytes(),
         ),
-    }
+    }.into_response()
 }
 
-async fn put_board(headers: axum::http::HeaderMap, body: Bytes) -> impl IntoResponse {
+async fn put_board(
+    State(state): State<ServerState>,
+    AxumPath(digest): AxumPath<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
     let json_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -3169,19 +3181,22 @@ async fn put_board(headers: axum::http::HeaderMap, body: Bytes) -> impl IntoResp
             axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
             [(CONTENT_TYPE, "text/plain; charset=utf-8")],
             b"board notes must be sent as application/json".to_vec(),
-        );
+        ).into_response();
     }
+    let path = match board_file(&state, &findings::store_root(), &digest) {
+        Ok(path) => path,
+        Err(error) => return bundle_selection_response(error),
+    };
     match validate_board(&body) {
         Ok(pretty) => {
-            if let Some(parent) = board_file().parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Err(error) = write_file_atomic(&board_file(), pretty.as_bytes()) {
+            if let Err(error) = fs::create_dir_all(path.parent().expect("scoped board has a parent"))
+                .and_then(|()| write_file_atomic(&path, pretty.as_bytes()))
+            {
                 return (
                     axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                     [(CONTENT_TYPE, "text/plain; charset=utf-8")],
                     error.to_string().into_bytes(),
-                );
+                ).into_response();
             }
             (
                 axum::http::StatusCode::OK,
@@ -3194,7 +3209,7 @@ async fn put_board(headers: axum::http::HeaderMap, body: Bytes) -> impl IntoResp
             [(CONTENT_TYPE, "text/plain; charset=utf-8")],
             error.into_bytes(),
         ),
-    }
+    }.into_response()
 }
 
 async fn save_finding(
@@ -3482,7 +3497,7 @@ async fn serve(
         .route("/api/impact", get(impact::get_impact))
         .route("/api/path", get(path_query::get_path))
         .route("/api/findings", get(list_findings).post(save_finding))
-        .route("/api/board", get(get_board).put(put_board))
+        .route("/api/board/{digest}", get(get_board).put(put_board))
         .route("/api/confirm-edge", post(confirm_edge))
         .route("/api/findings/{id}", get(get_finding))
         .route("/api/findings/{id}/bundle", get(get_finding_bundle))

@@ -74,7 +74,7 @@ export function renderFinding() {
   const labels = ['Title', 'Steps to reproduce', 'Expected result', 'Actual result'];
   findingEditor.innerHTML = `<div class="finding-card">
     <p class="finding-anchor"><strong>${esc(nodeCaption(node))}</strong><code>${esc(snapshotId)} / ${esc(node.id)}</code></p>
-    <p class="viewpoint-link"><label>Viewpoint <input readonly value="${esc(`${location.origin}${location.pathname}?${viewpointQuery(snapshotId, node.id, state.mode, noteText, camera)}`)}" aria-label="Viewpoint link"></label></p>
+    <p class="viewpoint-link"><label>Viewpoint <input readonly value="${esc(`${location.origin}${location.pathname}?${viewpointQuery(snapshotId, node.id, state.mode, noteText, camera, state.bundleSha256)}`)}" aria-label="Viewpoint link"></label></p>
     <p class="muted">Drafts stay in this page until reload. Nothing is uploaded.</p>
     ${state.previewMode === 'archived-finding' ? '<p class="muted">Viewing byte-verified archived original bundle bytes for a saved finding. This is a readback view, not a replay of the original run.</p>' : ''}
     ${state.bundleSha256 ? '' : '<p class="finding-unbound warning">The bundle digest is unavailable, so this finding cannot be bound to the exact bundle bytes. A reviewer will not be able to verify it was logged against this bundle.</p>'}

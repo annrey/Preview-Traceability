@@ -12,7 +12,15 @@ export type BoardNote = {
 
 export type AnnotationTask = { handled: boolean; confirmsEdge: false };
 
-const STORAGE_KEY = 'pt-board-v1';
+// The legacy, unscoped pt-board-v1 key is intentionally neither read nor
+// deleted. Its notes do not identify which bundle they belong to.
+export function normalizeBoardDigest(value: string | undefined | null): string | undefined {
+  return value && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : undefined;
+}
+
+function storageKey(digest: string): string {
+  return `pt-board-v1:${digest}`;
+}
 
 export function boardGroup(kind: string): 'frontend' | 'backend' {
   return kind === 'target' || kind === 'component' ? 'frontend' : 'backend';
@@ -92,21 +100,33 @@ export function boardDocument(notes: readonly BoardNote[]): string {
   return JSON.stringify({ schemaVersion: 1, notes }, null, 2);
 }
 
-export function loadLocalBoard(): BoardNote[] {
+export function loadLocalBoard(digest: string | undefined): BoardNote[] {
+  const scope = normalizeBoardDigest(digest);
+  if (!scope) return [];
   try {
-    return parseBoard(localStorage.getItem(STORAGE_KEY) ?? '');
+    return parseBoard(localStorage.getItem(storageKey(scope)) ?? '');
   } catch {
     return [];
   }
 }
 
-export function saveLocalBoard(notes: readonly BoardNote[]) {
-  localStorage.setItem(STORAGE_KEY, boardDocument(notes));
+export function saveLocalBoard(digest: string | undefined, notes: readonly BoardNote[]): boolean {
+  const scope = normalizeBoardDigest(digest);
+  if (!scope) return false;
+  try {
+    localStorage.setItem(storageKey(scope), boardDocument(notes));
+    return true;
+  } catch {
+    // A disabled or full local store must not prevent server persistence.
+    return false;
+  }
 }
 
-export async function loadServerBoard(): Promise<BoardNote[] | null> {
+export async function loadServerBoard(digest: string | undefined): Promise<BoardNote[] | null> {
+  const scope = normalizeBoardDigest(digest);
+  if (!scope) return null;
   try {
-    const response = await fetch('/api/board', { headers: { Accept: 'application/json' } });
+    const response = await fetch(`/api/board/${scope}`, { headers: { Accept: 'application/json' } });
     if (!response.ok) return null;
     return parseBoard(await response.text());
   } catch {
@@ -114,9 +134,11 @@ export async function loadServerBoard(): Promise<BoardNote[] | null> {
   }
 }
 
-export async function saveServerBoard(notes: readonly BoardNote[]): Promise<boolean> {
+export async function saveServerBoard(digest: string | undefined, notes: readonly BoardNote[]): Promise<boolean> {
+  const scope = normalizeBoardDigest(digest);
+  if (!scope) return false;
   try {
-    const response = await fetch('/api/board', {
+    const response = await fetch(`/api/board/${scope}`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: boardDocument(notes),
