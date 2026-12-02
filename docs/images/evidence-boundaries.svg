@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 396" role="img" aria-labelledby="title desc">
+<title id="title">Read each kind of record separately</title><desc id="desc">A source reference or a matching file digest does not prove execution.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#9ab1cf"/></marker></defs>
+<rect width="1000" height="396" rx="24" fill="#111929"/>
+<g font-family="system-ui, sans-serif">
+<text x="35" y="47" font-size="32" font-weight="700" fill="#f4f8ff">Read each kind of record separately</text>
+<text x="35" y="78" font-size="17" fill="#b9cce5">A source reference or a matching file digest does not prove execution.</text>
+<text x="36" y="116" font-size="13" letter-spacing="2" font-weight="700" fill="#90a8c7">RECORDS</text>
+<rect x="36" y="130" width="288" height="73" rx="12" fill="#1b2940" stroke="#93d7ff" stroke-width="1.6"/>
+<text x="52" y="160" font-size="20" font-weight="700" fill="#93d7ff">Composition</text>
+<text x="52" y="184" font-size="15" fill="#e0ebfb">What the preview shows.</text>
+<rect x="356" y="130" width="288" height="73" rx="12" fill="#1b2940" stroke="#9cf0c5" stroke-width="1.6"/>
+<text x="372" y="160" font-size="20" font-weight="700" fill="#9cf0c5">Logic link</text>
+<text x="372" y="184" font-size="15" fill="#e0ebfb">What the mapping records.</text>
+<rect x="676" y="130" width="288" height="73" rx="12" fill="#1b2940" stroke="#ffda9a" stroke-width="1.6"/>
+<text x="692" y="160" font-size="20" font-weight="700" fill="#ffda9a">Run receipt</text>
+<text x="692" y="184" font-size="15" fill="#e0ebfb">What a recorded run observed.</text>
+<text x="36" y="249" font-size="13" letter-spacing="2" font-weight="700" fill="#90a8c7">QUESTIONS</text>
+<rect x="36" y="263" width="288" height="73" rx="12" fill="#1b2940" stroke="#93d7ff" stroke-width="1.6"/>
+<text x="52" y="293" font-size="20" font-weight="700" fill="#93d7ff">Object identity</text>
+<text x="52" y="317" font-size="15" fill="#e0ebfb">Which object and snapshot?</text>
+<rect x="356" y="263" width="288" height="73" rx="12" fill="#1b2940" stroke="#9cf0c5" stroke-width="1.6"/>
+<text x="372" y="293" font-size="20" font-weight="700" fill="#9cf0c5">Link status</text>
+<text x="372" y="317" font-size="15" fill="#e0ebfb">Confirmed, declared, or inferred?</text>
+<rect x="676" y="263" width="288" height="73" rx="12" fill="#1b2940" stroke="#ffda9a" stroke-width="1.6"/>
+<text x="692" y="293" font-size="20" font-weight="700" fill="#ffda9a">Evidence scope</text>
+<text x="692" y="317" font-size="15" fill="#e0ebfb">Original run or later reproduction?</text>
+</g></svg>

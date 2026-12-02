@@ -1,12 +1,30 @@
 # TraceBlueprint
 
-A local visual workbench for reviewing software. Start from something you can see, switch between 3D and 2D without losing the selected object, and trace it to the logic, design decisions, and evidence that are available.
+A local visual review workbench. Pick something you can see in a prototype or capture, follow its links to code and evidence, and hand off a finding someone else can reopen.
 
-TraceBlueprint is for the moment someone asks, “What changed here, and how do we know?” A reviewer can mark an object, compare revisions, and hand off a finding that another person or agent can reopen. The board keeps interface composition, implementation links, and evidence separate. A note or candidate link is not proof.
+[![TraceBlueprint’s synthetic assembly prototype with the selected object and its runtime observations](docs/images/readme-prototype.webp)](docs/images/readme-prototype.webp)
 
-## Try it locally
+<sub>Synthetic assembly demo. Imported captures are mapped, not executed.</sub>
 
-Requires Node.js 22.12 or later and stable Rust.
+## Follow an object
+
+![Select a visible object, inspect it in 3D or 2D, then export a finding](docs/images/review-flow.svg)
+
+| 3D context | 2D logic |
+| :---: | :---: |
+| [![3D graph focused on the assembly control](docs/images/readme-3d.webp)](docs/images/readme-3d.webp) | [![2D graph for the same selected assembly control](docs/images/readme-2d.webp)](docs/images/readme-2d.webp) |
+
+<sub>Same snapshot, same object ID. Click an image to see the full capture.</sub>
+
+## Read the evidence
+
+![Composition, logic links, and run receipts are separate records with different evidence limits](docs/images/evidence-boundaries.svg)
+
+A finding is tied to an object and snapshot. A source scan, transcript lead, or matching bundle digest does not prove which code ran. See the [CLI contract](reference/cli-contract.md), [agent imports](reference/agent-import.md), and [review skill](skills/preview-traceability/SKILL.md).
+
+## Quick start
+
+Requires Node.js 22.12+ and stable Rust.
 
 ```sh
 npm --prefix web ci
@@ -14,48 +32,26 @@ npm --prefix web run build
 cargo run --locked
 ```
 
-Open the loopback URL printed by the server. For the bundled browser demo without Rust, run `npm --prefix web run dev` after installing the web dependencies. The browser-only demo does not provide Rust-backed queries or durable server storage.
+Open the loopback URL printed by the server. Choose **Prototype → Auto-assemble**, switch **3D / 2D**, then open **Details → Finding**.
 
-1. Open the synthetic assembly demo and select **Auto-assemble** in v2. Open **Prototype** if the preview is collapsed.
-2. Switch between **3D** and **2D**, then inspect the selected object. Look separately at the frontend composition, logic links, and supporting records.
-3. Switch to v1 to see the earlier **Start Assembly** label. Log a finding on the object or download one to reopen with the CLI.
+- [Browser-only demo and Codex Cloud verification](reference/cloud-preview.md): no Rust-backed queries or durable server storage.
+- [Vision](docs/vision.md) · [Roadmap](docs/roadmap.md) · [Product requirements](docs/rpd.md)
 
-## Review an existing project
-
-Serve a bundle you choose. The synthetic capture below demonstrates two controls with the same label that are distinguishable by context. The workbench does not execute the captured application.
+<details>
+<summary>Review another bundle or develop locally</summary>
 
 ```sh
 cargo run --locked -- serve examples/captured-orders.bundle.json
-```
-
-To try a separate CLI handoff using the assembly demo and its matching finding:
-
-```sh
 cargo run --locked -- review examples/demo.bundle.json examples/demo.finding.json
-```
-
-Source scans and opt-in transcript imports produce leads to review. They do not prove that a function ran or that an agent caused a change. A matching bundle digest identifies the reviewed bytes, not the truth of the evidence. **Find path** currently checks one hop. Mapping does not modify the target project; explicitly saving a workbench annotation or confirming a link can write to local workbench data or the selected bundle.
-
-[CLI contract](reference/cli-contract.md) · [Agent imports](reference/agent-import.md) · [Review skill](skills/preview-traceability/SKILL.md)
-
-## Project direction
-
-- [Vision](docs/vision.md): an object-centered review canvas for visible software behavior, beyond buttons.
-- [Roadmap](docs/roadmap.md): what is next and the evidence required before v1.0.
-- [Product requirements](docs/rpd.md): scope, identity, evidence, and the non-invasive boundary.
-
-The current demo and examples are synthetic. They do not contain real project captures or conversations. The roadmap describes planned work, not shipped features.
-
-## Develop
-
-The web client is in `web/`, the Rust/Axum server and CLI are in `src/`, and synthetic bundles are in `examples/`.
-
-```sh
 npm --prefix web test
 cargo test --locked
 ```
 
-For a local portable build, first build the web client, then run `cargo build --release --locked` and `scripts/package-portable.sh` from a shell that supports the script. The output contains the `preview-provenance` executable, compiled web assets, and the bundled demo. A local package is not a signed release.
+Mapping does not modify the reviewed project. Explicit annotation or confirmation actions can write to the workbench or the selected bundle. **Find path** currently checks one hop.
+
+For a portable local build, build the web client, run `cargo build --release --locked`, then `scripts/package-portable.sh` in a compatible shell. The local package is not a signed release.
+
+</details>
 
 ## Acknowledgments
 
