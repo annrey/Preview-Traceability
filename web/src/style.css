@@ -1948,3 +1948,22 @@ body:has(.capture-drawing:not([hidden])) #reading-strip,
 body:has(#path-panel:not(.collapsed)) #reading-strip {
   display: none;
 }
+
+.board-drafts {
+  position: fixed;
+  z-index: 50;
+  bottom: 5rem;
+  left: 1rem;
+  width: min(24rem, calc(100vw - 2rem));
+  max-height: 46vh;
+  overflow: auto;
+  color: var(--text, #f4f4f5);
+  background: #1f2531;
+  border: 1px solid #d6a155;
+  border-radius: .65rem;
+  box-shadow: 0 .5rem 1.5rem #0005;
+}
+.board-drafts section { padding: .75rem; overflow-wrap: anywhere; color: #f4f4f5; }
+.board-drafts section + section { border-top: 1px solid #696d75; }
+.board-drafts p { margin: .35rem 0; white-space: pre-wrap; }
+.board-drafts button { margin: .25rem .35rem .1rem 0; }

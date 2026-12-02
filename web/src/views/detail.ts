@@ -151,7 +151,7 @@ export function renderDetail() {
   detail.querySelectorAll<HTMLInputElement>('[data-task]').forEach(box => {
     box.onchange = () => {
       setNoteStatus(state.version.id, box.dataset.task ?? '', box.checked ? 'handled' : 'open');
-      scheduleSave();
+      scheduleSave(state.version.id, box.dataset.task ?? '');
     };
   });
   const compareBaseSelect = detail.querySelector<HTMLSelectElement>('#compare-base');

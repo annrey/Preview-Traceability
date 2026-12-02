@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { adoptViewpointNote, boardGroup, layerQueryMatch, mergeBoardNotes, parseBoard, taskFromNote, loadLocalBoard, saveLocalBoard, loadServerBoard, saveServerBoard } from '../src/board.ts';
+import { adoptViewpointNote, boardGroup, layerQueryMatch, applyBoardEdit, parseBoard, taskFromNote, loadLocalBoard, saveLocalBoard, loadServerBoard, saveBoardEdit } from '../src/board.ts';
 
 test('frontend and backend stay in different groups', () => {
   assert.equal(boardGroup('target'), 'frontend');
@@ -42,21 +42,17 @@ test('a viewpoint note is adopted only when that object has no saved text', () =
   assert.equal(blank.notes.length, 1);
 });
 
-test('a local note survives when the server already has a different object', () => {
-  const server = [{ snapshotId: 'v2', objectId: 'target:hero', text: 'Server note', status: 'open' }];
-  const local = [{ snapshotId: 'v2', objectId: 'target:cta', text: 'Browser note', status: 'handled' }];
-  const merged = mergeBoardNotes(local, server);
-  assert.equal(merged.length, 2);
-  assert.equal(merged.find(note => note.objectId === 'target:cta').text, 'Browser note');
-  assert.equal(merged.find(note => note.objectId === 'target:cta').status, 'handled');
-  assert.equal(merged.find(note => note.objectId === 'target:hero').text, 'Server note');
-  const filled = mergeBoardNotes(
-    [{ snapshotId: 'v2', objectId: 'target:hero', text: '', status: 'open' }],
-    server,
-  );
-  assert.equal(filled.length, 1);
-  assert.equal(filled[0].text, 'Server note');
-  assert.equal('confirmsEdge' in filled[0], false);
+test('apply an object edit without replacing another note; never revive a deletion implicitly', () => {
+  const anchor = { snapshotId: 'v2', objectId: 'target:cta' };
+  const value = { text: 'Mine', status: 'open' };
+  const other = { snapshotId: 'v2', objectId: 'target:hero', text: 'Their note', status: 'handled' };
+  const created = applyBoardEdit([other], anchor, null, value);
+  assert.deepEqual(created, { kind: 'changed', notes: [other, { ...anchor, ...value }] });
+  assert.deepEqual(applyBoardEdit(created.notes, anchor, null, value), { kind: 'unchanged' });
+  assert.deepEqual(applyBoardEdit(created.notes, anchor, null, { ...value, text: 'Stale' }), { kind: 'conflict', current: value });
+  assert.deepEqual(applyBoardEdit([other], anchor, value, { ...value, text: 'Stale' }), { kind: 'conflict', current: null });
+  assert.deepEqual(applyBoardEdit([other], other, { text: other.text, status: 'handled' }, { text: other.text, status: 'open' }),
+    { kind: 'changed', notes: [{ ...other, status: 'open' }] });
 });
 
 test('the layer query matches a caption or id and misses a different object', () => {
@@ -78,7 +74,7 @@ test('persistent board scope requires the exact digest; legacy data is left unto
   const calls = [];
   globalThis.fetch = async (url, options) => {
     calls.push([url, options?.method ?? 'GET']);
-    return new Response(JSON.stringify({ schemaVersion: 1, notes: [] }));
+    return new Response(JSON.stringify({ schemaVersion: 1, notes: [] }), { headers: { etag: '"v1"' } });
   };
   t.after(() => { globalThis.localStorage = original; globalThis.fetch = originalFetch; });
   assert.deepEqual(loadLocalBoard(a), []);
@@ -89,7 +85,39 @@ test('persistent board scope requires the exact digest; legacy data is left unto
   assert.equal(saveLocalBoard('', [note]), false);
   assert.equal(JSON.parse(saved.get('pt-board-v1')).notes[0].text, 'A only');
   assert.deepEqual(await loadServerBoard(b), []);
-  assert.equal(await saveServerBoard(a, [note]), true);
-  assert.equal(await saveServerBoard(undefined, [note]), false);
-  assert.deepEqual(calls, [[`/api/board/${b}`, 'GET'], [`/api/board/${a}`, 'PUT']]);
+  assert.deepEqual(await saveBoardEdit(a, true, { snapshotId: note.snapshotId, objectId: note.objectId }, null, { text: note.text, status: note.status }), { kind: 'saved' });
+  assert.deepEqual(await saveBoardEdit('', true, note, null, null), { kind: 'unavailable' });
+  assert.deepEqual(calls, [[`/api/board/${b}`, 'GET'], [`/api/board/${a}`, 'GET'], [`/api/board/${a}`, 'PUT']]);
+});
+
+test('server version race retries an unrelated edit, but blocks a concurrent edit to the same object', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const digest = 'c'.repeat(64);
+  const anchor = { snapshotId: 'v1', objectId: 'mine' };
+  const other = { snapshotId: 'v1', objectId: 'other', text: 'other draft', status: 'open' };
+  const own = { text: 'my draft', status: 'open' };
+  let notes = [];
+  const writes = [];
+  globalThis.fetch = async (_url, options) => {
+    if (options.method !== 'PUT') {
+      return new Response(JSON.stringify({ schemaVersion: 1, notes }), { headers: { etag: `"${notes.length}"` } });
+    }
+    const body = JSON.parse(options.body);
+    writes.push(options.headers['if-match']);
+    if (writes.length === 1) {
+      notes = [other];
+      return new Response('', { status: 412 });
+    }
+    notes = body.notes;
+    return new Response('');
+  };
+  assert.deepEqual(await saveBoardEdit(digest, true, anchor, null, own), { kind: 'saved' });
+  assert.deepEqual(notes, [other, { ...anchor, ...own }]);
+  assert.deepEqual(writes, ['"0"', '"1"']);
+  assert.deepEqual(await saveBoardEdit(digest, true, anchor, null, { ...own, text: 'outdated' }),
+    { kind: 'conflict', current: own });
+  assert.equal(writes.length, 2);
+  assert.deepEqual(await saveBoardEdit(digest, true, anchor, null, own), { kind: 'saved' });
+  assert.equal(writes.length, 2); // Retry after lost acknowledgement.
 });

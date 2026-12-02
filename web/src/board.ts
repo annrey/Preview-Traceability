@@ -18,7 +18,7 @@ export function normalizeBoardDigest(value: string | undefined | null): string |
   return value && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : undefined;
 }
 
-function storageKey(digest: string): string {
+export function storageKey(digest: string): string {
   return `pt-board-v1:${digest}`;
 }
 
@@ -56,32 +56,43 @@ export function adoptViewpointNote(
   };
 }
 
-function noteKey(note: Pick<BoardNote, 'snapshotId' | 'objectId'>): string {
-  return `${note.snapshotId}\n${note.objectId}`;
+export type NoteAnchor = Pick<BoardNote, 'snapshotId' | 'objectId'>;
+export type NoteValue = Pick<BoardNote, 'text' | 'status'> | null;
+
+export function noteKey(anchor: NoteAnchor): string {
+  return JSON.stringify([anchor.snapshotId, anchor.objectId]);
 }
 
-export function mergeBoardNotes(local: readonly BoardNote[], server: readonly BoardNote[]): BoardNote[] {
-  const merged = new Map<string, BoardNote>();
-  for (const note of server) merged.set(noteKey(note), { ...note });
-  for (const note of local) {
-    const existing = merged.get(noteKey(note));
-    if (!existing) {
-      merged.set(noteKey(note), { ...note });
-      continue;
-    }
-    const localText = note.text.trim();
-    const serverText = existing.text.trim();
-    const text = localText || serverText;
-    const status: NoteStatus = note.status === 'handled' || existing.status === 'handled' ? 'handled' : 'open';
-    merged.set(noteKey(note), { snapshotId: note.snapshotId, objectId: note.objectId, text, status });
-  }
-  return [...merged.values()].sort((a, b) => noteKey(a).localeCompare(noteKey(b)));
+export function boardValue(notes: readonly BoardNote[], anchor: NoteAnchor): NoteValue {
+  const note = notes.find(note => noteKey(note) === noteKey(anchor));
+  return note ? { text: note.text, status: note.status } : null;
 }
+
+export function sameNote(a: NoteValue, b: NoteValue): boolean {
+  return a?.text === b?.text && a?.status === b?.status;
+}
+
+export function applyBoardEdit(notes: readonly BoardNote[], anchor: NoteAnchor, base: NoteValue, next: NoteValue):
+  | { kind: 'unchanged' }
+  | { kind: 'conflict'; current: NoteValue }
+  | { kind: 'changed'; notes: BoardNote[] } {
+  const current = boardValue(notes, anchor);
+  if (sameNote(current, next)) return { kind: 'unchanged' };
+  if (!sameNote(current, base)) return { kind: 'conflict', current };
+  const updated = notes.filter(note => noteKey(note) !== noteKey(anchor));
+  if (next) updated.push({ ...anchor, ...next });
+  return { kind: 'changed', notes: updated };
+}
+
+export type BoardSaveResult =
+  | { kind: 'saved' }
+  | { kind: 'conflict'; current: NoteValue }
+  | { kind: 'unavailable' };
 
 export function parseBoard(raw: string): BoardNote[] {
   try {
     const parsed = JSON.parse(raw) as { notes?: unknown };
-    if (!Array.isArray(parsed.notes)) return [];
+    if (!Array.isArray(parsed?.notes)) return [];
     return parsed.notes.flatMap(item => {
       if (!item || typeof item !== 'object') return [];
       const note = item as Partial<BoardNote> & { confirmsEdge?: boolean };
@@ -122,29 +133,59 @@ export function saveLocalBoard(digest: string | undefined, notes: readonly Board
   }
 }
 
-export async function loadServerBoard(digest: string | undefined): Promise<BoardNote[] | null> {
-  const scope = normalizeBoardDigest(digest);
-  if (!scope) return null;
+async function readServerBoard(digest: string): Promise<{ notes: BoardNote[]; etag: string } | null> {
+  const response = await fetch(`/api/board/${digest}`, { cache: 'no-store', headers: { Accept: 'application/json' } });
+  const etag = response.headers.get('etag');
+  if (!response.ok || !etag) return null;
+  const raw = await response.text();
+  const document = JSON.parse(raw);
+  if (document?.schemaVersion !== 1 || !Array.isArray(document.notes)) return null;
+  return { notes: parseBoard(raw), etag };
+}
+
+export async function loadServerBoard(digest: string): Promise<BoardNote[] | null> {
   try {
-    const response = await fetch(`/api/board/${scope}`, { headers: { Accept: 'application/json' } });
-    if (!response.ok) return null;
-    return parseBoard(await response.text());
+    return (await readServerBoard(digest))?.notes ?? null;
   } catch {
     return null;
   }
 }
 
-export async function saveServerBoard(digest: string | undefined, notes: readonly BoardNote[]): Promise<boolean> {
-  const scope = normalizeBoardDigest(digest);
-  if (!scope) return false;
+export async function saveBoardEdit(
+  digest: string, server: boolean, anchor: NoteAnchor, base: NoteValue, next: NoteValue,
+): Promise<BoardSaveResult> {
   try {
-    const response = await fetch(`/api/board/${scope}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: boardDocument(notes),
-    });
-    return response.ok;
+    if (!normalizeBoardDigest(digest)) return { kind: 'unavailable' };
+    if (!server) {
+      if (!navigator.locks) return { kind: 'unavailable' };
+      return await navigator.locks.request(storageKey(digest), () => {
+        // Read inside the lock. A failed read must never become an empty board write.
+        const raw = localStorage.getItem(storageKey(digest));
+        const document = raw === null ? null : JSON.parse(raw);
+        if (raw !== null && !Array.isArray(document?.notes)) return { kind: 'unavailable' };
+        const edit = applyBoardEdit(raw === null ? [] : parseBoard(raw), anchor, base, next);
+        if (edit.kind === 'conflict') return edit;
+        if (edit.kind === 'changed' && !saveLocalBoard(digest, edit.notes)) return { kind: 'unavailable' };
+        return { kind: 'saved' };
+      });
+    }
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const board = await readServerBoard(digest);
+      if (!board) return { kind: 'unavailable' };
+      const edit = applyBoardEdit(board.notes, anchor, base, next);
+      if (edit.kind === 'conflict') return edit;
+      if (edit.kind === 'unchanged') return { kind: 'saved' };
+      const response = await fetch(`/api/board/${digest}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'if-match': board.etag },
+        body: boardDocument(edit.notes),
+      });
+      if (response.ok) return { kind: 'saved' };
+      if (response.status !== 412) return { kind: 'unavailable' };
+    }
   } catch {
-    return false;
+    // A missing acknowledgement is not a successful save. A retry re-reads
+    // the current value and never blindly replaces the board.
   }
+  return { kind: 'unavailable' };
 }

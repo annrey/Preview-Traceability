@@ -3150,19 +3150,35 @@ async fn get_board(State(state): State<ServerState>, AxumPath(digest): AxumPath<
         Ok(path) => path,
         Err(error) => return bundle_selection_response(error),
     };
+    match read_board(&path) {
+        Ok(bytes) => board_response(bytes),
+        Err(error) => board_io_error(error),
+    }
+}
+
+fn read_board(path: &Path) -> io::Result<Vec<u8>> {
     match fs::read(path) {
-        Ok(bytes) => (axum::http::StatusCode::OK, [(CONTENT_TYPE, "application/json")], bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (
-            axum::http::StatusCode::OK,
-            [(CONTENT_TYPE, "application/json")],
-            br#"{"schemaVersion":1,"notes":[]}"#.to_vec(),
-        ),
-        Err(error) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
-            error.to_string().into_bytes(),
-        ),
-    }.into_response()
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(br#"{"schemaVersion":1,"notes":[]}"#.to_vec())
+        }
+        other => other,
+    }
+}
+
+fn board_etag(bytes: &[u8]) -> String {
+    format!("\"{}\"", sha256_hex(bytes))
+}
+
+fn board_response(bytes: Vec<u8>) -> Response {
+    (axum::http::StatusCode::OK, [
+        (CONTENT_TYPE, "application/json".to_string()),
+        (axum::http::header::ETAG, board_etag(&bytes)),
+        (axum::http::header::CACHE_CONTROL, "no-store".to_string()),
+    ], bytes).into_response()
+}
+
+fn board_io_error(error: io::Error) -> Response {
+    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
 }
 
 async fn put_board(
@@ -3187,29 +3203,32 @@ async fn put_board(
         Ok(path) => path,
         Err(error) => return bundle_selection_response(error),
     };
-    match validate_board(&body) {
-        Ok(pretty) => {
-            if let Err(error) = fs::create_dir_all(path.parent().expect("scoped board has a parent"))
-                .and_then(|()| write_file_atomic(&path, pretty.as_bytes()))
-            {
-                return (
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    [(CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    error.to_string().into_bytes(),
-                ).into_response();
-            }
-            (
-                axum::http::StatusCode::OK,
-                [(CONTENT_TYPE, "application/json")],
-                pretty.into_bytes(),
-            )
+    let Some(expected) = headers.get(axum::http::header::IF_MATCH).and_then(|value| value.to_str().ok()) else {
+        return (axum::http::StatusCode::PRECONDITION_REQUIRED, "board writes require the version from GET").into_response();
+    };
+    let expected = expected.to_owned();
+    let pretty = match validate_board(&body) {
+        Ok(pretty) => pretty.into_bytes(),
+        Err(error) => return (axum::http::StatusCode::UNPROCESSABLE_ENTITY, error).into_response(),
+    };
+    // Lock a separate, stable file since the board is atomically replaced. A
+    // second local server using the same store must observe the same lock.
+    match tokio::task::spawn_blocking(move || -> io::Result<Response> {
+        fs::create_dir_all(path.parent().expect("scoped board has a parent"))?;
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true)
+            .truncate(false).open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let current = read_board(&path)?;
+        if expected != board_etag(&current) {
+            return Ok((axum::http::StatusCode::PRECONDITION_FAILED, "board changed; read again before saving").into_response());
         }
-        Err(error) => (
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
-            error.into_bytes(),
-        ),
-    }.into_response()
+        write_file_atomic(&path, &pretty)?;
+        Ok(board_response(pretty))
+    }).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => board_io_error(error),
+        Err(error) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    }
 }
 
 async fn save_finding(
