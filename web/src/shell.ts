@@ -49,6 +49,7 @@ app.innerHTML = `
   <div class="studio-shell">
     <main id="viewer" class="canvas-stage" aria-label="Workspace canvas"></main>
     <aside id="reading-strip" class="reading-strip" aria-label="Reading of the selected object" hidden></aside>
+    <dialog id="legacy-note-dialog" class="legacy-note-dialog" aria-labelledby="legacy-note-title"></dialog>
     <aside id="board-drafts" class="board-drafts" aria-label="Unsaved board notes" aria-live="polite" hidden></aside>
     <div id="anchor-tip" class="anchor-tip" role="tooltip" hidden></div>
 

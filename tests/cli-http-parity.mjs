@@ -266,6 +266,9 @@ async function serve(bundle, extraEnv = {}) {
   try {
     assert.equal((await fetch(`${first.url}/api/board`)).status, 404);
     assert.deepEqual(await (await get(first.url, digestA)).json(), {schemaVersion:1,notes:[]});
+    assert.deepEqual(await (await fetch(`${first.url}/api/board/${digestA}/legacy`)).json(), note('legacy'));
+    assert.equal((await fetch(`${first.url}/api/board/${digestB}/legacy`)).status, 404);
+    assert.equal((await fetch(`${first.url}/api/board/${digestA}/legacy`, { method: 'PUT' })).status, 405);
     const original = (await get(first.url, digestA)).headers.get('etag');
     assert.equal((await put(first.url, digestA, note('unconditional'))).status, 428);
     // Two server processes with one store must not both accept the same base.

@@ -12,8 +12,8 @@ export type BoardNote = {
 
 export type AnnotationTask = { handled: boolean; confirmsEdge: false };
 
-// The legacy, unscoped pt-board-v1 key is intentionally neither read nor
-// deleted. Its notes do not identify which bundle they belong to.
+// The unscoped pt-board-v1 key is not used for normal board reads or writes.
+// Only explicit legacy recovery may read its notes.
 export function normalizeBoardDigest(value: string | undefined | null): string | undefined {
   return value && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : undefined;
 }
@@ -188,4 +188,28 @@ export async function saveBoardEdit(
     // the current value and never blindly replaces the board.
   }
   return { kind: 'unavailable' };
+}
+
+export type LegacyNote = { source: 'Older browser storage' | 'Older local server storage' | 'Browser copy of this package'; note: BoardNote };
+
+export async function readLegacyBoard(digest: string, server: boolean): Promise<{ rows: LegacyNote[]; partial: boolean }> {
+  const rows: LegacyNote[] = [];
+  let partial = false;
+  try {
+    rows.push(...parseBoard(localStorage.getItem('pt-board-v1') ?? '').map(note =>
+      ({ source: 'Older browser storage' as const, note })));
+    if (server) rows.push(...loadLocalBoard(digest).map(note => ({ source: 'Browser copy of this package' as const, note })));
+  } catch {
+    partial = true;
+  }
+  if (server) {
+    try {
+      const response = await fetch(`/api/board/${digest}/legacy`, { cache: 'no-store', headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error('Legacy board unavailable');
+      rows.push(...parseBoard(await response.text()).map(note => ({ source: 'Older local server storage' as const, note })));
+    } catch {
+      partial = true;
+    }
+  }
+  return { rows, partial };
 }

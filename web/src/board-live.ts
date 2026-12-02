@@ -1,4 +1,4 @@
-import { type BoardNote, type NoteAnchor, type NoteValue, loadLocalBoard, loadServerBoard, normalizeBoardDigest, noteKey, sameNote, saveBoardEdit } from './board';
+import { type BoardNote, type NoteAnchor, type NoteValue, loadLocalBoard, loadServerBoard, normalizeBoardDigest, noteKey, readLegacyBoard, sameNote, saveBoardEdit } from './board';
 import { esc } from './inspector';
 import { state } from './state';
 import { canvasNotes, canvasPins } from './shell';
@@ -160,6 +160,7 @@ async function writeDraft(k: string) {
   rememberDrafts();
   paintDrafts();
   if (drafts.get(k)?.outcome === 'pending' && !timers.has(k)) void writeDraft(k);
+  return result;
 }
 
 export function scheduleSave(snapshotId: string, objectId: string, immediate = false) {
@@ -209,8 +210,24 @@ export async function hydrateBoard(server: boolean) {
   for (const [k, draft] of drafts) if (draft.outcome === 'pending') void writeDraft(k);
 }
 
+export async function listLegacyNotes() {
+  if (!scope) return { rows: [], partial: true };
+  return readLegacyBoard(scope, useServer);
+}
+
+export async function claimLegacyNote(digest: string, anchor: NoteAnchor, note: BoardNote) {
+  if (scope !== digest || state.version.id !== anchor.snapshotId || state.selected !== anchor.objectId ||
+      !state.version.nodes.some(node => node.id === anchor.objectId)) return 'wrong-target';
+  const k = noteKey(anchor);
+  if (committed.get(k) || drafts.has(k)) return 'occupied';
+  displayNote(anchor, { text: note.text, status: note.status });
+  const result = await scheduleSave(anchor.snapshotId, anchor.objectId, true);
+  window.dispatchEvent(new Event('board-note-replaced'));
+  return result?.kind ?? 'unavailable';
+}
+
 export function taskListMarkup(): string {
   const notes = captureNotes().filter(note => note.snapshotId === state.version.id);
   const rows = notes.map(note => `<li><label><input type="checkbox" data-task="${esc(note.objectId)}" ${note.status === 'handled' ? 'checked' : ''}> <code>${esc(note.objectId)}</code> ${esc(note.text.trim() || 'Empty note')}</label></li>`).join('');
-  return `<section class="annotation-tasks"><h3>Annotation tasks</h3><p class="muted">Checking an item records that it was handled. It does not confirm a code link.</p>${rows ? `<ul>${rows}</ul>` : '<p class="muted">No notes on this snapshot yet.</p>'}</section>`;
+  return `<section class="annotation-tasks"><h3>Annotation tasks</h3><p class="muted">Checking an item records that it was handled. It does not confirm a code link.</p>${rows ? `<ul>${rows}</ul>` : '<p class="muted">No notes on this snapshot yet.</p>'}<button type="button" id="review-legacy-notes">Review old notes</button></section>`;
 }

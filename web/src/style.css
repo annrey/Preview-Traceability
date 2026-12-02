@@ -1967,3 +1967,18 @@ body:has(#path-panel:not(.collapsed)) #reading-strip {
 .board-drafts section + section { border-top: 1px solid #696d75; }
 .board-drafts p { margin: .35rem 0; white-space: pre-wrap; }
 .board-drafts button { margin: .25rem .35rem .1rem 0; }
+
+.legacy-note-dialog {
+  width: min(34rem, calc(100% - 2rem));
+  max-height: 85vh;
+  color: #f4f4f5;
+  background: #1f2531;
+  border: 1px solid #7e899c;
+  border-radius: .65rem;
+  padding: 1.25rem;
+  overflow-wrap: anywhere;
+}
+.legacy-note-dialog::backdrop { background: #0009; }
+.legacy-note-dialog select { display: block; max-width: 100%; margin: .25rem 0; }
+.legacy-note-dialog form { margin-top: .85rem; }
+.legacy-note-preview { white-space: pre-wrap; }

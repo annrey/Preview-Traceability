@@ -3156,10 +3156,39 @@ async fn get_board(State(state): State<ServerState>, AxumPath(digest): AxumPath<
     }
 }
 
+// Accessed only from the explicit local recovery UI. The old file stays
+// unscoped and read-only; knowing a digest never implies ownership of a note.
+async fn get_legacy_board(State(state): State<ServerState>, AxumPath(digest): AxumPath<String>) -> Response {
+    let root = findings::store_root();
+    if let Err(error) = board_file(&state, &root, &digest) {
+        return bundle_selection_response(error);
+    }
+    let mut bytes = Vec::new();
+    let result = match fs::File::open(root.join("board.json")) {
+        Ok(file) => file.take(512 * 1024 + 1).read_to_end(&mut bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return board_response(read_board_empty()),
+        Err(error) => return board_io_error(error),
+    };
+    if let Err(error) = result {
+        return board_io_error(error);
+    }
+    if bytes.len() > 512 * 1024 {
+        return (axum::http::StatusCode::UNPROCESSABLE_ENTITY, "legacy board exceeds 512 KiB").into_response();
+    }
+    match validate_board(&bytes) {
+        Ok(pretty) => board_response(pretty.into_bytes()),
+        Err(error) => (axum::http::StatusCode::UNPROCESSABLE_ENTITY, error).into_response(),
+    }
+}
+
+fn read_board_empty() -> Vec<u8> {
+    br#"{"schemaVersion":1,"notes":[]}"#.to_vec()
+}
+
 fn read_board(path: &Path) -> io::Result<Vec<u8>> {
     match fs::read(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(br#"{"schemaVersion":1,"notes":[]}"#.to_vec())
+            Ok(read_board_empty())
         }
         other => other,
     }
@@ -3517,6 +3546,7 @@ async fn serve(
         .route("/api/path", get(path_query::get_path))
         .route("/api/findings", get(list_findings).post(save_finding))
         .route("/api/board/{digest}", get(get_board).put(put_board))
+        .route("/api/board/{digest}/legacy", get(get_legacy_board))
         .route("/api/confirm-edge", post(confirm_edge))
         .route("/api/findings/{id}", get(get_finding))
         .route("/api/findings/{id}/bundle", get(get_finding_bundle))
