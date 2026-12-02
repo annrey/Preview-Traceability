@@ -78,3 +78,16 @@ test('a missing object is not a confirmed surface, and an unknown id has no read
   assert.match(lines[0].text, /missing/);
   assert.deepEqual(objectReading(version, 'target:absent'), []);
 });
+
+test('an unrelated endpoint check never verifies a dependency', () => {
+  const edge = { from: surface.id, to: service.id, type: 'dependsOn', inferred: true };
+  const version = {
+    id: 'v1', label: 'v1',
+    nodes: [surface, { ...service, check: { revision: 'v1', method: 'test', expected: 'another action runs', observed: 'another action ran' } }],
+    edges: [edge],
+  };
+  const dependency = objectReading(version, surface.id).find(line => line.role === 'dependency');
+  assert.equal(dependency.basis, 'unconfirmed');
+  assert.equal(dependency.confirmed, false);
+  assert.match(dependency.text, /not confirmed/);
+});

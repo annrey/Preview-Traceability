@@ -68,6 +68,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   camera.position.set(0, 7, 20);
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
   mount.append(renderer.domElement);
   renderer.domElement.setAttribute('aria-label', 'Force-directed 3D logic space');
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -150,9 +152,14 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
 
   // Atmosphere: soft studio lighting plus a slow-drifting particle field.
   function buildAtmosphere() {
-    scene.add(new THREE.AmbientLight('#d5e4f2', 0.55));
-    const key = new THREE.DirectionalLight('#f4fbff', 1.15); key.position.set(8, 14, 6); scene.add(key);
-    const fill = new THREE.DirectionalLight('#cdd9ff', 0.55); fill.position.set(-10, -4, -8); scene.add(fill);
+    scene.add(new THREE.AmbientLight('#2a241c', 0.85));
+    const key = new THREE.DirectionalLight('#fff1d4', 1.35); key.position.set(8, 14, 6); scene.add(key);
+    const fill = new THREE.DirectionalLight('#8aa0b5', 0.28); fill.position.set(-10, -4, -8); scene.add(fill);
+    const grid = new THREE.GridHelper(48, 24, '#6d5a3a', '#241f18');
+    grid.position.y = -6.5;
+    const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
+    gridMats.forEach(mat => { mat.transparent = true; mat.opacity = 0.45; });
+    scene.add(grid);
     const dotCanvas = document.createElement('canvas'); dotCanvas.width = dotCanvas.height = 64;
     const dctx = dotCanvas.getContext('2d')!;
     const grad = dctx.createRadialGradient(32, 32, 0, 32, 32, 32);
@@ -170,7 +177,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     const pgeo = new THREE.BufferGeometry();
     pgeo.setAttribute('position', new THREE.BufferAttribute(ppos, 3));
     pgeo.setAttribute('color', new THREE.BufferAttribute(pcol, 3));
-    const pmat = new THREE.PointsMaterial({ size: 0.45, map: dotTexture, vertexColors: true, transparent: true, opacity: 0.42, depthWrite: false, sizeAttenuation: true });
+    const pmat = new THREE.PointsMaterial({ size: 0.62, map: dotTexture, vertexColors: true, transparent: true, opacity: 0.72, depthWrite: false, sizeAttenuation: true });
     particles = new THREE.Points(pgeo, pmat);
     scene.add(particles);
     resources.push(pgeo, pmat, dotTexture);
@@ -214,7 +221,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
         ? new THREE.MeshBasicMaterial({ color: '#d97f73', wireframe: true, transparent: true, opacity: 0.55 })
         : sn.context
           ? new THREE.MeshBasicMaterial({ color: '#8fa4b2', wireframe: true, transparent: true, opacity: 0.4 })
-          : new THREE.MeshPhysicalMaterial({ color: nodeColor(n), emissive: nodeColor(n), emissiveIntensity: 0.28, roughness: 0.32, metalness: 0.12, clearcoat: 0.6, clearcoatRoughness: 0.35, transparent: true, opacity: n.status === 'missing' ? 0.72 : 0.94 });
+          : new THREE.MeshPhysicalMaterial({ color: nodeColor(n), emissive: nodeColor(n), emissiveIntensity: 0.08, roughness: 0.16, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.18, transparent: true, opacity: n.status === 'missing' ? 0.8 : 0.94 });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(sn.pos.x, sn.pos.y, sn.pos.z);
       mesh.userData.id = sn.id;
@@ -334,9 +341,9 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
       const want = sn.id === selectedId ? 1.45 : 1;
       const s = v.mesh.scale.x + (want - v.mesh.scale.x) * 0.2;
       v.mesh.scale.setScalar(s);
-      if (v.ring && !settled) { v.ring.rotation.y += 0.02; v.ring.rotation.x += 0.008; }
+      if (v.ring) { v.ring.rotation.y += settled ? 0.004 : 0.02; v.ring.rotation.x += settled ? 0.001 : 0.008; }
     }
-    if (particles && !settled) particles.rotation.y += 0.0006;
+    if (particles) particles.rotation.y += settled ? 0.00035 : 0.0006;
     // Tube geometry is re-uploaded every other frame while the layout
     // settles, then once more on the final frame, instead of per frame.
     if (!settled && (frameCount & 1) === 0) syncEdges();
@@ -358,8 +365,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     }
     controls.update();
     renderer.render(scene, camera);
-    const highlighting = [...visuals.values()].some(v => Math.abs(v.mesh.scale.x - (v.mesh.userData.id === selectedId ? 1.45 : 1)) > 0.02);
-    if (alive && (!settled || fly || dragged || highlighting)) raf = requestAnimationFrame(tick);
+    if (alive) raf = requestAnimationFrame(tick);
     else raf = 0;
   }
 

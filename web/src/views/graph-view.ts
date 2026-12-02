@@ -1,6 +1,8 @@
 import { anchorHint, edgeColor, edgeGroup, edgeStateLabel, group, isUnconfirmedEdge, nodeCaption, nodeColor, type Node } from '../graph';
 import { kindCounts, scopeLine } from '../graph-reading';
 import { esc } from '../inspector';
+import { interiorMarkup, nodeInterior, recordedReceipt, threadFromVersions } from '../node-interior';
+import { readCapture } from '../capture';
 import { sameEdge } from '../path-query';
 import { state } from '../state';
 import { choose, wire } from './detail';
@@ -77,7 +79,7 @@ export function renderLogicMap() {
     const by = b.y + delta + (self ? 8 : 0);
     const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta;
     const active = e.from === state.selected || e.to === state.selected;
-    return { e, color, active, ax, ay, bx, by, bend, labelX: bend, labelY };
+    return { e, color, active, ax, ay, bx, by, bend, labelX: bend, labelY, unverified: isUnconfirmedEdge(e) };
   });
   const byLabelX = [...edgeSpecs].sort((s, t) => s.labelX - t.labelX || s.labelY - t.labelY);
   for (let i = 0; i < byLabelX.length; i++) {
@@ -89,7 +91,7 @@ export function renderLogicMap() {
       }
     }
   }
-  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#d7b56a' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}</text></g>`).join('');
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#d7b56a' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}${s.unverified ? ' 未验证' : ''}</text></g>`).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
   const cards = nodes.map(n => {
@@ -113,6 +115,24 @@ export function renderLogicMap() {
       }
     };
   });
+  const selected = nodes.find(node => node.id === state.selected);
+  const panel = document.createElement('div');
+  panel.className = 'node-interior';
+  if (!selected) {
+    panel.hidden = true;
+  } else {
+    const capture = readCapture(state.version.capture, state.version.nodes);
+    const hasFrame = Boolean(capture?.hotspots.some(hotspot => hotspot.nodeId === selected.id));
+    const cells = nodeInterior(selected, hasFrame, recordedReceipt(selected.id, state.version.nodes, state.version.edges));
+    const thread = threadFromVersions(state.bundle.versions);
+    const lines = [
+      ...thread.added.map(text => `<li>${esc(text)}</li>`),
+      ...thread.receipt.map(text => `<li>${esc(text)}</li>`),
+      ...thread.proposed.map(line => `<li>${esc(line.text)}</li>`),
+    ].join('');
+    panel.innerHTML = `<p class="interior-kicker">${esc(nodeCaption(selected))}</p><div class="interior-grid">${interiorMarkup(cells, hasFrame ? capture?.imageSrc : '')}</div><ol class="interior-thread">${lines}</ol>`;
+  }
+  mount.append(panel);
   renderRelationships();
 }
 

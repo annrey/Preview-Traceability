@@ -186,7 +186,7 @@ export function mountScene3D(
   controls.maxDistance = 38;
 
   // Subtle architectural floor reference grid far below the upright Z-planes
-  const grid = new THREE.GridHelper(32, 32, '#1d2d42', '#111a27');
+  const grid = new THREE.GridHelper(32, 32, '#6d5a3a', '#241f18');
   grid.position.y = -4.2;
   const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
   gridMats.forEach(mat => {

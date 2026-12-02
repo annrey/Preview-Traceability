@@ -1248,6 +1248,7 @@ code {
 
 /* 2D Logic Map */
 #logic-map {
+  position: relative;
   width: min(980px, 100%);
   overflow: auto;
 }
@@ -1696,6 +1697,50 @@ body:has(.nodes-drawer:not([hidden])) .space-proto { left: 340px; }
 .annotation-tasks label { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0; }
 
 .viewpoint-link input { width: 100%; background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 2px; }
+
+.node-interior {
+  position: static;
+  width: 100%;
+  margin: 0 0 12px;
+  padding: 10px;
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+}
+
+.node-interior[hidden] { display: none; }
+
+.interior-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.interior-thread {
+  margin: 8px 0 0;
+  padding-left: 1.1rem;
+  font-size: 12px;
+}
+
+.interior-kicker {
+  margin: 0;
+  font: 10px var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.interior-cell h3 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.interior-cell p { margin: 0; font-size: 12px; }
+
+.interior-cell img { display: block; width: 100%; height: 48px; object-fit: cover; margin-bottom: 4px; border-radius: 2px; }
 
 .reading-strip ol {
   margin: 0;
