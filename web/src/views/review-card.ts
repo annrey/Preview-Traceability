@@ -80,7 +80,7 @@ export function openReviewCards(saved?: { id: string; finding: string }) {
   close.append(make('button', 'Close'));
   const title = make('h2', 'Review cards');
   title.id = 'review-card-title';
-  const explanation = make('p', 'Build a local before/after handoff, or open one from a file without the original workspace.');
+  const explanation = make('p', 'Build a local before/after handoff, or open one without the original workspace. The complete finding and both bundles must fit inside one 8 MiB card.');
   const status = make('p');
   status.setAttribute('role', 'status');
   const body = make('div');

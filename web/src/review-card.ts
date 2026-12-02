@@ -17,9 +17,18 @@ const selectionDigest = (c: Omit<Card, 'selectionDigest'>) => exact(JSON.stringi
   c.finding.digest, c.before.digest, c.before.snapshotId, c.before.objectId,
   c.after.digest, c.after.snapshotId, c.after.objectId,
 ]));
-const checkedSize = (s: string) => {
-  if (new TextEncoder().encode(s).length > MAX_REVIEW_CARD_BYTES) throw new Error('Review card exceeds 8 MiB.');
+const checkedSize = (s: string, description = 'Input') => {
+  const bytes = new TextEncoder().encode(s).length;
+  if (bytes > MAX_REVIEW_CARD_BYTES) throw new Error(`${description} exceeds 8 MiB (${bytes.toLocaleString('en-US')} bytes).`);
 };
+function snapshotContent(snapshot: BundleVersion) {
+  // Key order is a serialization detail. Array order and actual field
+  // values are retained. This comparison never replaces the file digests.
+  return JSON.stringify(snapshot, (_key, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  });
+}
 
 // Identity fields cannot have duplicate keys: first/last-wins parsers would
 // otherwise disagree about which snapshot or object is being reviewed.
@@ -87,7 +96,9 @@ function originalFinding(json: string) {
 }
 
 export async function createReviewCard(findingJson: string, beforeJson: string, afterJson: string, after: CardAnchor) {
-  [findingJson, beforeJson, afterJson].forEach(checkedSize);
+  checkedSize(findingJson, 'Original finding');
+  checkedSize(beforeJson, 'Original bundle');
+  checkedSize(afterJson, 'Comparison bundle');
   const finding = originalFinding(findingJson);
   const card: Omit<Card, 'selectionDigest'> = {
     schemaVersion: 1, kind: 'traceblueprint-review-card',
@@ -95,11 +106,15 @@ export async function createReviewCard(findingJson: string, beforeJson: string, 
     before: { digest: finding.digest, json: beforeJson, snapshotId: finding.snapshotId, objectId: finding.objectId },
     after: { digest: await exact(afterJson), json: afterJson, snapshotId: after.snapshotId, objectId: after.objectId },
   };
-  return readReviewCard(JSON.stringify({ ...card, selectionDigest: await selectionDigest(card) }));
+  const raw = JSON.stringify({ ...card, selectionDigest: await selectionDigest(card) });
+  return readReviewCard(raw);
 }
 
 export async function readReviewCard(raw: string) {
-  checkedSize(raw);
+  const size = new TextEncoder().encode(raw).length;
+  if (size > MAX_REVIEW_CARD_BYTES) {
+    throw new Error(`Combined review card exceeds 8 MiB (${size.toLocaleString('en-US')} bytes). It includes the complete finding and both bundles; nothing has been truncated.`);
+  }
   const card = uniqueJson(raw) as Card;
   const part = (p: Card['finding'] | undefined) => typeof p?.digest === 'string' && sha.test(p.digest) && text(p.json);
   const side = (s: CardSide | undefined) => part(s) && id(s?.snapshotId) && id(s?.objectId);
@@ -116,10 +131,13 @@ export async function readReviewCard(raw: string) {
     throw new Error('Finding anchor does not match the original card object.');
   }
   if (await selectionDigest(card) !== card.selectionDigest) throw new Error('Comparison selection digest mismatch.');
-  if (a === b && card.after.snapshotId === card.before.snapshotId) throw new Error('Choose a different comparison revision.');
   const before = locate(card.before);
   if (!before.node) throw new Error('Original object is missing.');
-  return { raw, finding, before, after: locate(card.after), findingId: f, beforeDigest: b, afterDigest: a };
+  const after = a === b && card.after.snapshotId === card.before.snapshotId ? undefined : locate(card.after);
+  if (!after || (before.version.id === after.version.id && snapshotContent(before.version) === snapshotContent(after.version))) {
+    throw new Error('Selected snapshot has not changed. Choose a different comparison revision.');
+  }
+  return { raw, finding, before, after, findingId: f, beforeDigest: b, afterDigest: a };
 }
 
 export type ReviewCard = Awaited<ReturnType<typeof readReviewCard>>;

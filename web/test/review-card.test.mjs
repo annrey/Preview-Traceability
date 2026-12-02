@@ -57,3 +57,29 @@ test('ambiguous IDs fail and a same-snapshot comparison is not a fix', async () 
   await assert.rejects(() => createReviewCard(bound(b),b,JSON.stringify(duplicate),next),/Ambiguous object/);
   await assert.rejects(() => createReviewCard(bound(b),b,b,anchor),/different comparison revision/);
 });
+
+test('a new container is not a changed snapshot; real changes can reuse its ID', async () => {
+  const same = JSON.parse(b);
+  const snapshot = same.versions[0];
+  // Reorder the snapshot's keys and add a different, unselected snapshot.
+  same.versions[0] = { edges: snapshot.edges, nodes: snapshot.nodes, id: snapshot.id };
+  same.versions.push({ id:'unrelated', nodes:[], edges:[] });
+  await assert.rejects(() => createReviewCard(bound(b), b, b + ' ', anchor), /Selected snapshot has not changed/);
+  await assert.rejects(() => createReviewCard(bound(b), b, JSON.stringify(same), anchor), /Selected snapshot has not changed/);
+  same.versions[0].nodes[0].description = 'A genuine change in the selected snapshot.';
+  const card = await createReviewCard(bound(b), b, JSON.stringify(same), anchor);
+  assert.equal(card.after.node.description, 'A genuine change in the selected snapshot.');
+});
+
+test('the cap applies to the serialized card even when both packages fit individually', async () => {
+  const max = 8 * 1024 * 1024;
+  function large(raw) {
+    const parsed = JSON.parse(raw);
+    parsed.versions[0].notes = '"'.repeat(2_096_700);
+    return JSON.stringify(parsed);
+  }
+  const left = large(b), right = large(a);
+  assert.ok(Buffer.byteLength(left) < max && Buffer.byteLength(right) < max);
+  await assert.rejects(() => createReviewCard(bound(left), left, right, next),
+    /Combined review card exceeds 8 MiB.*complete finding and both bundles/);
+});
