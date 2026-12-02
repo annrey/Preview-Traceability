@@ -49,6 +49,7 @@ app.innerHTML = `
   <div class="studio-shell">
     <main id="viewer" class="canvas-stage" aria-label="Workspace canvas"></main>
     <aside id="reading-strip" class="reading-strip" aria-label="Reading of the selected object" hidden></aside>
+    <dialog id="review-card-dialog" class="review-card-dialog" aria-labelledby="review-card-title"></dialog>
     <dialog id="legacy-note-dialog" class="legacy-note-dialog" aria-labelledby="legacy-note-title"></dialog>
     <aside id="board-drafts" class="board-drafts" aria-label="Unsaved board notes" aria-live="polite" hidden></aside>
     <div id="anchor-tip" class="anchor-tip" role="tooltip" hidden></div>
@@ -88,6 +89,7 @@ app.innerHTML = `
       </nav>
 
       <div class="hud-pill hud-top-right">
+        <button type="button" id="open-review-cards" class="hud-btn" aria-label="Review cards">Cards</button>
         <button type="button" id="toggle-nodes" class="hud-btn" aria-expanded="false" aria-controls="nodes-drawer" aria-label="Nodes" title="Nodes">
           <svg class="hud-icon" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1.5 3h9M1.5 6h9M1.5 9h6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/></svg>
           <span class="hud-btn-label">Nodes</span>

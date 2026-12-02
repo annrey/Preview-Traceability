@@ -1,3 +1,4 @@
+import { openReviewCards } from './review-card';
 import { receiptForRun, type RunReceipt } from '../assembly';
 import { type FindingAnchor, type FindingInput, createFinding, serializeFinding } from '../finding';
 import { listFindings, loadFinding, saveFinding, type LaterReproduction, type SavedFinding } from '../finding-store';
@@ -231,6 +232,14 @@ export function renderFinding() {
                 : `<p class="muted">${saved.meta.originalBundleAvailable ? 'This finding was not bound to exact bundle bytes when exported, so the archive is not a verified original.' : 'Original bundle unavailable — the exact object cannot be reopened.'}</p>`}
             </div>`);
             const detail = row.nextElementSibling;
+            const submitted = saved.submittedJson;
+            if (detail && typeof submitted === 'string' && exportBound && saved.meta.originalBundleAvailable) {
+              const cardButton = document.createElement('button');
+              cardButton.type = 'button';
+              cardButton.textContent = 'Build review card';
+              cardButton.onclick = () => openReviewCards({ id: row.dataset.id!, finding: submitted });
+              detail.append(cardButton);
+            }
             detail?.querySelector<HTMLButtonElement>('.compare-later-reproduction')?.addEventListener('click', async () => {
               const input = detail.querySelector<HTMLInputElement>('.reproduction-id-input');
               const panel = detail.querySelector<HTMLElement>('.later-reproduction-panel');

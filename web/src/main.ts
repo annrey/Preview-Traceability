@@ -1,3 +1,4 @@
+import { openReviewCards } from './views/review-card';
 import './style.css';
 import { compatibleBundleSchemaVersion } from './bundle-schema';
 import { bundleSha256Hex } from './finding';
@@ -16,6 +17,8 @@ import { renderDetail } from './views/detail';
 import { paintCanvasNotes, paintFindingNotes, renderReading } from './views/reading-panel';
 
 import { renderLayerTree } from './views/layers';
+
+document.querySelector<HTMLButtonElement>('#open-review-cards')!.onclick = () => openReviewCards();
 
 let anchorTipNode: HTMLElement | null = null;
 
