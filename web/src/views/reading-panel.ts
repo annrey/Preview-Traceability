@@ -57,7 +57,7 @@ export function paintCanvasNotes() {
     field.addEventListener('input', () => {
       notes.set(id, field.value);
       paintFindingNotes();
-      scheduleSave();
+      scheduleSave(state.version.id, id);
     });
     field.addEventListener('click', event => event.stopPropagation());
     const remove = document.createElement('button');
@@ -67,7 +67,7 @@ export function paintCanvasNotes() {
       event.stopPropagation();
       notes.delete(id);
       canvasPins.get(state.version.id)?.delete(id);
-      scheduleSave();
+      scheduleSave(state.version.id, id);
       paintCanvasNotes();
       paintFindingNotes();
       renderBottomDock();

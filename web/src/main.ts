@@ -9,9 +9,12 @@ import { renderAssembly } from './views/assembly';
 import { renderBottomDock } from './views/dock';
 import { pathQuery } from './views/paths';
 import { canRunAssembly, detail, setInspectorOpen, setInspectorTab, setNodesDrawerOpen, setRuntimePopoverOpen, toggleNodesBtn, viewer } from './shell';
-import { captureNotes, flushBoard, hydrateBoard, replaceNotes } from './board-live';
+import { captureNotes, hydrateBoard, replaceNotes, scheduleSave } from './board-live';
 import { adoptViewpointNote } from './board';
 import { renderView } from './views/view';
+import { renderDetail } from './views/detail';
+import { paintCanvasNotes, paintFindingNotes, renderReading } from './views/reading-panel';
+
 import { renderLayerTree } from './views/layers';
 
 let anchorTipNode: HTMLElement | null = null;
@@ -83,6 +86,13 @@ document.querySelectorAll<HTMLButtonElement>('[data-dimension]').forEach(button 
   };
 });
 
+window.addEventListener('board-note-replaced', () => {
+  paintCanvasNotes();
+  paintFindingNotes();
+  renderReading();
+  renderDetail();
+});
+
 document.querySelectorAll<HTMLButtonElement>('[data-board]').forEach(button => {
   button.onclick = () => {
     const board = button.dataset.board;
@@ -119,6 +129,7 @@ async function init() {
   try {
     const params = new URLSearchParams(window.location.search);
     const findingId = params.get('finding');
+    let serverBoard = false;
     let text: string;
     let previewMode: string | null;
     let archivedAnchor: { snapshotId: string; objectId: string } | null = null;
@@ -158,6 +169,7 @@ async function init() {
       }
       archivedAnchor = { snapshotId, objectId };
       state.bundleSha256 = expectedDigest;
+      serverBoard = true;
       previewMode = 'archived-finding';
     } else {
       const response = await fetch('/api/bundle', { headers: { Accept: 'application/json' } });
@@ -167,6 +179,7 @@ async function init() {
       // receiver validates against. Standalone Vite dev serves no
       // header; fall back to hashing in the browser there.
       const headerDigest = response.headers.get('X-Bundle-Sha256');
+      serverBoard = headerDigest !== null;
       const bytes = await response.arrayBuffer();
       text = new TextDecoder().decode(bytes);
       state.bundleSha256 = headerDigest && /^[0-9a-f]{64}$/.test(headerDigest)
@@ -225,13 +238,13 @@ async function init() {
     const select = document.querySelector<HTMLSelectElement>('#version')!;
     select.innerHTML = state.bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
     select.value = state.version.id;
-    await hydrateBoard();
+    await hydrateBoard(serverBoard);
     const carried = viewpointNoteText(viewpoint, state.bundleSha256);
     if (viewpoint.status === 'applied' && carried) {
       const next = adoptViewpointNote(captureNotes(), viewpoint.snapshotId, viewpoint.objectId, carried);
       if (next.outcome === 'adopted') {
         replaceNotes(next.notes);
-        await flushBoard();
+        await scheduleSave(viewpoint.snapshotId, viewpoint.objectId, true);
       }
     }
     await renderView();

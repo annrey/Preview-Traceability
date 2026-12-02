@@ -258,22 +258,35 @@ async function serve(bundle, extraEnv = {}) {
   const a = join(dir, 'a.json'), b = join(dir, 'b.json');
   writeFileSync(a, bytesA);
   writeFileSync(b, bytesB);
-  const put = (url, digest, body) => fetch(`${url}/api/board/${digest}`, {
-    method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
+  const put = (url, digest, body, etag) => fetch(`${url}/api/board/${digest}`, {
+    method:'PUT',headers:{'Content-Type':'application/json', ...(etag ? {'If-Match': etag} : {})},body:JSON.stringify(body),
   });
   const get = (url, digest) => fetch(`${url}/api/board/${digest}`);
   const first = await serve(a, { PREVIEW_TRACEABILITY_HOME: root });
   try {
     assert.equal((await fetch(`${first.url}/api/board`)).status, 404);
     assert.deepEqual(await (await get(first.url, digestA)).json(), {schemaVersion:1,notes:[]});
-    assert.equal((await put(first.url, digestA.toUpperCase(), note('A only'))).status, 200);
+    assert.deepEqual(await (await fetch(`${first.url}/api/board/${digestA}/legacy`)).json(), note('legacy'));
+    assert.equal((await fetch(`${first.url}/api/board/${digestB}/legacy`)).status, 404);
+    assert.equal((await fetch(`${first.url}/api/board/${digestA}/legacy`, { method: 'PUT' })).status, 405);
+    const original = (await get(first.url, digestA)).headers.get('etag');
+    assert.equal((await put(first.url, digestA, note('unconditional'))).status, 428);
+    // Two server processes with one store must not both accept the same base.
+    const peer = await serve(a, { PREVIEW_TRACEABILITY_HOME: root });
+    try {
+      const both = await Promise.all([first, peer].map(server => put(server.url, digestA.toUpperCase(), note('A only'), original)));
+      assert.deepEqual(both.map(response => response.status).sort(), [200, 412]);
+      assert.deepEqual(await (await get(peer.url, digestA)).json(), note('A only'));
+      assert.equal((await put(peer.url, digestA, note('stale'), original)).status, 412);
+    } finally { peer.kill(); }
     assert.equal((await get(first.url, 'unbound')).status, 400);
     assert.equal((await put(first.url, digestB, note('wrong owner'))).status, 404);
   } finally { first.kill(); }
   const second = await serve(b, { PREVIEW_TRACEABILITY_HOME: root });
   try {
     assert.deepEqual(await (await get(second.url, digestB)).json(), {schemaVersion:1,notes:[]});
-    assert.equal((await put(second.url, digestB, note('B only'))).status, 200);
+    const etagB = (await get(second.url, digestB)).headers.get('etag');
+    assert.equal((await put(second.url, digestB, note('B only'), etagB)).status, 200);
     assert.equal((await get(second.url, digestA)).status, 404);
     // A corrupt archive never grants access to the board under its filename.
     writeFileSync(join(root, 'bundles', `${digestA}.json`), bytesB);

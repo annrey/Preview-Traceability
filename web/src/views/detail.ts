@@ -1,3 +1,4 @@
+import { openLegacyNotes } from './legacy-notes';
 import { decideCompareBase, type CompareBaseDecision } from '../compare';
 import { nodeColor } from '../graph';
 import { recordCountLabel } from '../graph-reading';
@@ -148,10 +149,11 @@ export function renderDetail() {
   detail.innerHTML = control + (showComparison
     ? compareMarkup(state.bundle.versions, state.compareBase, state.version.id, state.selected)
     : detailMarkup(view, nodeButton, pinned)) + taskListMarkup();
+  detail.querySelector<HTMLButtonElement>('#review-legacy-notes')?.addEventListener('click', () => { void openLegacyNotes(); });
   detail.querySelectorAll<HTMLInputElement>('[data-task]').forEach(box => {
     box.onchange = () => {
       setNoteStatus(state.version.id, box.dataset.task ?? '', box.checked ? 'handled' : 'open');
-      scheduleSave();
+      scheduleSave(state.version.id, box.dataset.task ?? '');
     };
   });
   const compareBaseSelect = detail.querySelector<HTMLSelectElement>('#compare-base');
