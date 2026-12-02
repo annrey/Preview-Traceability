@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 263" role="img" aria-labelledby="title desc">
+<title id="title">From preview to handoff</title><desc id="desc">The views follow an object; the finding records what you reviewed.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#9ab1cf"/></marker></defs>
+<rect width="1000" height="263" rx="24" fill="#111929"/>
+<g font-family="system-ui, sans-serif">
+<text x="35" y="47" font-size="32" font-weight="700" fill="#f4f8ff">From preview to handoff</text>
+<text x="35" y="78" font-size="17" fill="#b9cce5">The views follow an object; the finding records what you reviewed.</text>
+<text x="36" y="116" font-size="13" letter-spacing="2" font-weight="700" fill="#90a8c7">REVIEW</text>
+<rect x="36" y="130" width="288" height="73" rx="12" fill="#1b2940" stroke="#93d7ff" stroke-width="1.6"/>
+<text x="52" y="160" font-size="20" font-weight="700" fill="#93d7ff">1 · Select</text>
+<text x="52" y="184" font-size="15" fill="#e0ebfb">Start from a visible object.</text>
+<path d="M329 166h22" stroke="#9ab1cf" stroke-width="1.7" marker-end="url(#arrow)"/>
+<rect x="356" y="130" width="288" height="73" rx="12" fill="#1b2940" stroke="#9cf0c5" stroke-width="1.6"/>
+<text x="372" y="160" font-size="20" font-weight="700" fill="#9cf0c5">2 · Inspect</text>
+<text x="372" y="184" font-size="15" fill="#e0ebfb">Switch 3D / 2D; keep the object.</text>
+<path d="M649 166h22" stroke="#9ab1cf" stroke-width="1.7" marker-end="url(#arrow)"/>
+<rect x="676" y="130" width="288" height="73" rx="12" fill="#1b2940" stroke="#ffda9a" stroke-width="1.6"/>
+<text x="692" y="160" font-size="20" font-weight="700" fill="#ffda9a">3 · Hand off</text>
+<text x="692" y="184" font-size="15" fill="#e0ebfb">Export the evidence and finding.</text>
+</g></svg>
