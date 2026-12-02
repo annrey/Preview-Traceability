@@ -61,8 +61,13 @@ export function wireCaptureDraft(
     toggle.textContent = form.hidden ? 'Map region' : 'Cancel mapping';
     frame.classList.toggle('capture-drawing', !form.hidden);
     frame.querySelectorAll<HTMLButtonElement>('.capture-hotspot').forEach(button => { button.disabled = !form.hidden; });
+    if (form.hidden) {
+      // Cancel the unsaved mapping; reopening starts with blank bounds and target.
+      form.reset();
+      name.disabled = false;
+      status.textContent = '';
+    }
     draw();
-    if (!form.hidden) form.dispatchEvent(new Event('input'));
   };
   target.onchange = () => { name.disabled = !!target.value; };
   const point = (event: PointerEvent) => {
