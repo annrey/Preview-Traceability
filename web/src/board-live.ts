@@ -1,4 +1,4 @@
-import { boardDocument, type BoardNote, loadLocalBoard, loadServerBoard, saveLocalBoard, saveServerBoard, mergeBoardNotes } from './board';
+import { boardDocument, type BoardNote, loadLocalBoard, loadServerBoard, normalizeBoardDigest, saveLocalBoard, saveServerBoard, mergeBoardNotes } from './board';
 import { esc } from './inspector';
 import { state } from './state';
 import { canvasNotes, canvasPins } from './shell';
@@ -26,6 +26,7 @@ export function captureNotes(): BoardNote[] {
 
 export function replaceNotes(notes: readonly BoardNote[]) {
   canvasNotes.clear();
+  canvasPins.clear();
   status.clear();
   for (const note of notes) {
     let objects = canvasNotes.get(note.snapshotId);
@@ -44,30 +45,56 @@ export function replaceNotes(notes: readonly BoardNote[]) {
   }
 }
 
-let timer = 0;
+const timers = new Map<string, number>();
+const writes = new Map<string, Promise<boolean>>();
+
+function queueServerBoard(digest: string, notes: readonly BoardNote[]): Promise<boolean> {
+  // Serialize writes within a scope, so a slower older request cannot finish
+  // after a newer save and leave its state on disk.
+  const next = (writes.get(digest) ?? Promise.resolve(true)).then(() => saveServerBoard(digest, notes));
+  writes.set(digest, next);
+  void next.then(() => { if (writes.get(digest) === next) writes.delete(digest); });
+  return next;
+}
 
 export function scheduleSave() {
-  window.clearTimeout(timer);
-  timer = window.setTimeout(() => { void flushBoard(); }, 250);
+  const digest = normalizeBoardDigest(state.bundleSha256);
+  if (!digest) return;
+  // Capture the notes and their owner together; immediately persist locally
+  // so switching bundles or reloading during the debounce keeps the edit.
+  const notes = captureNotes();
+  saveLocalBoard(digest, notes);
+  window.clearTimeout(timers.get(digest));
+  timers.set(digest, window.setTimeout(() => {
+    timers.delete(digest);
+    void queueServerBoard(digest, notes);
+  }, 250));
 }
 
 export async function flushBoard() {
+  const digest = normalizeBoardDigest(state.bundleSha256);
+  if (!digest) return;
+  window.clearTimeout(timers.get(digest));
+  timers.delete(digest);
   const notes = captureNotes();
-  saveLocalBoard(notes);
-  await saveServerBoard(notes);
+  saveLocalBoard(digest, notes);
+  await queueServerBoard(digest, notes);
 }
 
 export async function hydrateBoard() {
-  const server = await loadServerBoard();
-  const local = loadLocalBoard();
+  const digest = normalizeBoardDigest(state.bundleSha256);
+  const server = await loadServerBoard(digest);
+  if (digest !== normalizeBoardDigest(state.bundleSha256)) return;
+  const local = loadLocalBoard(digest);
   if (!server) {
     replaceNotes(local);
     return;
   }
   const merged = mergeBoardNotes(local, server);
   replaceNotes(merged);
-  if (boardDocument(merged) !== boardDocument(mergeBoardNotes([], server))) {
-    await flushBoard();
+  if (digest && boardDocument(merged) !== boardDocument(mergeBoardNotes([], server))) {
+    saveLocalBoard(digest, merged);
+    await queueServerBoard(digest, merged);
   }
 }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { adoptViewpointNote, boardGroup, layerQueryMatch, mergeBoardNotes, parseBoard, taskFromNote } from '../src/board.ts';
+import { adoptViewpointNote, boardGroup, layerQueryMatch, mergeBoardNotes, parseBoard, taskFromNote, loadLocalBoard, saveLocalBoard, loadServerBoard, saveServerBoard } from '../src/board.ts';
 
 test('frontend and backend stay in different groups', () => {
   assert.equal(boardGroup('target'), 'frontend');
@@ -64,4 +64,32 @@ test('the layer query matches a caption or id and misses a different object', ()
   assert.equal(layerQueryMatch('Auto-assemble', 'target:cta', 'assemble'), true);
   assert.equal(layerQueryMatch('Auto-assemble', 'target:cta', 'TARGET:CTA'), true);
   assert.equal(layerQueryMatch('Keep Existing Parts', 'decision:placement', 'assemble'), false);
+});
+
+
+test('persistent board scope requires the exact digest; legacy data is left untouched', async t => {
+  const a = 'a'.repeat(64);
+  const b = 'b'.repeat(64);
+  const note = { snapshotId: 'capture-v1', objectId: 'target:region-1', text: 'A only', status: 'handled' };
+  const original = globalThis.localStorage;
+  const originalFetch = globalThis.fetch;
+  const saved = new Map([['pt-board-v1', JSON.stringify({ notes: [note] })]]);
+  globalThis.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push([url, options?.method ?? 'GET']);
+    return new Response(JSON.stringify({ schemaVersion: 1, notes: [] }));
+  };
+  t.after(() => { globalThis.localStorage = original; globalThis.fetch = originalFetch; });
+  assert.deepEqual(loadLocalBoard(a), []);
+  assert.equal(saveLocalBoard(a.toUpperCase(), [note]), true);
+  assert.deepEqual(loadLocalBoard(a), [note]);
+  assert.deepEqual(loadLocalBoard(b), []);
+  assert.deepEqual(loadLocalBoard(undefined), []);
+  assert.equal(saveLocalBoard('', [note]), false);
+  assert.equal(JSON.parse(saved.get('pt-board-v1')).notes[0].text, 'A only');
+  assert.deepEqual(await loadServerBoard(b), []);
+  assert.equal(await saveServerBoard(a, [note]), true);
+  assert.equal(await saveServerBoard(undefined, [note]), false);
+  assert.deepEqual(calls, [[`/api/board/${b}`, 'GET'], [`/api/board/${a}`, 'PUT']]);
 });

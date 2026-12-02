@@ -147,8 +147,9 @@ async function init() {
         throw new Error('Stored finding was not bound to exact bundle bytes when exported, so its archived bytes cannot be presented as the verified original.');
       }
       if (exportDigest !== expectedDigest) throw new Error('Stored finding digest does not match its archived bundle digest.');
-      text = await bundleResponse.text();
-      const actualDigest = await bundleSha256Hex(new TextEncoder().encode(text));
+      const bytes = await bundleResponse.arrayBuffer();
+      text = new TextDecoder().decode(bytes);
+      const actualDigest = await bundleSha256Hex(bytes);
       if (actualDigest !== expectedDigest) throw new Error('Archived original bundle bytes do not match their digest.');
       const snapshotId = saved?.finding?.anchor?.snapshotId;
       const objectId = saved?.finding?.anchor?.objectId;
@@ -166,10 +167,11 @@ async function init() {
       // receiver validates against. Standalone Vite dev serves no
       // header; fall back to hashing in the browser there.
       const headerDigest = response.headers.get('X-Bundle-Sha256');
-      text = await response.text();
+      const bytes = await response.arrayBuffer();
+      text = new TextDecoder().decode(bytes);
       state.bundleSha256 = headerDigest && /^[0-9a-f]{64}$/.test(headerDigest)
         ? headerDigest
-        : await bundleSha256Hex(new TextEncoder().encode(text)).catch(() => undefined);
+        : await bundleSha256Hex(bytes).catch(() => undefined);
       state.bundleWritable = response.headers.get('X-Bundle-Writable') === 'true';
       previewMode = response.headers.get('X-Preview-Mode');
     }
@@ -199,7 +201,9 @@ async function init() {
       state.activeCamPreset = viewpoint.camera.status === 'preset' ? viewpoint.camera.preset : 'hero';
       state.spacePose = viewpoint.camera.status === 'pose' ? viewpoint.camera.pose : null;
       state.sliceRoot = viewpoint.objectId;
-      state.viewpointNote = '';
+      state.viewpointNote = viewpoint.note && !viewpointNoteText(viewpoint, state.bundleSha256)
+        ? 'The carried note was not applied because its bundle identity is missing or does not match.'
+        : '';
       state.holdEmptySelection = false;
     } else if (viewpoint.status === 'missing-object') {
       const version = state.bundle.versions.find(v => v.id === viewpoint.snapshotId);
@@ -222,7 +226,7 @@ async function init() {
     select.innerHTML = state.bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
     select.value = state.version.id;
     await hydrateBoard();
-    const carried = viewpointNoteText(viewpoint);
+    const carried = viewpointNoteText(viewpoint, state.bundleSha256);
     if (viewpoint.status === 'applied' && carried) {
       const next = adoptViewpointNote(captureNotes(), viewpoint.snapshotId, viewpoint.objectId, carried);
       if (next.outcome === 'adopted') {

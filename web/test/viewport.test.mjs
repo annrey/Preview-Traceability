@@ -33,8 +33,15 @@ test('a viewpoint link reopens the same object and refuses a missing id', () => 
   assert.equal(parseViewpoint(new URLSearchParams(''), versions).status, 'absent-query');
   const round = parseViewpoint(new URLSearchParams(viewpointQuery('v2', 'target:cta', 'logic')), versions);
   assert.equal(round.status, 'applied');
-  const carried = parseViewpoint(new URLSearchParams(viewpointQuery('v2', 'target:cta', 'space', 'Check the gap')), versions);
-  assert.equal(viewpointNoteText(carried), 'Check the gap');
+  const digest = 'a'.repeat(64);
+  const carried = parseViewpoint(new URLSearchParams(viewpointQuery('v2', 'target:cta', 'space', 'Check the gap', '', digest)), versions);
+  assert.equal(viewpointNoteText(carried, digest), 'Check the gap');
+  assert.equal(viewpointNoteText(carried, 'b'.repeat(64)), '');
+  assert.equal(viewpointNoteText(carried), '');
+  const legacy = parseViewpoint(new URLSearchParams('snapshot=v2&object=target:cta&note=Legacy'), versions);
+  assert.equal(legacy.status, 'applied');
+  assert.equal(viewpointNoteText(legacy, digest), '');
+  assert.equal(new URLSearchParams(viewpointQuery('v2', 'target:cta', 'space', 'Unbound')).has('note'), false);
   const refused = parseViewpoint(new URLSearchParams('snapshot=v2&object=target:gone&note=Check%20the%20gap'), versions);
   assert.equal(refused.status, 'missing-object');
   assert.equal(viewpointNoteText(refused), '');
