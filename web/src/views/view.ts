@@ -3,7 +3,7 @@ import { mermaidTargetIndex } from '../mermaid';
 import { esc } from '../inspector';
 import { state } from '../state';
 import { wireAssembly } from './assembly';
-import { renderCapture } from './capture-panel';
+import { appendScreenshotImport, renderCapture } from './capture-panel';
 import { choose, wire } from './detail';
 import { renderBottomDock } from './dock';
 import { renderFinding } from './finding';
@@ -53,6 +53,7 @@ export async function renderView() {
     } else {
       viewer.innerHTML = `<div class="artboard-stage">${artifactCardMarkup()}</div>`;
       if (canRunAssembly()) wireAssembly();
+      appendScreenshotImport(viewer, () => { void renderView(); });
     }
     renderBottomDock();
   }

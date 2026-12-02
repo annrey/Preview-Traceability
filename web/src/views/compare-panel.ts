@@ -114,7 +114,7 @@ export function compareMarkup(
       ${chapterMarkup}
       <h3>Fields</h3>
       ${fieldRowsMarkup(diffNodeFields(beforeNode, afterNode))}
-      <h3>Code links</h3>
+      <h3>Recorded code links</h3>
       ${codeLinkRowsMarkup(diffCodeLinks(beforeNode, afterNode))}
       <h3>Direct links</h3>
       ${linkRowsMarkup(diffLinks(beforeVersion, afterVersion, nodeId), captionFor, beforeVersion.id, afterVersion.id)}

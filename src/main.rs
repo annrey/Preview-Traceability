@@ -107,7 +107,7 @@ const USAGE: &str = "Usage:
   preview-provenance inspect <bundle.json> <version-id> <object-id>
   preview-provenance index <bundle.json> <snapshot-id> [query]
   preview-provenance impact <bundle.json> <snapshot-id> <object-id>
-  preview-provenance path <bundle.json> <snapshot-id> <from-id> <to-id>
+  preview-provenance path <bundle.json> <snapshot-id> <from-id> <to-id> [--max-hops 1..8]
   preview-provenance review <bundle.json> <finding.json> [--reproduction <finding.json>]
   preview-provenance import codex <run.jsonl>
   preview-provenance import opencode export <session.json>
@@ -1078,14 +1078,17 @@ fn resolve_source_reference(
         return (
             "notChecked",
             Some(format!(
-                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
+                "language {} is not supported by the source syntax resolver",
                 link.language.as_deref().unwrap_or("<unspecified>")
             )),
         );
     }
     let mut text = String::new();
-    if let Err(error) = file.read_to_string(&mut text) {
+    if let Err(error) = Read::take(&mut file, MAX_BUNDLE_BYTES + 1).read_to_string(&mut text) {
         return ("missingSource", Some(format!("source file cannot be read as UTF-8: {error}")));
+    }
+    if text.len() as u64 > MAX_BUNDLE_BYTES {
+        return ("missingSource", Some("source file exceeded the readable ceiling".into()));
     }
     match scan::lookup_source_symbol(&text, &link.path, &link.symbol, link.language.as_deref()) {
         scan::SourceSymbolLookup::Found => ("resolved", None),
@@ -1093,16 +1096,17 @@ fn resolve_source_reference(
             "symbolNotFound",
             Some(format!("symbol {} is not declared in {}", link.symbol, link.path)),
         ),
+        scan::SourceSymbolLookup::Ambiguous => (
+            "ambiguousSymbol",
+            Some(format!("multiple declarations of {} in {}", link.symbol, link.path)),
+        ),
         scan::SourceSymbolLookup::Unparseable => (
             "invalidReference",
             Some(format!("source file {} cannot be completely parsed", link.path)),
         ),
         scan::SourceSymbolLookup::Unsupported => (
             "notChecked",
-            Some(format!(
-                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
-                link.language.as_deref().unwrap_or("<unspecified>")
-            )),
+            Some("the syntax resolver does not support this symbol form".into()),
         ),
     }
 }
@@ -1118,6 +1122,7 @@ fn source_resolution_report(
         ("staleRevision", 0),
         ("missingSource", 0),
         ("symbolNotFound", 0),
+        ("ambiguousSymbol", 0),
         ("invalidReference", 0),
         ("notChecked", 0),
     ]);
@@ -2700,7 +2705,13 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
                 },
                 "sourceResolution":source_resolution,
             });
-            Ok(cli_success("validate", result, Some("Valid bundle".into())))
+            let summary = if validate_args.source_root.is_none() { "Valid bundle".into() } else { format!(
+                "Valid bundle structure. Source references: {} ({} resolved of {}).",
+                result["sourceResolution"]["status"].as_str().unwrap_or("unknown"),
+                result["sourceResolution"]["counts"]["resolved"],
+                result["sourceResolution"]["counts"]["total"],
+            ) };
+            Ok(cli_success("validate", result, Some(summary)))
         }
         "inspect" if args.len() == 4 => {
             let version = args[2].to_str().ok_or("version id must be valid UTF-8")?;
@@ -2724,12 +2735,16 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             let result = impact::trace(&bundle, Some(snapshot), Some(object)).map_err(classified_operation_error)?;
             Ok(cli_success("impact", serde_json::to_value(result)?, None))
         }
-        "path" if args.len() == 5 => {
+        "path" if args.len() == 5 || (args.len() == 7 && args[5] == "--max-hops") => {
+            let max_hops = if let Some(limit) = args.get(6) {
+                limit.to_str().and_then(|limit| limit.parse().ok())
+                    .ok_or_else(|| classified_operation_error("invalid_query"))?
+            } else { 1 };
             let snapshot = args[2].to_str().ok_or("snapshot id must be valid UTF-8")?;
             let from = args[3].to_str().ok_or("from id must be valid UTF-8")?;
             let to = args[4].to_str().ok_or("to id must be valid UTF-8")?;
             let bundle: Bundle = serde_json::from_slice(&read_bundle_cli(Path::new(&args[1]))?)?;
-            let result = path_query::query(&bundle, snapshot, from, to).map_err(classified_operation_error)?;
+            let result = path_query::query(&bundle, snapshot, from, to, max_hops).map_err(classified_operation_error)?;
             Ok(cli_success("path", serde_json::to_value(result)?, None))
         }
         "review" => Ok(cli_success("review", review_command(args)?, None)),

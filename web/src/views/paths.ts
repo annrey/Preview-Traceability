@@ -7,8 +7,10 @@ import { currentGraph, ui, viewer } from '../shell';
 import { pathEndpointMarkup, pathStatusMarkup } from './path-copy';
 import { spaceOptions } from './space';
 
+const workbenchMaxHops = 4;
+
 export const pathQuery = createPathQuery(
-  (snapshot, from, to, signal) => loadPath(snapshot, from, to, signal, state.bundleSha256),
+  (snapshot, from, to, signal) => loadPath(snapshot, from, to, signal, state.bundleSha256, workbenchMaxHops),
   result => {
     if (result.snapshotId !== state.version.id || result.fromId !== state.selected) return;
     state.pathResult = result;
@@ -33,7 +35,7 @@ export function renderPathPanel() {
   const result=state.pathResult;
   const collapsed=panel.classList.contains('collapsed');
   const shown=result&&result.fromId===state.selected?result:null;
-  panel.innerHTML=`<header class="path-head"><span>PATH QUERY</span><button type="button" id="path-toggle" aria-expanded="${!collapsed}" aria-label="${collapsed?'Expand':'Collapse'} path query">${collapsed?'+':'–'}</button></header><div class="path-body"><form id="path-form"><label>One-hop calls from ${pathEndpointMarkup(state.version.nodes, state.selected)} to <select id="path-to" aria-label="Path destination">${state.version.nodes.filter(n=>n.id!==state.selected).map(n=>`<option value="${esc(n.id)}" ${n.id===shown?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${pathStatusMarkup(state.version, state.selected, shown)}</div></div>`;
+  panel.innerHTML=`<header class="path-head"><span>PATH QUERY</span><button type="button" id="path-toggle" aria-expanded="${!collapsed}" aria-label="${collapsed?'Expand':'Collapse'} path query">${collapsed?'+':'–'}</button></header><div class="path-body"><form id="path-form"><label>Calls (up to ${workbenchMaxHops} hops) from ${pathEndpointMarkup(state.version.nodes, state.selected)} to <select id="path-to" aria-label="Path destination">${state.version.nodes.filter(n=>n.id!==state.selected).map(n=>`<option value="${esc(n.id)}" ${n.id===shown?.toId?'selected':''}>${esc(nodeCaption(n))} · ${esc(n.id)}</option>`).join('')}</select></label><button>Find path</button></form><div id="path-status" role="status">${pathStatusMarkup(state.version, state.selected, shown)}</div></div>`;
   panel.querySelector<HTMLButtonElement>('#path-toggle')!.onclick=()=>{
     const nowCollapsed=ui.pathPanelCollapsed=panel.classList.toggle('collapsed');
     const toggle=panel.querySelector<HTMLButtonElement>('#path-toggle')!;

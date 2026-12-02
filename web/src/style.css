@@ -1898,3 +1898,53 @@ tr.diff-changed .diff-state { color: #f4bb6d; }
 .saved-finding-row:hover { background: var(--bg-elevated-hover); }
 .saved-finding-row code { display: block; font-size: 0.8em; opacity: 0.7; }
 .saved-finding-detail { margin: 0.25rem 0 0.75rem; padding: 0.5rem; border-left: 3px solid var(--edge, #444); font-size: 0.9em; }
+
+.capture-draw { margin-block: 8px; }
+.capture-draft:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+  padding-bottom: 8px;
+}
+.capture-draft p { flex-basis: 100%; margin: 0; font-size: 12px; }
+.capture-bounds { display: flex; gap: 6px; flex-wrap: wrap; }
+.capture-draft label { display: grid; gap: 3px; font-size: 12px; }
+.capture-bounds input { width: 5em; }
+.capture-draft select { max-width: min(260px, 70vw); }
+.capture-drawing { cursor: crosshair; touch-action: none; user-select: none; }
+.capture-drawing .capture-hotspot,
+#capture-image,
+.capture-draft-box { pointer-events: none; }
+.capture-draft-box {
+  position: absolute;
+  z-index: 2;
+  border: 2px solid #ffca7c;
+  background: rgba(255, 202, 124, .16);
+}
+.capture-import {
+  align-self: start;
+  margin: 8px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.capture-import p { margin: 4px 0; }
+
+.capture-card :is(button.capture-import, .capture-draw, .capture-draft button, .capture-draft input, .capture-draft select),
+.capture-import input::file-selector-button {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  padding: 4px 8px;
+}
+.capture-draft button[type="submit"] {
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+body:has(.capture-local) :is(#nodes-drawer, #inspector, #bottom-dock, #reading-strip),
+body:has(.capture-drawing:not([hidden])) #reading-strip,
+body:has(#path-panel:not(.collapsed)) #reading-strip {
+  display: none;
+}

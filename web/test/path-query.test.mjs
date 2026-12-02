@@ -161,3 +161,26 @@ test('a deserialized path matches only the directed declared calls edge',()=>{
   assert.deepEqual(edges.filter(edge=>graph.pathEdges.some(path=>sameEdge(edge,path))),[edges[0]]);
   assert.notEqual(graph.pathEdges[0],returned.edges[0]);
 });
+
+test('multihop rendering preserves intermediates and rejects a disconnected response', async () => {
+  const prior = globalThis.fetch;
+  const intermediate = {id:'service:router',label:'Router',kind:'service'};
+  const [start, end] = [result.nodes.find(n => n.id === from), result.nodes.find(n => n.id === to)];
+  const a = {from,to:intermediate.id,type:'calls',note:'Recorded route'};
+  const b = {from:intermediate.id,to,type:'calls'};
+  const multihop = {...result,maxHops:4,nodes:[start,intermediate,end],edges:[a,b]};
+  const fixture = {...version,nodes:[...version.nodes,intermediate],edges:[a,b]};
+  try {
+    globalThis.fetch = async url => {
+      assert.match(url, /maxHops=4/);
+      return new Response(JSON.stringify(multihop),{headers:{'Content-Type':'application/json'}});
+    };
+    assert.deepEqual(await loadPath(version.id,from,to,new AbortController().signal,undefined,4),multihop);
+    assert.deepEqual([...pathGraph(fixture,from,'evidence',multihop).pathNodes],[from,intermediate.id,to]);
+    assert.match(pathStatusMarkup(fixture,from,multihop),/Recorded route/);
+    assert.match(pathStatusMarkup(fixture,from,{...multihop,status:'no_path'}),/Longer paths were not checked/);
+    globalThis.fetch = async () => new Response(JSON.stringify({...multihop,edges:[a,{...b,from}]}),{headers:{'Content-Type':'application/json'}});
+    await assert.rejects(loadPath(version.id,from,to,new AbortController().signal,undefined,4));
+    assert.equal(pathGraph({...fixture,edges:[a]},from,'all',multihop).pathNodes.size,0);
+  } finally { globalThis.fetch = prior; }
+});

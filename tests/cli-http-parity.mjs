@@ -60,6 +60,39 @@ async function serve(bundle, extraEnv = {}) {
   } finally { kill(); }
 }
 
+// Scope and hop order must agree across entry points, even with a reverse edge.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'pt-path-parity-'));
+  const bundle = join(dir, 'path.bundle.json');
+  writeFileSync(bundle, JSON.stringify({schemaVersion: 1, versions: [{
+    id: 'v1', label: 'Review', nodes: [
+      {id: 'a', label: 'Panel', kind: 'target'}, {id: 'b', label: 'Route', kind: 'service'},
+      {id: 'c', label: 'Core', kind: 'service'},
+    ], edges: [
+      {from: 'a', to: 'b', type: 'calls', note: 'Panel to route'},
+      {from: 'b', to: 'a', type: 'calls'},
+      {from: 'b', to: 'c', type: 'calls', note: 'Route to core'},
+    ],
+  }]}));
+  const { url, kill } = await serve(bundle);
+  try {
+    for (const [maxHops, status] of [[1, 'no_path'], [2, 'found']]) {
+      const cli = cliJson(['path', bundle, 'v1', 'a', 'c', '--max-hops', String(maxHops)]);
+      const response = await fetch(url + '/api/path?' + new URLSearchParams({snapshot:'v1',from:'a',to:'c',maxHops}));
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), cli);
+      assert.equal(cli.status, status);
+      if (status === 'found') {
+        assert.deepEqual(cli.nodes.map(node => node.id), ['a','b','c']);
+        assert.deepEqual(cli.edges.map(edge => edge.note), ['Panel to route','Route to core']);
+      }
+    }
+    const response = await fetch(url + '/api/path?snapshot=v1&from=a&to=c&maxHops=9');
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, 'invalid_query');
+  } finally { kill(); }
+}
+
 // --- impact: CLI, HTTP, and the TS traversal agree on the same fixture ----
 {
   const { url, kill } = await serve(parityBundle);

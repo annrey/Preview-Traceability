@@ -206,7 +206,13 @@ export function nodeFor(index: number) {
 
 
 export const layers = ['Surface', 'Logic & architecture', 'Provenance & evidence'];
-export const currentGraph = () => pathGraph(state.version, state.sliceRoot || state.selected, state.filter, state.pathResult);
+export const currentGraph = () => {
+  const path = state.pathResult;
+  const root = path?.status === 'found' && path.snapshotId === state.version.id && path.fromId === state.selected
+    ? path.fromId
+    : state.sliceRoot || state.selected;
+  return pathGraph(state.version, root, state.filter, path);
+};
 
 // The stored result feeds one shared state; whichever view is mounted
 // consumes it — a late response re-renders the open view instead of
