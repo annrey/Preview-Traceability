@@ -1,0 +1,1 @@
+{"name":"traceblueprint","interface":{"displayName":"TraceBlueprint"},"plugins":[{"name":"traceblueprint-space","source":{"source":"local","path":"./plugins/traceblueprint-space"},"interface":{"displayName":"TraceBlueprint Space"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Developer Tools"}]}

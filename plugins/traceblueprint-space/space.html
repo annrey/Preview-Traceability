@@ -1,0 +1,68 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>TraceBlueprint Space</title>
+<style>
+*{box-sizing:border-box}body{background:#121717;color:#dfe6df;font:15px system-ui;margin:0}header{padding:20px 28px;border-bottom:1px solid #394843;display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}small,.muted{color:#a9bdb5}button,select{font:inherit;color:inherit;background:#273833;border:1px solid #536d62;border-radius:7px;padding:8px 13px;cursor:pointer}button[aria-pressed=true]{background:#ace0c8;color:#14251e}button:focus-visible{outline:2px solid #f0ad67;outline-offset:3px}main{display:grid;grid-template-columns:minmax(0,3fr) minmax(270px,1fr);gap:16px;padding:20px}section,aside{border:1px solid #384b43;border-radius:12px;background:#1b2421;overflow:hidden}section>div,aside{padding:16px}svg{display:block;width:100%;height:auto;background:#d2dbd1;border-radius:8px}svg text{fill:#142b23;font:600 15px system-ui;pointer-events:none}svg g[role=button]{cursor:pointer;outline:none}svg g[role=button]:focus rect,svg g[data-active=true] rect{stroke:#fa9e45;stroke-width:4}#graph{padding:0 16px 16px}#graph button{margin:4px}#detail{line-height:1.55}a{color:#aee6cb}code{overflow-wrap:anywhere;color:#aee6cb}h2{margin-top:0}p{max-width:64ch}.status{padding:8px;border-left:3px solid #e8a350;background:#2b3530}#origin{font-size:13px}body[data-mode=xray] svg .scenery{opacity:.55}@media(max-width:820px){main{grid-template-columns:1fr}}[hidden]{display:none!important}
+</style>
+<header><strong>TRACEBLUEPRINT / SPACE</strong><small>RIVERSIDE DISTRICT · SYNTHETIC TEST PROJECT</small><div><button id="operate" aria-pressed="true">Operate</button> <button id="xray" aria-pressed="false">X-Ray</button></div></header>
+<main><section aria-label="Product preview"><div><strong>Riverside traffic</strong>　<label>Build <select id="build"><option>A</option><option>B</option></select></label>　<label>Evidence run <select id="run"><option value="outage-01">Recorded</option><option value="outage-02">Unrecorded</option></select></label>　<button id="outage" aria-pressed="false">Simulate outage</button>　<span id="power">Power online</span></div>
+<div><svg viewBox="0 0 740 435" aria-label="Riverside street plan">
+<g class="scenery"><rect x="0" y="0" width="740" height="118" fill="#829d9a"/><text x="35" y="62">R I V E R</text><rect x="35" y="147" width="140" height="97" rx="8" fill="#a9b9a7"/><text x="60" y="201">RESCUE DEPOT</text><rect x="555" y="148" width="150" height="96" rx="8" fill="#b8c5a9"/><text x="574" y="199">SERVICE DISTRICT</text><path d="M40 303H710M190 303V386H550V303" fill="none" stroke="#657b70" stroke-width="39"/><path d="M40 303H710M190 303V386H550V303" fill="none" stroke="#bdc8b8" stroke-dasharray="8 11"/><text x="328" y="427">SOUTH DETOUR</text></g>
+<g role="button" tabindex="0" data-node="gate" aria-label="Emergency gate"><rect x="321" y="259" width="106" height="90" rx="6" fill="#e6bd8c" stroke="#785135" stroke-width="2"/><text x="333" y="283">GATE</text><text id="gateState" x="333" y="327">OPEN</text></g>
+<g role="button" tabindex="0" data-node="dispatch" aria-label="Dispatch status"><rect x="479" y="22" width="238" height="76" rx="7" fill="#e4eadf" stroke="#355244" stroke-width="2"/><text x="498" y="48">DISPATCH / ROUTE</text><text id="routeState" x="498" y="77">Via the gate</text></g>
+<g id="cutaway" visibility="hidden"><path d="M374 259V215H400V164H479V77" fill="none" stroke="#ac552a" stroke-width="3"/><path d="M374 215H258V147" fill="none" stroke="#ac552a" stroke-width="3"/>
+<g role="button" tabindex="0" data-node="controller" aria-label="Controller on map"><rect x="306" y="159" width="144" height="43" rx="7" fill="#fff3d3"/><text x="319" y="186">Gate controller</text></g>
+<g role="button" tabindex="0" data-node="power" aria-label="Power on map"><rect x="199" y="112" width="118" height="40" rx="7" fill="#fff3d3"/><text x="217" y="137">Power input</text></g></g>
+<g class="scenery" id="ambulance" transform="translate(101 291)"><rect width="55" height="24" rx="5" fill="#f9eade"/><path d="M18 7v10m-5-5h10" stroke="#984e41" stroke-width="3"/></g>
+</svg></div><div id="graph" hidden><span id="origin" class="muted"></span><div id="links"></div></div></section>
+<aside aria-live="polite"><h2 id="title">Inspect the product</h2><div id="detail"><p>Start with the street. Select a gate or route indicator to see the code and test evidence behind it.</p></div></aside></main>
+<script type="module">
+import { resolveEvidence } from "/evidence.mjs";
+const get=id=>document.getElementById(id), build=get('build');
+const labels={gate:'Emergency gate',controller:'Gate controller',power:'Power input',dispatch:'Dispatch status',codex:'Codex change · sample',other:'East gate · inferred match'};
+const edges={gate:['controller','other'],controller:['power','dispatch','codex'],power:['controller'],dispatch:['controller'],codex:['controller'],other:[]};
+const descriptions={gate:'The street gate is the visible result of the gate controller.',controller:'The controller decides whether the gate stays open when power is lost.',power:'Power comes from the simulated scene. It does not come from Codex.',dispatch:'The rescue route reads the same result as the gate.',codex:'Illustrative Codex action, not imported from any real session. Changes the unpowered fallback from open to closed.',other:'Similar label, no verified mapping. Do not jump to this object or apply its test.'};
+let mode='operate',active=null,origin=null,history=[],powered=true,receipts;
+function element(parent,tag,value,cls){const n=document.createElement(tag); n.textContent=value;if(cls)n.className=cls;parent.append(n);return n}
+function clickNode(n){if(!origin)origin=n;else if(active!==n)history.push(active);active=n;mode='xray';render()}
+function state(){return powered?'open':receipts[build.value].observed.gate}
+function render(){
+  document.body.dataset.mode=mode;
+  get('operate').setAttribute('aria-pressed',mode==='operate');get('xray').setAttribute('aria-pressed',mode==='xray');
+  get('outage').setAttribute('aria-pressed',!powered);get('outage').disabled=!receipts||mode==='xray';build.disabled=!receipts;
+  get('power').textContent=powered?'Power online':'Power offline';
+  const gate=state(),route=gate==='closed'?'South detour':'Via the gate';
+  get('gateState').textContent=gate.toUpperCase();get('routeState').textContent=route;
+  get('ambulance').setAttribute('transform',gate==='closed'?'translate(257 374)':'translate(101 291)');
+  for(const el of document.querySelectorAll('[data-node]'))el.dataset.active=mode==='xray' && el.dataset.node===active;
+  get('cutaway').setAttribute('visibility',mode==='xray'&&active&&active!=='other'?'visible':'hidden');get('cutaway').hidden=mode!=='xray'||!active||active==='other';
+  get('graph').hidden=mode!=='xray'||!active;const links=get('links');links.replaceChildren();
+  if(mode!=='xray'||!active)return;
+  get('origin').textContent='Inspection origin: '+labels[origin];get('title').textContent=labels[active];
+  const detail=get('detail');detail.replaceChildren();element(detail,'p',descriptions[active]);
+  if(history.length) element(links,'button','Back').onclick=()=>{active=history.pop();render()};
+  for(const n of edges[active]){
+    const b=element(links,'button',n==='other'?'East gate · Inferred':labels[n]);b.onclick=()=>clickNode(n);
+  }
+  if(active==='other'){element(detail,'p','Unverified association. The other gate receipt does not apply.','status');return}
+  if(['gate','controller','codex'].includes(active)){
+    const result=resolveEvidence({build:build.value,scene:'riverside',run:get('run').value,object:'main-gate',check:'gate-outage',sha:receipts.sha},receipts.candidates);
+    element(detail,'h3','Outage check · Build '+build.value);
+    if(result.kind!=='matched'){
+      element(detail,'p',result.kind==='different-run'?'Different run · no verified result for this run':'Unverified · no unique matching receipt','status');
+      return;
+    }
+    const r=result.receipt;
+    element(detail,'p',r.pass?'PASS · closes and reroutes':'FAIL · expected closed / South detour; observed open / Via the gate','status');
+    element(detail,'code','gate.mjs:'+r.line+' · '+r.source);
+    element(detail,'p','Executed against the bundled synthetic source. Current preview: '+(powered?'normal power; outage receipt is separate':'same synthetic outage case')+'.','muted');
+    const e=element(detail,'a','Open raw check evidence');e.href='/receipt.json';e.target='_blank';e.rel='noopener';
+  }
+}
+get('operate').onclick=()=>{mode='operate';active=null;origin=null;history=[];get('title').textContent='Inspect the product';get('detail').textContent='Select a gate or route indicator to inspect.';render()};
+get('xray').onclick=()=>{if(receipts)clickNode(active??'gate')};get('outage').onclick=()=>{powered=!powered;render()};build.onchange=render;get('run').onchange=render;
+for(const node of document.querySelectorAll('[data-node]')){
+  const select=()=>{if(receipts)clickNode(node.dataset.node)};
+  node.onclick=select;node.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select()}};
+}
+get('outage').disabled=true;build.disabled=true;
+fetch('/receipt.json').then(r=>{if(!r.ok)throw Error();return r.json()}).then(data=>{receipts=data;render()}).catch(()=>{get('detail').textContent='Local check evidence is unavailable.'});
+</script></html>
