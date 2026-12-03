@@ -1,0 +1,1 @@
+{"name":"traceblueprint-space","version":"0.1.0","description":"Open the local TraceBlueprint product X-Ray test space.","skills":"./skills/","interface":{"displayName":"TraceBlueprint Space","shortDescription":"Inspect a product and trace its evidence."}}
