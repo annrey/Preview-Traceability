@@ -4,9 +4,10 @@ import { decideCompareBase } from '../compare';
 import { esc } from '../inspector';
 import { type SpaceDiff, type SpaceOptions, createSpace } from '../space';
 import { state } from '../state';
+import { pathMotionFrame } from '../path-motion';
 import { activateCanvas, wireAssembly } from './assembly';
 import { renderCapture } from './capture-panel';
-import { choose, renderDetail, wire } from './detail';
+import { choose, chooseComparison } from './selection-actions';
 import { renderBottomDock } from './dock';
 import { renderRelationships } from './graph-view';
 import { renderPathPanel } from './paths';
@@ -63,6 +64,7 @@ export function spaceOptions(): SpaceOptions {
     edges,
     pathNodes,
     pathEdges,
+    traceFrame: now => pathMotionFrame(state.pathResult, now),
     selected: state.selected,
     diff: spaceDiff()?.diff ?? null,
     onSelect: id => activateCanvas(id),
@@ -194,13 +196,7 @@ export async function renderSpaceView(gen: number) {
   const compare = viewer.querySelector<HTMLSelectElement>('#space-compare');
   if (compare) {
     compare.value = state.compareBase;
-    compare.onchange = () => {
-      state.compareBase = compare.value;
-      state.compareBaseObjectId = state.selected;
-      refreshSpaceCompare();
-      renderRelationships();
-      renderDetail();
-    };
+    compare.onchange = () => chooseComparison(compare.value, compare);
   }
   const body = viewer.querySelector<HTMLElement>('.space-proto-body')!;
   if (state.version.capture != null) renderCapture(body);
@@ -234,7 +230,6 @@ export async function renderSpaceView(gen: number) {
   viewer.querySelector<HTMLButtonElement>('#space-tour')!.onclick = startTour;
   updateTourButton();
   renderRelationships();
-  wire();
   const mount = viewer.querySelector<HTMLElement>('#space-scene')!;
   try {
     const hud = viewer.querySelector<HTMLElement>('.space-hud');

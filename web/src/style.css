@@ -2009,3 +2009,39 @@ body:has(#path-panel:not(.collapsed)) #reading-strip {
   .review-card-columns { grid-template-columns: minmax(0, 1fr); }
   .review-card-dialog input, .review-card-dialog select { display: block; margin: .25rem 0; }
 }
+/* A finite path guide, separate from the map's permanent edge/selection cues. */
+.logic-path-panel { position: relative; inset: auto; width: min(100%, 840px); max-width: 100%; max-height: 14rem; margin: 0 auto 10px; box-sizing: border-box; }
+.path-replay { border:1px solid var(--accent-border); background:var(--accent-soft); color:var(--accent-text); border-radius:4px; padding:5px 10px; cursor:pointer; }
+.path-panel .path-replay { margin:3px 0 7px; }
+@media (prefers-reduced-motion: reduce) {
+  .path-replay { display:none; }
+}
+.logic-stage { display:flex; flex-direction:column; align-items:center; gap:12px; }
+.logic-stage .logic-path-panel { margin-bottom:0; }
+
+.review-walkthrough {
+  margin: 1rem 0;
+  border: 1px solid var(--border-strong);
+  border-radius: .55rem;
+  padding: .8rem;
+}
+.review-walkthrough h3 { margin-top: 0; }
+.review-walkthrough [role="group"] { display: flex; flex-wrap: wrap; gap: .45rem; }
+.review-walkthrough button {
+  padding: .45rem .65rem;
+  border: 1px solid var(--border-strong);
+  border-radius: .35rem;
+  background: var(--bg-elevated);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.review-walkthrough button:hover { background: var(--bg-elevated-hover); }
+.review-walkthrough button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.review-walkthrough button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.review-walkthrough code { display: block; overflow-wrap: anywhere; }
+.review-walkthrough p { overflow-wrap: anywhere; }

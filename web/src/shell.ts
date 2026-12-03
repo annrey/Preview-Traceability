@@ -1,4 +1,5 @@
-import { type AssemblyRun, type Cell, isAssemblySnapshot } from './assembly';
+import { assemblySessions } from './assembly-sessions';
+import { type Cell, isAssemblySnapshot } from './assembly';
 import { type Node, anchorHint, nodeCaption, nodeColor } from './graph';
 import { esc } from './inspector';
 import { pathGraph } from './path-query';
@@ -158,9 +159,9 @@ export const toggleInspectorBtn = document.querySelector<HTMLButtonElement>('#to
 export const toggleNodesBtn = document.querySelector<HTMLButtonElement>('#toggle-nodes')!;
 export const inspectorTriggerLabel = document.querySelector<HTMLSpanElement>('#inspector-trigger-label')!;
 
-export const runs = new Map<string, AssemblyRun>();
+export const assemblyScope = () => ({ bundle: state.bundle, snapshotId: state.version.id });
 export const canRunAssembly = () => state.version.capture == null && isAssemblySnapshot(state.previewMode, state.version);
-export const currentRun = () => (canRunAssembly() ? runs.get(state.version.id) : undefined);
+export const currentRun = () => (canRunAssembly() ? assemblySessions.get(assemblyScope()) : undefined);
 
 export function setInspectorOpen(open: boolean) {
   state.inspectorOpen = open;

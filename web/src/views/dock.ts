@@ -4,8 +4,8 @@ import { kindCounts } from '../graph-reading';
 import { esc } from '../inspector';
 import { type CameraPreset } from '../scene3d';
 import { state } from '../state';
-import { renderAssembly } from './assembly';
-import { choose, reflectSelection } from './detail';
+import { paintAssemblySurface, paintRuntimeDock } from './assembly-presentation';
+import { choose, reflectSelection } from './selection-actions';
 import { nextSliceRoot } from '../viewport';
 import { focusLogicSelection, renderLogicMap, renderRelationships, restoreLogicView } from './graph-view';
 import { bottomDock, canRunAssembly, canvasPins, currentGraph, pinned, setRuntimePopoverOpen, ui, viewer } from '../shell';
@@ -34,7 +34,7 @@ export function renderBottomDock() {
         if (btn.disabled) return;
         state.canvasTool = btn.dataset.canvasTool as CanvasTool;
         renderBottomDock();
-        if (canRunAssembly()) renderAssembly();
+        if (canRunAssembly()) paintAssemblySurface();
       };
     });
     const spaceFocus = bottomDock.querySelector<HTMLButtonElement>('#space-focus');
@@ -122,7 +122,7 @@ export function renderBottomDock() {
     });
     const runtimeBtn = bottomDock.querySelector<HTMLButtonElement>('#dock-runtime-chip');
     if (runtimeBtn) runtimeBtn.onclick = () => setRuntimePopoverOpen(!state.runtimePopoverOpen);
-    renderAssembly();
+    paintRuntimeDock();
     setRuntimePopoverOpen(state.runtimePopoverOpen);
     return;
   }

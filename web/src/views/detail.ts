@@ -4,84 +4,11 @@ import { nodeColor } from '../graph';
 import { recordCountLabel } from '../graph-reading';
 import { detailMarkup, detailView, esc, linksMarkup } from '../inspector';
 import { state } from '../state';
-import { activateCanvas } from './assembly';
-import { renderFinding } from './finding';
-import { renderLogicMap, renderRelationships } from './graph-view';
-import { renderImpactControl } from './impact-panel';
-import { pathQuery, renderPathPanel } from './paths';
-import { bottomDock, currentGraph, detail, directLinksMount, inspectorHeader, inspectorTriggerLabel, linksPane, nodeButton, nodesDrawer, pinned, setInspectorOpen, toggleInspectorBtn, ui, viewer } from '../shell';
-import { refreshSpaceCompare, spaceOptions, syncSpaceCompareChrome } from './space';
-import { focusLogicSelection } from './graph-view';
+import { detail, directLinksMount, inspectorHeader, inspectorTriggerLabel, nodeButton, pinned, toggleInspectorBtn } from '../shell';
+import { chooseComparison } from './selection-actions';
 import { compareMarkup } from './compare-panel';
 import { taskListMarkup, scheduleSave, setNoteStatus } from '../board-live';
-import { renderLayerTree } from './layers';
 import { renderReading } from './reading-panel';
-
-export function reflectSelection(el: HTMLElement) {
-  const actionOnly = el.dataset.canvasAction !== undefined && state.canvasTool === 'use';
-  const active = !actionOnly && el.dataset.node === state.selected;
-  el.classList.toggle('selected', active);
-  if (actionOnly) el.removeAttribute('aria-pressed');
-  else el.setAttribute('aria-pressed', String(active));
-}
-
-export function choose(id: string, openDetails = false) {
-  if (!state.version.nodes.some(node => node.id === id)) return;
-  const changed = state.selected !== id;
-  if (changed) { state.pathResult = null; pathQuery.invalidate(); }
-  const source = document.activeElement?.closest('[data-node]');
-  const fromLinks = !!source?.closest('#links-pane');
-  const focusRegion = source?.closest('#viewer') ? viewer
-    : source?.closest('#detail') ? detail
-    : source?.closest('#nodes-drawer') ? nodesDrawer
-    : undefined;
-  const fromLayers = !!source?.closest('#targets');
-  if (fromLayers) state.sliceRoot = id;
-  state.selected = id;
-  state.holdEmptySelection = false;
-  renderDetail();
-  renderImpactControl();
-  renderFinding();
-  if (openDetails) setInspectorOpen(true);
-  if (changed && state.mode === 'logic') {
-    renderLogicMap();
-    if (fromLayers) focusLogicSelection();
-  }
-  if (changed && state.mode === 'context') {
-    renderRelationships();
-    ui.scene3D?.rebuild(currentGraph(), state.selected, fromLayers ? 'focus' : 'none');
-  }
-  if (changed && state.mode === 'space') {
-    renderPathPanel();
-    renderRelationships();
-    if (fromLayers) {
-      ui.spaceHandle?.update(spaceOptions());
-      ui.spaceHandle?.flyTo(state.selected);
-    } else ui.spaceHandle?.select(state.selected);
-    syncSpaceCompareChrome();
-  }
-  document.querySelectorAll<HTMLElement>('[data-node]').forEach(reflectSelection);
-  renderLayerTree();
-  if (source && !source.isConnected && focusRegion) {
-    Array.from(focusRegion.querySelectorAll<HTMLElement | SVGElement>('[data-node]')).find(el => el.dataset.node === id)?.focus();
-  } else if (source && !source.isConnected && fromLinks) {
-    if (state.inspectorTab === 'links' && !linksPane.hidden) linksPane.focus();
-    else if (!detail.hidden) detail.focus();
-  }
-}
-
-export function wire() {
-  // Capture hotspots own their click handling: a pointer hit is resolved
-  // geometrically against every overlapping region in capture-panel.
-  document.querySelectorAll<HTMLElement>('[data-node]:not([data-canvas-action]):not([data-capture-hit])').forEach(el => {
-    el.onclick = () => ((state.mode === 'html' || state.mode === 'space') && viewer.contains(el) ? activateCanvas(el.dataset.node) : choose(el.dataset.node!, true));
-  });
-}
-
-export function inspectLogic() {
-  document.querySelector<HTMLButtonElement>('[data-mode="logic"]')!.click();
-  document.querySelector<HTMLSelectElement>('#graph-filter')?.focus();
-}
 
 function comparisonApplies(decision: CompareBaseDecision): boolean {
   switch (decision.result) {
@@ -157,13 +84,7 @@ export function renderDetail() {
     };
   });
   const compareBaseSelect = detail.querySelector<HTMLSelectElement>('#compare-base');
-  if (compareBaseSelect) compareBaseSelect.onchange = () => {
-    state.compareBase = compareBaseSelect.value;
-    state.compareBaseObjectId = state.selected;
-    renderDetail();
-    if (state.mode === 'space') refreshSpaceCompare();
-    detail.querySelector<HTMLSelectElement>('#compare-base')?.focus();
-  };
+  if (compareBaseSelect) compareBaseSelect.onchange = () => chooseComparison(compareBaseSelect.value, compareBaseSelect);
   directLinksMount.innerHTML = linksMarkup(view, state.bundleWritable);
   directLinksMount.querySelectorAll<HTMLButtonElement>('.confirm-edge').forEach(button => {
     button.onclick = async () => {
@@ -191,6 +112,5 @@ export function renderDetail() {
       }
     };
   });
-  wire();
   renderReading();
 }

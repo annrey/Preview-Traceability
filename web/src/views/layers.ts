@@ -3,7 +3,7 @@ import { nodeCaption, nodeColor } from '../graph';
 import { esc } from '../inspector';
 import { state } from '../state';
 import { canvasNotes } from '../shell';
-import { choose } from './detail';
+import { reflectSelection } from './selection-actions';
 
 export function renderLayerTree() {
   const mount = document.querySelector<HTMLElement>('#targets');
@@ -23,8 +23,6 @@ export function renderLayerTree() {
     }).join('') || `<p class="muted">${query.trim() ? 'None match.' : 'None in this snapshot.'}</p>`;
     return `<section class="layer-group"><h3>${group.title}</h3>${rows}</section>`;
   }).join('');
-  mount.querySelectorAll<HTMLButtonElement>('.layer-row').forEach(row => {
-    row.onclick = () => choose(row.dataset.node!, true);
-  });
+  mount.querySelectorAll<HTMLButtonElement>('.layer-row').forEach(reflectSelection);
   mount.querySelector<HTMLElement>('.layer-row.selected')?.scrollIntoView({ block: 'nearest' });
 }

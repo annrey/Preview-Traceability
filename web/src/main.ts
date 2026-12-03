@@ -6,7 +6,7 @@ import { esc } from './inspector';
 import { hideRecordedAnchor, showRecordedAnchor } from './anchor-tip';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
 import { chromeForMode, parseViewpoint, viewpointNoteText } from './viewpoint';
-import { renderAssembly } from './views/assembly';
+import { paintAssemblySurface } from './views/assembly-presentation';
 import { renderBottomDock } from './views/dock';
 import { pathQuery } from './views/paths';
 import { canRunAssembly, detail, setInspectorOpen, setInspectorTab, setNodesDrawerOpen, setRuntimePopoverOpen, toggleNodesBtn, viewer } from './shell';
@@ -72,7 +72,7 @@ window.addEventListener('keydown', e => {
   if ((state.mode === 'html' || state.mode === 'space') && state.canvasTool === 'mark') {
     state.canvasTool = 'select';
     renderBottomDock();
-    if (canRunAssembly()) renderAssembly();
+    if (canRunAssembly()) paintAssemblySurface();
     return;
   }
   if (state.runtimePopoverOpen) setRuntimePopoverOpen(false);
