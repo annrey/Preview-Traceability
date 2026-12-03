@@ -20,6 +20,7 @@ export type SpaceOptions = {
   edges: Edge[];
   pathNodes: Set<string>;
   pathEdges: Edge[];
+  traceFrame?: (now: number) => { hop: number; progress: number } | null;
   selected: string;
   diff: SpaceDiff;
   onSelect: (id: string) => void;
@@ -32,6 +33,7 @@ export type SpaceHandle = {
   update: (options: SpaceOptions) => void;
   /** Fly the camera to a node and return its current position, or null. */
   flyTo: (id: string) => void;
+  frameTrace: () => void;
   pose: () => { x: number; y: number; z: number; tx: number; ty: number; tz: number };
   lookAt: (pose: { x: number; y: number; z: number; tx: number; ty: number; tz: number }) => void;
   positionOf: (id: string) => { x: number; y: number; z: number } | null;
@@ -78,7 +80,10 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   let raf = 0, alive = true, alpha = 1;
   const state: { sim: SimNode[]; edges: { e: Edge; a: SimNode; b: SimNode; removed?: boolean; added?: boolean }[] } = { sim: [], edges: [] };
   const visuals = new Map<string, { mesh: InstanceType<typeof THREE.Mesh>; ring?: InstanceType<typeof THREE.Mesh>; label: InstanceType<typeof THREE.Sprite> }>();
-  const edgeVisuals: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh>; radius?: number }[] = [];
+  const edgeVisuals: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh>; radius?: number; hop?: number }[] = [];
+  let traceFrame = options.traceFrame;
+  let traceMarker: InstanceType<typeof THREE.Mesh> | undefined;
+  const traceLinks = new Map<number, ReturnType<typeof edgeCurve>>();
   let particles: InstanceType<typeof THREE.Points> | undefined;
   let selectedId = '', diff: SpaceDiff = null, frameCount = 0, wasSettled = false;
   let fly: { id: string; dir: Vec3; t: number } | null = null;
@@ -125,6 +130,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     state.edges.forEach((l, i) => {
       const v = edgeVisuals[i]; if (!v) return;
       const curve = edgeCurve(l);
+      if (v.hop !== undefined) traceLinks.set(v.hop, curve);
       if (v.line) {
         const pos = v.line.geometry.getAttribute('position') as InstanceType<typeof THREE.BufferAttribute>;
         pos.setXYZ(0, l.a.pos.x, l.a.pos.y, l.a.pos.z);
@@ -238,9 +244,11 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     for (const link of state.edges) {
       const unconfirmed = isUnconfirmedEdge(link.e);
       const curve = edgeCurve(link);
-      const onPath = !link.removed && opts.pathEdges.some(edge => sameEdge(edge, link.e));
+      const hop = link.removed || unconfirmed ? -1 : opts.pathEdges.findIndex(edge => sameEdge(edge, link.e));
+      const onPath = hop >= 0;
+      if (onPath) traceLinks.set(hop, curve);
       const color = onPath ? '#d7b56a' : link.added ? '#8faf98' : edgeColor(link.e);
-      const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh>; radius?: number } = { radius: onPath ? 0.12 : 0.05 };
+      const visual: { tube?: InstanceType<typeof THREE.Mesh>; line?: InstanceType<typeof THREE.Line>; cone?: InstanceType<typeof THREE.Mesh>; radius?: number; hop?: number } = { radius: onPath ? 0.12 : 0.05, hop: onPath ? hop : undefined };
       if (link.removed || unconfirmed) {
         // Dashed cue: removed links and unconfirmed links (importer-asserted,
         // unresolved or stale) are not solid conduits — they stay thin dashes.
@@ -277,7 +285,8 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     disposeEdgeGeometries();
     resources.forEach(r => r.dispose()); resources = [];
     visuals.clear(); edgeVisuals.length = 0;
-    particles = undefined;
+    particles = undefined; traceMarker = undefined; traceLinks.clear();
+    traceFrame = opts.traceFrame;
 
     buildAtmosphere();
     selectedId = opts.selected; diff = opts.diff; onSelect = opts.onSelect;
@@ -286,6 +295,14 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     buildSim(opts);
     buildNodeVisuals(opts);
     buildEdgeVisuals(opts);
+    if (traceLinks.size) {
+      const geometry = new THREE.SphereGeometry(0.23, 12, 8);
+      const material = new THREE.MeshBasicMaterial({ color: '#ffe8a0' });
+      traceMarker = new THREE.Mesh(geometry, material);
+      traceMarker.visible = false;
+      resources.push(geometry, material);
+      scene.add(traceMarker);
+    }
     alpha = 1;
   }
 
@@ -293,7 +310,7 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
     if (alive && !raf) raf = requestAnimationFrame(tick);
   }
 
-  function tick() {
+  function tick(now = performance.now()) {
     // Repulsion (O(n^2) — graphs here stay small), springs, centering, weak layer pull.
     const settled = alpha < 0.005 && !dragged;
     const k = Math.min(1, alpha);
@@ -356,10 +373,17 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
         if (fly.t >= 1) fly = null;
       }
     }
+    const nextTrace = traceMarker ? traceFrame?.(now) : null;
+    const trace = nextTrace ? traceLinks.get(nextTrace.hop) : undefined;
+    if (traceMarker) {
+      traceMarker.visible = !!trace;
+      if (trace && nextTrace) traceMarker.position.copy(trace.getPointAt(nextTrace.progress));
+    }
+    renderer.domElement.toggleAttribute('data-trace-playing', !!trace);
     controls.update();
     renderer.render(scene, camera);
     const highlighting = [...visuals.values()].some(v => Math.abs(v.mesh.scale.x - (v.mesh.userData.id === selectedId ? 1.45 : 1)) > 0.02);
-    if (alive && (!settled || fly || dragged || highlighting)) raf = requestAnimationFrame(tick);
+    if (alive && (!settled || fly || dragged || highlighting || trace)) raf = requestAnimationFrame(tick);
     else raf = 0;
   }
 
@@ -441,6 +465,24 @@ export async function createSpace(mount: HTMLElement, options: SpaceOptions): Pr
   return {
     update(opts) { rebuild(opts); wake(); },
     select(id) { selectedId = id; wake(); },
+    frameTrace() {
+      if (!traceLinks.size) return;
+      const bounds = new THREE.Box3();
+      for (const curve of traceLinks.values()) {
+        bounds.expandByPoint(curve.v0).expandByPoint(curve.v1).expandByPoint(curve.v2);
+      }
+      const { center, radius } = bounds.getBoundingSphere(new THREE.Sphere());
+      const vertical = THREE.MathUtils.degToRad(camera.fov / 2);
+      const horizontal = Math.atan(Math.tan(vertical) * camera.aspect);
+      const distance = (radius + 2) / Math.sin(Math.min(vertical, horizontal));
+      const direction = camera.position.clone().sub(controls.target).normalize();
+      if (!direction.lengthSq()) direction.set(0, 0.4, 1).normalize();
+      fly = null;
+      controls.target.copy(center);
+      camera.position.copy(center).addScaledVector(direction, distance);
+      controls.update();
+      wake();
+    },
     flyTo(id) {
       if (!state.sim.some(n => n.id === id)) return;
       const dir = camera.position.clone().sub(controls.target).normalize();

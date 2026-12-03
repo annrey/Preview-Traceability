@@ -83,3 +83,60 @@ test('the cap applies to the serialized card even when both packages fit individ
   await assert.rejects(() => createReviewCard(bound(left), left, right, next),
     /Combined review card exceeds 8 MiB.*complete finding and both bundles/);
 });
+
+function receiptFinding(observations, candidateId = 'A') {
+  const f = JSON.parse(bound(b));
+  f.schemaVersion = 2;
+  f.anchor.runId = 'run-a';
+  if (candidateId !== null) f.anchor.candidateId = candidateId;
+  f.runReceipt = {
+    schemaVersion: 1, kind: 'assembly-simulation', provenance: 'self-reported-workbench-observation',
+    runId: 'run-a', snapshotId: anchor.snapshotId, capturedAt: '2026-12-02T12:00:00.000Z',
+    core: [[0,0]], occupied: [[0,0]], observations,
+  };
+  return f;
+}
+const observation = (id, result, coord, overlaps = []) =>
+  ({ candidate: { id, cells: [coord] }, result, overlaps });
+
+test('identical run metadata does not hide a different recorded observation', async () => {
+  const fa = JSON.stringify(receiptFinding([observation('A','overlap',[0,0],[[0,0]])]));
+  const fb = JSON.stringify(receiptFinding([observation('A','no-edge-contact',[2,0])]));
+  const opened = await Promise.all([fa,fb].map(async f => readReviewCard((await createReviewCard(f,b,a,next)).raw)));
+  assert.equal(opened[0].finding.receipt.runId, opened[1].finding.receipt.runId);
+  assert.equal(opened[0].finding.receipt.state,'recorded');
+  assert.equal(opened[0].finding.receipt.selectedCandidate,'A');
+  assert.deepEqual(opened[0].finding.receipt.rows[0].overlaps,[[0,0]]);
+  assert.deepEqual(opened[1].finding.receipt.rows[0].attempted,[[2,0]]);
+  assert.notDeepEqual(opened[0].finding.receipt.rows,opened[1].finding.receipt.rows);
+});
+
+test('unknown or absent receipt only affects observation display, not card identity', async () => {
+  const valid = receiptFinding([observation('A','overlap',[0,0],[[0,0]])]);
+  for (const messed of [null, {...valid.runReceipt, runId:'different'}, {...valid.runReceipt, provenance:'target-execution'},
+      {...valid.runReceipt, observations:[observation('B','placed',[1,0])]},
+      {...valid.runReceipt, observations:[observation('A','unknown',[1,0])] }]) {
+    const original = JSON.stringify({...valid,runReceipt:messed});
+    const c = await createReviewCard(original,b,a,next);
+    assert.equal(c.finding.receipt.state,'unreadable');
+    assert.equal(c.findingId,digest(original));
+    assert.equal(JSON.parse(c.raw).finding.json,original);
+  }
+  const absent = await createReviewCard(bound(b),b,a,next);
+  assert.equal(absent.finding.receipt.state,'absent');
+});
+
+test('the display bound retains the specifically selected candidate without truncating the original bytes', async () => {
+  const rows = Array.from({length:16}, (_,i) => observation(`C${i}`,'no-edge-contact',[2+i,0]));
+  const f = receiptFinding(rows,'C15');
+  f.runReceipt.occupied = Array.from({length:16}, (_,i) => [i, 3]);
+  const original = JSON.stringify(f);
+  const c = await createReviewCard(original,b,a,next);
+  const summary = c.finding.receipt;
+  assert.equal(summary.rows.length,8);
+  assert.equal(summary.rows.at(-1).candidateId,'C15');
+  assert.equal(summary.omittedRows,8);
+  assert.equal(summary.occupied.length,12);
+  assert.equal(summary.omittedOccupied,4);
+  assert.equal(JSON.parse(c.raw).finding.json,original);
+});

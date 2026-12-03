@@ -1,4 +1,5 @@
 import { compatibleBundleSchemaVersion } from './bundle-schema.ts';
+import { reviewReceipt } from './review-receipt.ts';
 import { bundleSha256Hex } from './finding.ts';
 import type { Bundle, BundleVersion } from './state.ts';
 import type { Node, Check } from './graph.ts';
@@ -83,15 +84,12 @@ function locate(side: CardSide): Located {
 }
 
 function originalFinding(json: string) {
-  const f = uniqueJson(json) as { schemaVersion?: unknown; anchor?: Partial<CardAnchor> & { bundleSha256?: string; runId?: string }; title?: string; actual?: string; runReceipt?: { kind?: string; runId?: string; snapshotId?: string; capturedAt?: string } };
+  const f = uniqueJson(json) as { schemaVersion?: unknown; anchor?: Partial<CardAnchor> & { bundleSha256?: string; runId?: string; candidateId?: unknown }; title?: string; actual?: string; runReceipt?: unknown };
   if ((f?.schemaVersion !== 1 && f?.schemaVersion !== 2) || !id(f.anchor?.snapshotId) || !id(f.anchor?.objectId) ||
       typeof f.anchor?.bundleSha256 !== 'string' || !sha.test(f.anchor.bundleSha256) || !text(f.title) || !text(f.actual)) {
     throw new Error('Use an original finding exported with an exact bundle anchor.');
   }
-  const receipt = f.schemaVersion === 2 && f.runReceipt?.kind === 'assembly-simulation' &&
-    id(f.runReceipt.runId) && f.runReceipt.runId === f.anchor.runId &&
-    f.runReceipt.snapshotId === f.anchor.snapshotId && text(f.runReceipt.capturedAt)
-    ? { runId: f.runReceipt.runId, capturedAt: f.runReceipt.capturedAt } : undefined;
+  const receipt = reviewReceipt(f.schemaVersion, { snapshotId: f.anchor.snapshotId, runId: f.anchor.runId, candidateId: f.anchor.candidateId }, f.runReceipt);
   return { snapshotId: f.anchor.snapshotId, objectId: f.anchor.objectId, digest: f.anchor.bundleSha256, title: f.title, actual: f.actual, receipt };
 }
 
@@ -142,12 +140,16 @@ export async function readReviewCard(raw: string) {
 
 export type ReviewCard = Awaited<ReturnType<typeof readReviewCard>>;
 
-export function cardFacts(side: Located) {
-  const { node, version } = side;
-  if (!node) return { code: [], checks: [] };
+export function cardCodeAnchors(node: Node) {
   const links = Array.isArray(node.codeLinks) ? node.codeLinks.flatMap(link => link && text(link.path) && text(link.symbol)
     ? [`${link.path} :: ${link.symbol}${text(link.revision) ? ` (${link.revision})` : ''}`] : []).slice(0, 8) : [];
   if (!links.length && text(node.source)) links.push(node.source);
+  return links;
+}
+
+export function cardFacts(side: Located) {
+  const { node, version } = side;
+  if (!node) return { code: [], checks: [] };
   const supports = new Set(version.edges.filter(edge => edge?.from === node.id && edge.type === 'supportedBy' &&
     (edge.confirmation?.state === 'confirmed' || (edge.confirmation === undefined && edge.inferred !== true)))
     .map(edge => edge.to));
@@ -157,7 +159,7 @@ export function cardFacts(side: Located) {
   const counts = new Map<string, number>();
   for (const candidate of version.nodes) counts.set(candidate.id, (counts.get(candidate.id) ?? 0) + 1);
   return {
-    code: links,
+    code: cardCodeAnchors(node),
     trigger: text(node.description) ? node.description : undefined,
     checks: [...declared(node.check, 'Selected object'), ...version.nodes.filter(n => n.kind === 'evidence' && supports.has(n.id) &&
       counts.get(n.id) === 1)

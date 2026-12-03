@@ -1,20 +1,122 @@
+import { assemblySessions } from '../assembly-sessions';
+import { paintAssemblySurface, paintRuntimeDock } from './assembly-presentation';
 import { nodeCaption } from '../graph';
 import { mermaidTargetIndex } from '../mermaid';
 import { esc } from '../inspector';
 import { state } from '../state';
-import { wireAssembly } from './assembly';
+import { activateCanvas, wireAssembly } from './assembly';
 import { appendScreenshotImport, renderCapture } from './capture-panel';
-import { choose, wire } from './detail';
+import { renderDetail } from './detail';
+import { bindObjectComparison, bindObjectSelection, choose, reflectSelection } from './selection-actions';
 import { renderBottomDock } from './dock';
 import { renderFinding } from './finding';
-import { renderLogicMap, renderRelationships } from './graph-view';
-import { clearImpact } from './impact-panel';
+import { focusLogicSelection, renderLogicMap, renderRelationships } from './graph-view';
+import { clearImpact, renderImpactControl } from './impact-panel';
+import { bindPathPresentation, pathQuery, renderPathPanel } from './paths';
 import { renderProjectMap } from './project';
-import { canRunAssembly, currentGraph, detail, nodeButton, ui, viewer } from '../shell';
-import { artifactCardMarkup, disposeSpace, renderSpaceView } from './space';
+import { canRunAssembly, currentGraph, detail, linksPane, nodesDrawer, nodeButton, setInspectorOpen, ui, viewer } from '../shell';
+import { artifactCardMarkup, disposeSpace, refreshSpaceCompare, renderSpaceView, spaceOptions, syncSpaceCompareChrome } from './space';
 import { paintCanvasNotes, renderReading } from './reading-panel';
 import { renderLayerTree } from './layers';
 import { hideRecordedAnchor, showRecordedAnchor } from '../anchor-tip';
+
+assemblySessions.subscribe(({ scope }) => {
+  if (!canRunAssembly() || scope.bundle !== state.bundle || scope.snapshotId !== state.version.id) return;
+  paintAssemblySurface();
+  paintRuntimeDock();
+  renderFinding();
+});
+
+bindPathPresentation(reason => {
+  if (state.mode === 'logic') {
+    if (reason === 'replay') viewer.querySelector('#logic-map svg')?.dispatchEvent(new Event('trace-replay'));
+    else renderLogicMap();
+  } else if (state.mode === 'space') {
+    if (reason !== 'replay') {
+      renderRelationships();
+      ui.spaceHandle?.update(spaceOptions());
+    }
+    if (reason !== 'querying' && state.pathResult?.status === 'found'
+      && !matchMedia('(prefers-reduced-motion: reduce)').matches) ui.spaceHandle?.frameTrace();
+  } else if (state.mode === 'context' && reason === 'resolved') {
+    renderRelationships();
+    ui.scene3D?.rebuild(currentGraph(), state.selected, 'none');
+  }
+});
+
+bindObjectSelection((id, openDetails, source) => {
+  if (!state.version.nodes.some(node => node.id === id)) return;
+  const changed = state.selected !== id;
+  const clearedPath = changed && state.pathResult?.status === 'found';
+  if (changed) { state.pathResult = null; pathQuery.invalidate(); }
+  const fromLinks = !!source?.closest('#links-pane');
+  const focusRegion = source?.closest('#viewer') ? viewer
+    : source?.closest('#detail') ? detail
+    : source?.closest('#nodes-drawer') ? nodesDrawer
+    : undefined;
+  const fromLayers = !!source?.closest('#targets');
+  const rerooted = fromLayers && state.sliceRoot !== id;
+  const oldCompareBase = state.compareBase;
+  if (rerooted) state.sliceRoot = id;
+  state.selected = id;
+  state.holdEmptySelection = false;
+  renderDetail();
+  renderImpactControl();
+  renderFinding();
+  if (openDetails) setInspectorOpen(true);
+  if ((changed || rerooted) && state.mode === 'logic') {
+    renderPathPanel();
+    renderLogicMap();
+    if (fromLayers) focusLogicSelection();
+  }
+  if ((changed || rerooted) && state.mode === 'context') {
+    renderRelationships();
+    ui.scene3D?.rebuild(currentGraph(), state.selected, fromLayers ? 'focus' : 'none');
+  }
+  if ((changed || rerooted) && state.mode === 'space') {
+    renderPathPanel();
+    renderRelationships();
+    if (rerooted || clearedPath || oldCompareBase !== state.compareBase) ui.spaceHandle?.update(spaceOptions());
+    else ui.spaceHandle?.select(state.selected);
+    if (fromLayers) ui.spaceHandle?.flyTo(state.selected);
+    syncSpaceCompareChrome();
+  }
+  document.querySelectorAll<HTMLElement | SVGElement>('[data-node]').forEach(reflectSelection);
+  if (source?.closest('#targets')) source.scrollIntoView({ block: 'nearest' });
+  if (source && !source.isConnected && focusRegion) {
+    Array.from(focusRegion.querySelectorAll<HTMLElement | SVGElement>('[data-node]')).find(el => el.dataset.node === id)?.focus();
+  } else if (source && !source.isConnected && fromLinks) {
+    if (state.inspectorTab === 'links' && !linksPane.hidden) linksPane.focus();
+    else if (!detail.hidden) detail.focus();
+  }
+});
+
+bindObjectComparison((snapshotId, source) => {
+  state.compareBase = snapshotId;
+  state.compareBaseObjectId = state.selected;
+  const restoreFocus = source.id === 'compare-base' && source === document.activeElement;
+  renderDetail();
+  if (state.mode === 'space') {
+    refreshSpaceCompare();
+    renderRelationships();
+  }
+  if (restoreFocus) detail.querySelector<HTMLSelectElement>('#compare-base')?.focus();
+});
+
+// One listener also handles links added by async impact lookup and other repainting views.
+// Capture hotspots and runnable controls retain their dedicated action routing.
+document.addEventListener('click', event => {
+  if (event.defaultPrevented || !(event.target instanceof Element) || !state.bundle) return;
+  const element = event.target.closest<HTMLElement | SVGElement>('[data-node]');
+  if (!element || element.matches('[data-canvas-action], [data-capture-hit]')) return;
+  const id = element.dataset.node;
+  if (!id) return;
+  if ((state.mode === 'html' || state.mode === 'space') && viewer.contains(element)) {
+    activateCanvas(id, undefined, element);
+  } else {
+    choose(id, true, element);
+  }
+});
 
 export async function renderView() {
   if (!state.bundle) return;
@@ -98,7 +200,7 @@ export async function renderView() {
         el.onkeydown = e => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            choose(nodeId, true);
+            choose(nodeId, true, el);
           }
         };
       });
@@ -111,7 +213,8 @@ export async function renderView() {
   }
 
   if (state.mode === 'logic') {
-    viewer.innerHTML = '<div class="artboard-stage"><div id="logic-map"></div></div>';
+    viewer.innerHTML = '<div class="artboard-stage logic-stage"><section id="path-panel" class="path-panel logic-path-panel" aria-label="Path query"></section><div id="logic-map"></div></div>';
+    renderPathPanel();
     renderLogicMap();
   }
 
@@ -122,7 +225,6 @@ export async function renderView() {
   if (state.mode === 'context') {
     viewer.innerHTML = '<div id="scene" class="scene-full"></div>';
     renderRelationships();
-    wire();
     if (initial) choose(initial, false);
     try {
       const { mountScene3D } = await import('../scene3d');
@@ -142,7 +244,6 @@ export async function renderView() {
   }
 
   if (gen !== ui.generation) return;
-  wire();
   paintCanvasNotes();
   renderLayerTree();
   if (state.selected) choose(state.selected, false);

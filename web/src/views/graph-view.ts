@@ -3,7 +3,8 @@ import { kindCounts, scopeLine } from '../graph-reading';
 import { esc } from '../inspector';
 import { sameEdge } from '../path-query';
 import { state } from '../state';
-import { choose, wire } from './detail';
+import { pathMotionFrame } from '../path-motion';
+import { choose } from './selection-actions';
 import { frameAround, zoomFrame, type Frame } from '../viewport';
 import { currentGraph, layers } from '../shell';
 
@@ -38,7 +39,6 @@ export function renderRelationships() {
   if (relMount) {
     relMount.innerHTML = `<h3>Visible relationships</h3>${edges.map(e => `<div class="graph-link"><button type="button" data-node="${esc(e.from)}">${esc(nodeCaption(byId.get(e.from)!))}</button><code style="color:${edgeColor(e)}">${esc(e.type)}${edgeStateLabel(e)} →</code><button type="button" data-node="${esc(e.to)}">${esc(nodeCaption(byId.get(e.to)!))}</button></div>`).join('') || '<p class="muted">No connections match this filter.</p>'}`;
   }
-  wire();
 }
 
 export function renderLogicMap() {
@@ -77,7 +77,8 @@ export function renderLogicMap() {
     const by = b.y + delta + (self ? 8 : 0);
     const labelY = self ? ay - 10 : (ay + by) / 2 - 5 + delta;
     const active = e.from === state.selected || e.to === state.selected;
-    return { e, color, active, ax, ay, bx, by, bend, labelX: bend, labelY };
+    const hop = pathEdges.findIndex(edge => sameEdge(edge, e));
+    return { e, color, active, ax, ay, bx, by, bend, hop, labelX: bend, labelY };
   });
   const byLabelX = [...edgeSpecs].sort((s, t) => s.labelX - t.labelX || s.labelY - t.labelY);
   for (let i = 0; i < byLabelX.length; i++) {
@@ -89,7 +90,7 @@ export function renderLogicMap() {
       }
     }
   }
-  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${pathEdges.some(e=>sameEdge(e,s.e)) ? '#d7b56a' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${pathEdges.some(e=>sameEdge(e,s.e)) ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}</text></g>`).join('');
+  const connections = edgeSpecs.map(s => `<g class="map-edge ${s.active ? 'is-active' : ''}"><title>${esc(s.e.from)} ${esc(s.e.type)} ${esc(s.e.to)}</title><path ${s.hop >= 0 ? `data-trace-hop="${s.hop}"` : ''} d="M${s.ax} ${s.ay} C${s.bend} ${s.ay},${s.bend} ${s.by},${s.bx} ${s.by}" fill="none" stroke="${s.hop >= 0 ? '#d7b56a' : s.color}" stroke-opacity="${s.active ? '0.92' : isUnconfirmedEdge(s.e) ? '0.26' : '0.45'}" stroke-width="${s.hop >= 0 ? '4' : s.active ? '1.8' : '1.25'}" ${edgeGroup(s.e) === 'evidence' || isUnconfirmedEdge(s.e) ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#graph-arrow)"/><text class="map-edge-label" x="${s.labelX}" y="${s.labelY}" text-anchor="middle" fill="${s.color}">${esc(s.e.type)}${edgeStateLabel(s.e)}</text></g>`).join('');
 
   const trunc = (s: string, len: number) => (s.length > len ? s.slice(0, len - 1) + '…' : s);
   const cards = nodes.map(n => {
@@ -100,16 +101,38 @@ export function renderLogicMap() {
 
   const view = state.logicView ?? { x: 0, y: 0, width, height };
   const mount = document.querySelector('#logic-map')!;
-  mount.innerHTML = `<svg width="100%" height="${height}" viewBox="${view.x} ${view.y} ${view.width} ${view.height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a89880"/></marker></defs>${layers.map((label, i) => `<rect class="map-column" x="${i * 275 + 18}" y="14" width="254" height="${height - 28}" rx="2"/><text class="map-layer" text-anchor="middle" x="${i * 275 + 145}" y="42">${label}</text>`).join('')}${connections}${cards}</svg>`;
+  mount.innerHTML = `<svg width="100%" height="${height}" viewBox="${view.x} ${view.y} ${view.width} ${view.height}" aria-label="Classified relationship map" role="group"><defs><marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a89880"/></marker></defs>${layers.map((label, i) => `<rect class="map-column" x="${i * 275 + 18}" y="14" width="254" height="${height - 28}" rx="2"/><text class="map-layer" text-anchor="middle" x="${i * 275 + 145}" y="42">${label}</text>`).join('')}${connections}<circle data-trace-marker aria-hidden="true" r="5" fill="#ffe8a0" stroke="#523700" stroke-width="1.5" visibility="hidden" pointer-events="none"/>${cards}</svg>`;
   const svg = mount.querySelector('svg')!;
   const full = { x: 0, y: 0, width, height };
   logicLayout = { positions, full };
   bindLogicViewport(svg, full);
+  if (pathEdges.length && state.pathResult) {
+    const accepted = state.pathResult;
+    const marker = svg.querySelector<SVGCircleElement>('[data-trace-marker]')!;
+    const curves = new Map(Array.from(svg.querySelectorAll<SVGPathElement>('[data-trace-hop]')).map(path =>
+      [Number(path.dataset.traceHop), { path, length: path.getTotalLength() }]));
+    let raf = 0;
+    function frame(now: number) {
+      raf = 0;
+      if (!svg.isConnected) return;
+      const next = state.pathResult === accepted ? pathMotionFrame(accepted, now) : null;
+      const curve = next ? curves.get(next.hop) : undefined;
+      if (!next || !curve) { marker.setAttribute('visibility', 'hidden'); return; }
+      const point = curve.path.getPointAtLength(curve.length * next.progress);
+      marker.setAttribute('cx', String(point.x));
+      marker.setAttribute('cy', String(point.y));
+      marker.setAttribute('visibility', 'visible');
+      raf = requestAnimationFrame(frame);
+    }
+    function wake() { if (!raf && pathMotionFrame(accepted, performance.now())) raf = requestAnimationFrame(frame); }
+    svg.addEventListener('trace-replay', wake);
+    wake();
+  }
   mount.querySelectorAll<SVGGElement>('[data-node]').forEach(el => {
     el.onkeydown = e => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        choose(el.dataset.node!, true);
+        choose(el.dataset.node!, true, el);
       }
     };
   });

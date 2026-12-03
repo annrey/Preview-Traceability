@@ -1,6 +1,8 @@
 import { readCapture } from '../capture';
 import { cardFacts, createReviewCard, listCardVersions, MAX_REVIEW_CARD_BYTES, readReviewCard, type ReviewCard } from '../review-card';
 
+import { reviewWalkthrough } from '../review-walkthrough';
+
 const dialog = () => document.querySelector<HTMLDialogElement>('#review-card-dialog')!;
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, label = ''): HTMLElementTagNameMap[K] {
@@ -18,6 +20,35 @@ function addField(host: HTMLElement, label: string, field: HTMLElement) {
 async function boundedUtf8(blob: Blob): Promise<string> {
   if (blob.size > MAX_REVIEW_CARD_BYTES) throw new Error('Input exceeds 8 MiB.');
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await blob.arrayBuffer());
+}
+
+function originalObservation(card: ReviewCard, which: 'before' | 'after', mount: HTMLElement) {
+  const run = card.finding.receipt;
+  if (which === 'after') {
+    mount.append(make('p', 'No comparison run receipt is attached to this card.'));
+    return;
+  }
+  if (run.state !== 'recorded') {
+    mount.append(make('p', run.state === 'absent' ? 'No original run receipt was attached.' :
+      'The embedded receipt cannot be displayed or matched to the original anchor. The card still preserves its original bytes.'));
+    return;
+  }
+  mount.append(make('p', `Run ${run.runId} · ${run.capturedAt}`),
+    make('p', 'Self-reported workbench simulation. Not target execution; this card did not verify how the simulation ran.'));
+  if (run.selectedCandidate) mount.append(make('p', `Selected candidate: ${run.selectedCandidate}`));
+  const format = (cells: readonly (readonly [number, number])[], omitted: number) =>
+    (cells.length ? cells.map(([x, y]) => `[${x}, ${y}]`).join(', ') : 'none') +
+    (omitted ? ` · ${omitted} more in original receipt` : '');
+  const list = make('ul');
+  for (const row of run.rows) {
+    const outcome = row.result === 'placed' ? 'Placed' : row.result === 'no-edge-contact' ? 'Rejected: no shared edge' :
+      `Rejected: overlap at ${format(row.overlaps, row.omittedCells)}`;
+    list.append(make('li', `Candidate ${row.candidateId}: ${outcome} · attempted cells: ${format(row.attempted, row.omittedAttempted)}`));
+  }
+  if (list.childElementCount) mount.append(list);
+  else mount.append(make('p', 'No observations recorded in the receipt.'));
+  if (run.omittedRows) mount.append(make('p', `${run.omittedRows} more observation(s) in the embedded original receipt.`));
+  mount.append(make('p', `Recorded occupied cells: ${format(run.occupied, run.omittedOccupied)}`));
 }
 
 function sideColumn(card: ReviewCard, which: 'before' | 'after') {
@@ -39,6 +70,7 @@ function sideColumn(card: ReviewCard, which: 'before' | 'after') {
     return box;
   }
   const facts = cardFacts(side);
+  if (which === 'before') originalObservation(card, which, cell('Workbench observation'));
   const frame = cell('Frame');
   const capture = readCapture(side.version.capture, side.version.nodes);
   const box = capture?.hotspots.find(h => h.nodeId === side.anchor.objectId);
@@ -61,15 +93,70 @@ function sideColumn(card: ReviewCard, which: 'before' | 'after') {
   const code = cell('Code anchors');
   code.append(make('p', facts.code.length ? 'Recorded locators. Source presence and execution were not checked here.' : 'No code anchor recorded.'));
   for (const anchor of facts.code) code.append(make('code', anchor));
-  const receipts = cell('Test evidence');
-  const run = which === 'before' ? card.finding.receipt : undefined;
-  if (run) receipts.append(make('p', `Original attachment: workbench simulation ${run.runId} (${run.capturedAt}). Not target execution; receipt semantics were not verified by this card.`));
+  if (which === 'after') originalObservation(card, which, cell('Workbench observation'));
+  const receipts = cell('Declared test evidence');
   if (!facts.checks.length) receipts.append(make('p', 'No associated test check recorded in this snapshot.'));
   for (const { check, label } of facts.checks) {
     receipts.append(make('strong', label), make('p', `Revision: ${check.revision} · Method: ${check.method}`),
       make('p', `Expected: ${check.expected}`), make('p', check.observed.trim()
         ? `Recorded observation: ${check.observed}` : 'No observation supplied.'));
   }
+  return panel;
+}
+
+function walkthrough(card: ReviewCard) {
+  const facts = reviewWalkthrough(card);
+  const panel = make('section');
+  panel.className = 'review-walkthrough';
+  panel.setAttribute('aria-label', 'Evidence walkthrough');
+  const controls = make('div');
+  controls.setAttribute('role', 'group');
+  controls.setAttribute('aria-label', 'Walkthrough steps');
+  const detail = make('div');
+  detail.setAttribute('aria-live', 'polite');
+  const names = ['Original report', 'Comparison logic', 'Retest status'];
+  const controlsList = names.map((name, index) => {
+    const control = make('button', `${index + 1}. ${name}`);
+    control.type = 'button';
+    control.onclick = () => showStep(index);
+    controls.append(control);
+    return control;
+  });
+  function showStep(index: number) {
+    controlsList.forEach((control, i) => control.setAttribute('aria-pressed', String(i === index)));
+    detail.replaceChildren(make('h4', names[index]));
+    if (index === 0) {
+      detail.append(make('p', `${card.before.node?.label || card.before.anchor.objectId} · ${card.before.anchor.snapshotId}`),
+        make('p', `Reported observation: ${card.finding.actual}`),
+        make('p', 'This is the original report, not an independently repeated observation.'));
+    } else if (index === 1) {
+      if (!card.after.node) {
+        detail.append(make('p', 'Comparison object missing. No alternative is shown.'));
+        return;
+      }
+      detail.append(make('p', `${card.after.node.label || card.after.anchor.objectId} · ${card.after.anchor.snapshotId}`),
+        make('p', 'Direct links from this object only. Static links and locators do not prove execution or a code change.'));
+      if (!facts.anchors.length && !facts.relations.length) detail.append(make('p', 'No local logic links or source locators recorded.'));
+      for (const anchor of facts.anchors) detail.append(make('code', anchor));
+      const list = make('ul');
+      for (const row of facts.relations) {
+        const item = make('li', `${row.label} · ${row.type} · ${row.state}`);
+        for (const anchor of row.anchors) item.append(make('code', anchor));
+        list.append(item);
+      }
+      if (list.childElementCount) detail.append(list);
+      if (facts.omitted) detail.append(make('p', `${facts.omitted} more direct links in the comparison bundle.`));
+    } else {
+      const text = facts.retest === 'missing-counterpart'
+        ? 'Not verified. The comparison object is missing.'
+        : facts.retest === 'declared-only'
+          ? 'Not verified. The comparison bundle declares a test observation, but this card does not verify execution.'
+          : 'Awaiting retest. No comparison test observation is recorded for this object.';
+      detail.append(make('p', text), make('p', 'An original frame, static link or successful agent command is not a comparison retest.'));
+    }
+  }
+  panel.append(make('h3', 'Evidence walkthrough'), controls, detail);
+  showStep(0);
   return panel;
 }
 
@@ -152,7 +239,7 @@ export function openReviewCards(saved?: { id: string; finding: string }) {
     };
     output.replaceChildren(make('h3', card.finding.title), make('p', `Original report: ${card.finding.actual}`),
       make('p', 'The file digests, original anchor and comparison selection match the card. Recorded locators, test statements and your comparison selection are not verification of execution or a fix.'),
-      columns, make('p', 'The download includes the complete original finding and both bundles. Share only with intended reviewers.'), save);
+      walkthrough(card), columns, make('p', 'The download includes the complete original finding and both bundles. Share only with intended reviewers.'), save);
     status.textContent = 'Review card opened.';
   }
 

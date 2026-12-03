@@ -123,8 +123,7 @@ export function renderCapture(mount: HTMLElement = viewer, bundle: Bundle = stat
     if (!target.closest('.capture-hotspot') && !target.closest('.capture-ambiguity')) closePicker();
   });
   // Choosing a mapped caption is already an explicit decision; a stale picker
-  // must not invite a contradictory second choice afterwards. Registered as a
-  // listener so wire()'s onclick assignment cannot replace it.
+  // must not invite a contradictory second choice before delegated selection.
   mount.querySelectorAll<HTMLButtonElement>('#capture-captions button[data-node]').forEach(button =>
     button.addEventListener('click', closePicker));
   mount.querySelectorAll<HTMLButtonElement>('.capture-hotspot').forEach(button => {
