@@ -1,5 +1,7 @@
 # Local small-model candidate mapping
 
+> Historical prototype record, not current instructions. The downloader and the model-backed candidate generator were retired for the Codex-only release. Existing candidate provenance and local review checks remain supported.
+
 Status: synthetic prototype implemented, with one directional dogfooding proof and one reconstructed structural-ranking benchmark. The local ranker now generates reviewable candidate drafts for the milestone fixture. An isolated AI reviewer proxy completed one real UI-regression mapping in 3m20s, and structural ownership signals moved the reconstructed correct candidate from rank 5 to rank 1. Scan extraction is now parser-backed (`typescript-parser-v2`) for TypeScript/JSX lexical structure; human fresh-reviewer timing, generalized precision, independent real-project proof, and render/dataflow provenance remain open. The `pluginData` metadata-cap policy is now deterministic: adapter metadata wins capacity and fresh scan facts are copied all-or-none. This page records what we learned, what was built, and what the evidence does and does not prove.
 
 ## 1. Finding: how cognee builds graphs with local small models

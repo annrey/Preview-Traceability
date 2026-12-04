@@ -264,7 +264,7 @@ function finding(objectId, bundleDigest = digest) {
 }
 
 {
-  for (const args of [['validate'], ['cache-candidate-model', '--bad-usage']]) {
+  for (const args of [['validate'], ['path']]) {
     const proc = run(args);
     assert.notEqual(proc.status, 0);
     const out = JSON.parse(proc.stdout);

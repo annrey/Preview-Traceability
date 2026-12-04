@@ -32,8 +32,8 @@ jobs:
         run: node tests/cli-output-envelope.mjs
       - name: CLI/HTTP parity
         run: node tests/cli-http-parity.mjs
-      - name: Candidate mapping acceptance
-        run: node tests/candidate-mapping-acceptance.mjs
+      - name: Codex-only model boundary
+        run: node tests/codex-only-model-boundary.mjs
       - name: Portable package smoke
         run: |
           PROFILE=debug scripts/package-portable.sh

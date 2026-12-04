@@ -73,8 +73,10 @@ A failing command exits nonzero and still prints the envelope to stdout. `error.
 
 Stable codes are: `invalid_usage`, `invalid_input`, `input_unreadable`, `input_too_large`, `write_failed`, `invalid_bundle`, `invalid_finding`, `anchor_not_found`, `bundle_digest_mismatch`, `invalid_query`, `missing_snapshot`, `missing_object`, `snapshot_not_found`, `object_not_found`, `conflict`, `unavailable`, `check_failed`, and `operation_failed`. Messages are explanatory but not contractual.
 
+The retired `cache-candidate-model` and `map-candidates` commands return `unavailable` before reading inputs or touching a cache, even with legacy options. Use `scan` for local static facts and invoke Codex explicitly for AI assistance. Existing mapping evidence remains readable.
+
 ## Legacy escape
 
-`preview-provenance --output-format legacy <command> ...` preserves the pre-envelope success shape closely enough for migration: JSON commands print the unwrapped result, `validate` prints `Valid bundle`, scan warnings go to stderr, and `serve` prints `Preview available at ...`. The global flag must appear before the command. `map-candidates --format bundle|summary` remains a separate command-specific option.
+`preview-provenance --output-format legacy <command> ...` preserves the pre-envelope success shape closely enough for migration: JSON commands print the unwrapped result, `validate` prints `Valid bundle`, scan warnings go to stderr, and `serve` prints `Preview available at ...`. The global flag must appear before the command.
 
 The legacy escape is a migration aid, not a second stable machine contract. New automation should consume the default envelope.
