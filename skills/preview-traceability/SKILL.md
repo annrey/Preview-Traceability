@@ -5,7 +5,7 @@ description: Review a reported prototype or application behavior against a selec
 
 # Preview Traceability
 
-Use the [stepwise verification guide](../../docs/stepwise-review.md). Report observable checks and their scope, not a reasoning transcript.
+Use the [stepwise verification guide](../../AGENTS.md#stepwise-verification). Report observable checks and their scope, not a reasoning transcript.
 
 1. **Locate.** Use the selected snapshot and stable object ID. Record the run and candidate only if supplied; they are not authenticated by the CLI.
 2. **Reproduce.** For a runnable prototype, perform the reported steps. For a read-only preview, report what is visible and which behavior you did not run.

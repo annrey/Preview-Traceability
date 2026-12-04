@@ -18,19 +18,6 @@ The report (`schemaVersion: 1`) contains `provider`, the input `format`, `run.id
 
 When a sidecar key matches, the compatibility `objectId` remains the highest-precedence winner and an additive `mapping` object records `basis`, all matching `candidates` in precedence order, non-winning `conflicts`, `target`, and `confirmation: "unconfirmed"`. Precedence is current record id, per-record native ids, unsalted legacy record alias, `line:N`, run-wide session id, then salted legacy alias. Optional `--bundle` and `--snapshot` must be supplied together; the bundle is schema-validated, a missing snapshot fails import, and each mapped object is reported as `target.status` `present` or `missing` in that snapshot, with `target.bundleSha256` identifying the exact bundle bytes checked. Without those flags the target is `unverified`. Even a present target is still only an unconfirmed reviewer-side mapping, not evidence of structure or execution. Curated fixtures live in `examples/adapters/` and are covered by cargo tests.
 
-## Design notes (kept from the original proposal)
-
-Both adapters produce the same small set of evidence records from files a user explicitly selects. The vendor format stays at the import boundary; the preview does not need to know which agent generated a record.
-
-| Source | First input | Later, only if needed |
-| --- | --- | --- |
-| [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode) | A captured `codex exec --json` JSONL stream. Track the documented `thread.started` and relevant `item.*` events, retaining available IDs. Do not assume every event includes a turn ID or the original user prompt. | [Codex App Server](https://learn.chatgpt.com/docs/app-server) for explicit thread/turn/item subscriptions in a future interactive client. |
-| [OpenCode CLI](https://opencode.ai/docs/cli/commands/) | A selected `opencode session export <sessionID> --sanitize` JSON file for an existing session, or JSONL captured from `opencode run --format json` for a new run. Treat them as separate input formats and still preview sanitized exports before use. | A documented SDK or event subscription when live updates prove useful. |
-| [Claude Code](https://code.claude.com/docs/en/cli-reference) | A transcript JSONL (`~/.claude/projects/<project>/*.jsonl`): `user`/`assistant` entries whose `message.content` blocks carry `text` and `tool_use`. `Edit`/`Write`/`MultiEdit`/`NotebookEdit` calls become artifact links via `input.file_path`; `isApiErrorMessage` marks the run partial. `system`/`summary`/`file-history-snapshot`/`queue-operation`/`progress` envelopes are recognized and skipped. | — |
-| Devin | A session export — either one JSON document with `events`/`messages`, or JSONL of the same event objects. `message`/`user_message` become proposals (user → human instruction), `tool_call`/`exec` actions keep only the tool or program name, `file_edit`/`write`/`patch` become artifact links, `error`/`failure` marks the run partial; `status`/`lifecycle`/`todo`/`knowledge`/`secret`/`shell_output` envelopes are skipped. | — |
-
-Use curated fixtures with versioned input samples. Unrecognized event types should be counted and skipped; malformed lines should be reported with line numbers. Mark partial or failed runs explicitly. The importer should never start or resume an agent itself.
-
 ## Evidence model
 
 Retain the source provider, export/run identifier, available native session/turn/message/action IDs, and a bounded excerpt. Keep an explicit local source location such as the event line number and an artifact reference such as commit SHA and relative path. Do not invent missing IDs or assume a deep link exists. Use an authorized source link only if one is actually supplied and readable.
