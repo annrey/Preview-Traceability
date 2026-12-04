@@ -12,7 +12,15 @@ export type BoardNote = {
 
 export type AnnotationTask = { handled: boolean; confirmsEdge: false };
 
-const STORAGE_KEY = 'pt-board-v1';
+// The unscoped pt-board-v1 key is not used for normal board reads or writes.
+// Only explicit legacy recovery may read its notes.
+export function normalizeBoardDigest(value: string | undefined | null): string | undefined {
+  return value && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : undefined;
+}
+
+export function storageKey(digest: string): string {
+  return `pt-board-v1:${digest}`;
+}
 
 export function boardGroup(kind: string): 'frontend' | 'backend' {
   return kind === 'target' || kind === 'component' ? 'frontend' : 'backend';
@@ -48,32 +56,43 @@ export function adoptViewpointNote(
   };
 }
 
-function noteKey(note: Pick<BoardNote, 'snapshotId' | 'objectId'>): string {
-  return `${note.snapshotId}\n${note.objectId}`;
+export type NoteAnchor = Pick<BoardNote, 'snapshotId' | 'objectId'>;
+export type NoteValue = Pick<BoardNote, 'text' | 'status'> | null;
+
+export function noteKey(anchor: NoteAnchor): string {
+  return JSON.stringify([anchor.snapshotId, anchor.objectId]);
 }
 
-export function mergeBoardNotes(local: readonly BoardNote[], server: readonly BoardNote[]): BoardNote[] {
-  const merged = new Map<string, BoardNote>();
-  for (const note of server) merged.set(noteKey(note), { ...note });
-  for (const note of local) {
-    const existing = merged.get(noteKey(note));
-    if (!existing) {
-      merged.set(noteKey(note), { ...note });
-      continue;
-    }
-    const localText = note.text.trim();
-    const serverText = existing.text.trim();
-    const text = localText || serverText;
-    const status: NoteStatus = note.status === 'handled' || existing.status === 'handled' ? 'handled' : 'open';
-    merged.set(noteKey(note), { snapshotId: note.snapshotId, objectId: note.objectId, text, status });
-  }
-  return [...merged.values()].sort((a, b) => noteKey(a).localeCompare(noteKey(b)));
+export function boardValue(notes: readonly BoardNote[], anchor: NoteAnchor): NoteValue {
+  const note = notes.find(note => noteKey(note) === noteKey(anchor));
+  return note ? { text: note.text, status: note.status } : null;
 }
+
+export function sameNote(a: NoteValue, b: NoteValue): boolean {
+  return a?.text === b?.text && a?.status === b?.status;
+}
+
+export function applyBoardEdit(notes: readonly BoardNote[], anchor: NoteAnchor, base: NoteValue, next: NoteValue):
+  | { kind: 'unchanged' }
+  | { kind: 'conflict'; current: NoteValue }
+  | { kind: 'changed'; notes: BoardNote[] } {
+  const current = boardValue(notes, anchor);
+  if (sameNote(current, next)) return { kind: 'unchanged' };
+  if (!sameNote(current, base)) return { kind: 'conflict', current };
+  const updated = notes.filter(note => noteKey(note) !== noteKey(anchor));
+  if (next) updated.push({ ...anchor, ...next });
+  return { kind: 'changed', notes: updated };
+}
+
+export type BoardSaveResult =
+  | { kind: 'saved' }
+  | { kind: 'conflict'; current: NoteValue }
+  | { kind: 'unavailable' };
 
 export function parseBoard(raw: string): BoardNote[] {
   try {
     const parsed = JSON.parse(raw) as { notes?: unknown };
-    if (!Array.isArray(parsed.notes)) return [];
+    if (!Array.isArray(parsed?.notes)) return [];
     return parsed.notes.flatMap(item => {
       if (!item || typeof item !== 'object') return [];
       const note = item as Partial<BoardNote> & { confirmsEdge?: boolean };
@@ -92,37 +111,105 @@ export function boardDocument(notes: readonly BoardNote[]): string {
   return JSON.stringify({ schemaVersion: 1, notes }, null, 2);
 }
 
-export function loadLocalBoard(): BoardNote[] {
+export function loadLocalBoard(digest: string | undefined): BoardNote[] {
+  const scope = normalizeBoardDigest(digest);
+  if (!scope) return [];
   try {
-    return parseBoard(localStorage.getItem(STORAGE_KEY) ?? '');
+    return parseBoard(localStorage.getItem(storageKey(scope)) ?? '');
   } catch {
     return [];
   }
 }
 
-export function saveLocalBoard(notes: readonly BoardNote[]) {
-  localStorage.setItem(STORAGE_KEY, boardDocument(notes));
+export function saveLocalBoard(digest: string | undefined, notes: readonly BoardNote[]): boolean {
+  const scope = normalizeBoardDigest(digest);
+  if (!scope) return false;
+  try {
+    localStorage.setItem(storageKey(scope), boardDocument(notes));
+    return true;
+  } catch {
+    // A disabled or full local store must not prevent server persistence.
+    return false;
+  }
 }
 
-export async function loadServerBoard(): Promise<BoardNote[] | null> {
+async function readServerBoard(digest: string): Promise<{ notes: BoardNote[]; etag: string } | null> {
+  const response = await fetch(`/api/board/${digest}`, { cache: 'no-store', headers: { Accept: 'application/json' } });
+  const etag = response.headers.get('etag');
+  if (!response.ok || !etag) return null;
+  const raw = await response.text();
+  const document = JSON.parse(raw);
+  if (document?.schemaVersion !== 1 || !Array.isArray(document.notes)) return null;
+  return { notes: parseBoard(raw), etag };
+}
+
+export async function loadServerBoard(digest: string): Promise<BoardNote[] | null> {
   try {
-    const response = await fetch('/api/board', { headers: { Accept: 'application/json' } });
-    if (!response.ok) return null;
-    return parseBoard(await response.text());
+    return (await readServerBoard(digest))?.notes ?? null;
   } catch {
     return null;
   }
 }
 
-export async function saveServerBoard(notes: readonly BoardNote[]): Promise<boolean> {
+export async function saveBoardEdit(
+  digest: string, server: boolean, anchor: NoteAnchor, base: NoteValue, next: NoteValue,
+): Promise<BoardSaveResult> {
   try {
-    const response = await fetch('/api/board', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: boardDocument(notes),
-    });
-    return response.ok;
+    if (!normalizeBoardDigest(digest)) return { kind: 'unavailable' };
+    if (!server) {
+      if (!navigator.locks) return { kind: 'unavailable' };
+      return await navigator.locks.request(storageKey(digest), () => {
+        // Read inside the lock. A failed read must never become an empty board write.
+        const raw = localStorage.getItem(storageKey(digest));
+        const document = raw === null ? null : JSON.parse(raw);
+        if (raw !== null && !Array.isArray(document?.notes)) return { kind: 'unavailable' };
+        const edit = applyBoardEdit(raw === null ? [] : parseBoard(raw), anchor, base, next);
+        if (edit.kind === 'conflict') return edit;
+        if (edit.kind === 'changed' && !saveLocalBoard(digest, edit.notes)) return { kind: 'unavailable' };
+        return { kind: 'saved' };
+      });
+    }
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const board = await readServerBoard(digest);
+      if (!board) return { kind: 'unavailable' };
+      const edit = applyBoardEdit(board.notes, anchor, base, next);
+      if (edit.kind === 'conflict') return edit;
+      if (edit.kind === 'unchanged') return { kind: 'saved' };
+      const response = await fetch(`/api/board/${digest}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'if-match': board.etag },
+        body: boardDocument(edit.notes),
+      });
+      if (response.ok) return { kind: 'saved' };
+      if (response.status !== 412) return { kind: 'unavailable' };
+    }
   } catch {
-    return false;
+    // A missing acknowledgement is not a successful save. A retry re-reads
+    // the current value and never blindly replaces the board.
   }
+  return { kind: 'unavailable' };
+}
+
+export type LegacyNote = { source: 'Older browser storage' | 'Older local server storage' | 'Browser copy of this package'; note: BoardNote };
+
+export async function readLegacyBoard(digest: string, server: boolean): Promise<{ rows: LegacyNote[]; partial: boolean }> {
+  const rows: LegacyNote[] = [];
+  let partial = false;
+  try {
+    rows.push(...parseBoard(localStorage.getItem('pt-board-v1') ?? '').map(note =>
+      ({ source: 'Older browser storage' as const, note })));
+    if (server) rows.push(...loadLocalBoard(digest).map(note => ({ source: 'Browser copy of this package' as const, note })));
+  } catch {
+    partial = true;
+  }
+  if (server) {
+    try {
+      const response = await fetch(`/api/board/${digest}/legacy`, { cache: 'no-store', headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error('Legacy board unavailable');
+      rows.push(...parseBoard(await response.text()).map(note => ({ source: 'Older local server storage' as const, note })));
+    } catch {
+      partial = true;
+    }
+  }
+  return { rows, partial };
 }

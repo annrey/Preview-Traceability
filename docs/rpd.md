@@ -15,7 +15,7 @@
 
 ## Non-invasive by default
 
-Read only inputs the reviewer selects. Keep annotations, mappings, and findings outside the target project. Do not execute imported content, inject instrumentation, collect session history, or upload local artifacts automatically. A simulation is a separate environment; its observations are not target execution evidence. Candidate ranking, whether deterministic or model-assisted, must not confirm its own suggestions.
+Read only inputs the reviewer selects. Keep annotations, mappings, and findings outside the target project. Do not execute imported content, inject instrumentation, collect session history, or upload local artifacts automatically. A simulation is a separate environment; its observations are not target execution evidence. Use reviewer-confirmed identities and keep a locator separate from cross-revision identity. When a source link is ambiguous or stale, preserve the previous anchor and ask for reconfirmation rather than rebinding it. Static extraction or an explicit Codex-assisted suggestion may offer a candidate, but cannot confirm its own links. No model runtime or downloader is bundled.
 
 ## Optional hook contract
 

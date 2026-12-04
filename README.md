@@ -34,7 +34,19 @@ To try a separate CLI handoff using the assembly demo and its matching finding:
 cargo run --locked -- review examples/demo.bundle.json examples/demo.finding.json
 ```
 
-Source scans and opt-in transcript imports produce leads to review. They do not prove that a function ran or that an agent caused a change. A matching bundle digest identifies the reviewed bytes, not the truth of the evidence. **Find path** currently checks one hop. Mapping does not modify the target project; explicitly saving a workbench annotation or confirming a link can write to local workbench data or the selected bundle.
+Source scans and opt-in transcript imports produce leads to review. They do not prove that a function ran or that an agent caused a change. A matching bundle digest identifies the reviewed bytes, not the truth of the evidence. **Find path** starts with a one-hop query; the CLI can check up to eight declared call edges. Mapping does not modify the target project; explicitly saving a workbench annotation or confirming a link can write to local workbench data or the selected bundle.
+
+### Share an offline walkthrough
+
+Export a path through the synthetic bundle from the selected control to its placement service:
+
+```sh
+cargo run --locked -- export-walkthrough examples/demo.bundle.json v2 target:cta service:placement /absolute/new/walkthrough.html
+```
+
+Replace the last argument with an unused absolute path in an existing writable directory. The HTML is self-contained. Open it manually: the command does not start a server, launch a browser, or modify the input bundle. The walkthrough shows declared calls and dependencies, not a recording of execution or a retest.
+
+TraceBlueprint does not download or run models. Explicitly invoke Codex if you want AI assistance; the local scan, preview, and review do not require it. Existing review bundles with older candidate mappings remain readable.
 
 [CLI contract](reference/cli-contract.md) · [Agent imports](reference/agent-import.md) · [Review skill](skills/preview-traceability/SKILL.md)
 
@@ -44,7 +56,7 @@ Source scans and opt-in transcript imports produce leads to review. They do not 
 - [Roadmap](docs/roadmap.md): what is next and the evidence required before v1.0.
 - [Product requirements](docs/rpd.md): scope, identity, evidence, and the non-invasive boundary.
 
-The current demo and examples are synthetic. They do not contain real project captures or conversations. The roadmap describes planned work, not shipped features.
+The current demo and examples are synthetic. They do not contain real project captures or conversations. The roadmap describes planned work, not shipped features. Earlier proposals and review notes remain available in the [pre-cleanup archive](https://github.com/annrey/TraceBlueprint/tree/dc069753bb5f408f853ac175e23de795cf662e89/docs).
 
 ## Develop
 
@@ -59,7 +71,7 @@ For a local portable build, first build the web client, then run `cargo build --
 
 ## Acknowledgments
 
-TraceBlueprint uses [Vite](https://github.com/vitejs/vite), [Mermaid](https://github.com/mermaid-js/mermaid), [Three.js](https://github.com/mrdoob/three.js), and [Axum](https://github.com/tokio-rs/axum). The optional local candidate ranker uses [fastembed-rs](https://github.com/Anush008/fastembed-rs). Dependencies retain their respective licenses.
+TraceBlueprint uses [Vite](https://github.com/vitejs/vite), [Mermaid](https://github.com/mermaid-js/mermaid), [Three.js](https://github.com/mrdoob/three.js), and [Axum](https://github.com/tokio-rs/axum). Dependencies retain their respective licenses.
 
 References, not bundled code or compatibility claims:
 

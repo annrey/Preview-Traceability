@@ -4,7 +4,7 @@
 // Rust/TS relation rules cannot drift unnoticed.
 import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -57,6 +57,39 @@ async function serve(bundle, extraEnv = {}) {
     const bad = await fetch(url + '/api/path?' + new URLSearchParams({ snapshot: 'wrong', from: 'target:review-draft', to: 'service:review-draft' }));
     assert.equal(bad.status, 404); assert.equal((await bad.json()).error.code, 'snapshot_not_found');
     console.log('path: CLI and HTTP JSON match; unknown snapshot rejected.');
+  } finally { kill(); }
+}
+
+// Scope and hop order must agree across entry points, even with a reverse edge.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'pt-path-parity-'));
+  const bundle = join(dir, 'path.bundle.json');
+  writeFileSync(bundle, JSON.stringify({schemaVersion: 1, versions: [{
+    id: 'v1', label: 'Review', nodes: [
+      {id: 'a', label: 'Panel', kind: 'target'}, {id: 'b', label: 'Route', kind: 'service'},
+      {id: 'c', label: 'Core', kind: 'service'},
+    ], edges: [
+      {from: 'a', to: 'b', type: 'calls', note: 'Panel to route'},
+      {from: 'b', to: 'a', type: 'calls'},
+      {from: 'b', to: 'c', type: 'calls', note: 'Route to core'},
+    ],
+  }]}));
+  const { url, kill } = await serve(bundle);
+  try {
+    for (const [maxHops, status] of [[1, 'no_path'], [2, 'found']]) {
+      const cli = cliJson(['path', bundle, 'v1', 'a', 'c', '--max-hops', String(maxHops)]);
+      const response = await fetch(url + '/api/path?' + new URLSearchParams({snapshot:'v1',from:'a',to:'c',maxHops}));
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), cli);
+      assert.equal(cli.status, status);
+      if (status === 'found') {
+        assert.deepEqual(cli.nodes.map(node => node.id), ['a','b','c']);
+        assert.deepEqual(cli.edges.map(edge => edge.note), ['Panel to route','Route to core']);
+      }
+    }
+    const response = await fetch(url + '/api/path?snapshot=v1&from=a&to=c&maxHops=9');
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, 'invalid_query');
   } finally { kill(); }
 }
 
@@ -203,4 +236,65 @@ async function serve(bundle, extraEnv = {}) {
     assert.equal(aloneHttp.laterReproduction.status, 'notSupplied');
   } finally { kill(); }
   console.log('review: CLI and HTTP agree on receipt evidence and explicit later reproduction.');
+}
+
+// Equal snapshot/object IDs do not make unrelated bundles a shared board.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'pt-board-isolation-'));
+  const root = join(dir, 'store');
+  mkdirSync(join(root, 'bundles'), { recursive: true });
+  const note = text => ({
+    schemaVersion: 1,
+    notes: [{snapshotId:'capture-v1',objectId:'target:region-1',text,status:'handled'}],
+  });
+  const legacy = JSON.stringify(note('legacy'));
+  writeFileSync(join(root, 'board.json'), legacy);
+  const makeBundle = label => JSON.stringify({schemaVersion: 1, versions: [{
+    id:'capture-v1',label,nodes:[{id:'target:region-1',label,kind:'target'}],edges:[],
+  }]});
+  const bytesA = makeBundle('Capture A'), bytesB = makeBundle('Capture B');
+  const digestA = createHash('sha256').update(bytesA).digest('hex');
+  const digestB = createHash('sha256').update(bytesB).digest('hex');
+  const a = join(dir, 'a.json'), b = join(dir, 'b.json');
+  writeFileSync(a, bytesA);
+  writeFileSync(b, bytesB);
+  const put = (url, digest, body, etag) => fetch(`${url}/api/board/${digest}`, {
+    method:'PUT',headers:{'Content-Type':'application/json', ...(etag ? {'If-Match': etag} : {})},body:JSON.stringify(body),
+  });
+  const get = (url, digest) => fetch(`${url}/api/board/${digest}`);
+  const first = await serve(a, { PREVIEW_TRACEABILITY_HOME: root });
+  try {
+    assert.equal((await fetch(`${first.url}/api/board`)).status, 404);
+    assert.deepEqual(await (await get(first.url, digestA)).json(), {schemaVersion:1,notes:[]});
+    assert.deepEqual(await (await fetch(`${first.url}/api/board/${digestA}/legacy`)).json(), note('legacy'));
+    assert.equal((await fetch(`${first.url}/api/board/${digestB}/legacy`)).status, 404);
+    assert.equal((await fetch(`${first.url}/api/board/${digestA}/legacy`, { method: 'PUT' })).status, 405);
+    const original = (await get(first.url, digestA)).headers.get('etag');
+    assert.equal((await put(first.url, digestA, note('unconditional'))).status, 428);
+    // Two server processes with one store must not both accept the same base.
+    const peer = await serve(a, { PREVIEW_TRACEABILITY_HOME: root });
+    try {
+      const both = await Promise.all([first, peer].map(server => put(server.url, digestA.toUpperCase(), note('A only'), original)));
+      assert.deepEqual(both.map(response => response.status).sort(), [200, 412]);
+      assert.deepEqual(await (await get(peer.url, digestA)).json(), note('A only'));
+      assert.equal((await put(peer.url, digestA, note('stale'), original)).status, 412);
+    } finally { peer.kill(); }
+    assert.equal((await get(first.url, 'unbound')).status, 400);
+    assert.equal((await put(first.url, digestB, note('wrong owner'))).status, 404);
+  } finally { first.kill(); }
+  const second = await serve(b, { PREVIEW_TRACEABILITY_HOME: root });
+  try {
+    assert.deepEqual(await (await get(second.url, digestB)).json(), {schemaVersion:1,notes:[]});
+    const etagB = (await get(second.url, digestB)).headers.get('etag');
+    assert.equal((await put(second.url, digestB, note('B only'), etagB)).status, 200);
+    assert.equal((await get(second.url, digestA)).status, 404);
+    // A corrupt archive never grants access to the board under its filename.
+    writeFileSync(join(root, 'bundles', `${digestA}.json`), bytesB);
+    assert.equal((await get(second.url, digestA)).status, 409);
+    writeFileSync(join(root, 'bundles', `${digestA}.json`), bytesA);
+    assert.deepEqual(await (await get(second.url, digestA)).json(), note('A only'));
+    assert.deepEqual(await (await get(second.url, digestB)).json(), note('B only'));
+    assert.equal(readFileSync(join(root, 'board.json'), 'utf8'), legacy);
+  } finally { second.kill(); }
+  console.log('board: live and archived notes are digest-scoped; foreign/invalid boards are rejected and legacy is untouched.');
 }

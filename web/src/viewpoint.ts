@@ -1,3 +1,4 @@
+import { normalizeBoardDigest } from './board.ts';
 import type { ViewMode } from './state';
 
 export type ViewpointVersion = { id: string; nodes: { id: string }[] };
@@ -19,7 +20,7 @@ export type ViewpointParse =
   | { status: 'absent-query' }
   | { status: 'missing-snapshot'; snapshotId: string }
   | { status: 'missing-object'; snapshotId: string; objectId: string }
-  | { status: 'applied'; snapshotId: string; objectId: string; mode: ViewMode; note: string; camera: CameraParam };
+  | { status: 'applied'; snapshotId: string; objectId: string; mode: ViewMode; note: string; bundleSha256?: string; camera: CameraParam };
 
 const MODES = new Set<ViewMode>(['space', 'html', 'logic', 'context', 'flow', 'project']);
 const PRESETS = new Set(['hero', 'top', 'focus', 'reset']);
@@ -59,16 +60,21 @@ export function parseCameraParam(value: string | null): CameraParam {
   return { status: 'pose', pose: { x, y, z, tx, ty, tz } };
 }
 
-export function viewpointQuery(snapshotId: string, objectId: string, mode: ViewMode, note = '', camera = ''): string {
+export function viewpointQuery(snapshotId: string, objectId: string, mode: ViewMode, note = '', camera = '', bundleSha256?: string): string {
   const params = new URLSearchParams({ snapshot: snapshotId, object: objectId, mode });
   const trimmed = note.trim().slice(0, 280);
-  if (trimmed) params.set('note', trimmed);
+  const scope = normalizeBoardDigest(bundleSha256);
+  if (scope) {
+    params.set('bundle', scope);
+    if (trimmed) params.set('note', trimmed);
+  }
   if (camera.trim()) params.set('camera', camera.trim());
   return params.toString();
 }
 
-export function viewpointNoteText(parsed: ViewpointParse): string {
-  return parsed.status === 'applied' ? parsed.note : '';
+export function viewpointNoteText(parsed: ViewpointParse, currentDigest?: string): string {
+  const scope = normalizeBoardDigest(currentDigest);
+  return parsed.status === 'applied' && scope && parsed.bundleSha256 === scope ? parsed.note : '';
 }
 
 export function parseViewpoint(params: URLSearchParams, versions: readonly ViewpointVersion[]): ViewpointParse {
@@ -81,5 +87,5 @@ export function parseViewpoint(params: URLSearchParams, versions: readonly Viewp
   const requested = params.get('mode') ?? 'space';
   const mode = MODES.has(requested as ViewMode) ? requested as ViewMode : 'space';
   const note = (params.get('note') ?? '').trim().slice(0, 280);
-  return { status: 'applied', snapshotId, objectId, mode, note, camera: parseCameraParam(params.get('camera')) };
+  return { status: 'applied', snapshotId, objectId, mode, note, bundleSha256: normalizeBoardDigest(params.get('bundle')), camera: parseCameraParam(params.get('camera')) };
 }

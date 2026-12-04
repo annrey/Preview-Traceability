@@ -1,4 +1,5 @@
-import { type AssemblyRun, type Cell, isAssemblySnapshot } from './assembly';
+import { assemblySessions } from './assembly-sessions';
+import { type Cell, isAssemblySnapshot } from './assembly';
 import { type Node, anchorHint, nodeCaption, nodeColor } from './graph';
 import { esc } from './inspector';
 import { pathGraph } from './path-query';
@@ -49,6 +50,9 @@ app.innerHTML = `
   <div class="studio-shell">
     <main id="viewer" class="canvas-stage" aria-label="Workspace canvas"></main>
     <aside id="reading-strip" class="reading-strip" aria-label="Reading of the selected object" hidden></aside>
+    <dialog id="review-card-dialog" class="review-card-dialog" aria-labelledby="review-card-title"></dialog>
+    <dialog id="legacy-note-dialog" class="legacy-note-dialog" aria-labelledby="legacy-note-title"></dialog>
+    <aside id="board-drafts" class="board-drafts" aria-label="Unsaved board notes" aria-live="polite" hidden></aside>
     <div id="anchor-tip" class="anchor-tip" role="tooltip" hidden></div>
 
     <div class="hud-layer" aria-label="Workspace controls">
@@ -86,6 +90,7 @@ app.innerHTML = `
       </nav>
 
       <div class="hud-pill hud-top-right">
+        <button type="button" id="open-review-cards" class="hud-btn" aria-label="Review cards">Cards</button>
         <button type="button" id="toggle-nodes" class="hud-btn" aria-expanded="false" aria-controls="nodes-drawer" aria-label="Nodes" title="Nodes">
           <svg class="hud-icon" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M1.5 3h9M1.5 6h9M1.5 9h6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/></svg>
           <span class="hud-btn-label">Nodes</span>
@@ -154,9 +159,9 @@ export const toggleInspectorBtn = document.querySelector<HTMLButtonElement>('#to
 export const toggleNodesBtn = document.querySelector<HTMLButtonElement>('#toggle-nodes')!;
 export const inspectorTriggerLabel = document.querySelector<HTMLSpanElement>('#inspector-trigger-label')!;
 
-export const runs = new Map<string, AssemblyRun>();
+export const assemblyScope = () => ({ bundle: state.bundle, snapshotId: state.version.id });
 export const canRunAssembly = () => state.version.capture == null && isAssemblySnapshot(state.previewMode, state.version);
-export const currentRun = () => (canRunAssembly() ? runs.get(state.version.id) : undefined);
+export const currentRun = () => (canRunAssembly() ? assemblySessions.get(assemblyScope()) : undefined);
 
 export function setInspectorOpen(open: boolean) {
   state.inspectorOpen = open;
@@ -206,7 +211,13 @@ export function nodeFor(index: number) {
 
 
 export const layers = ['Surface', 'Logic & architecture', 'Provenance & evidence'];
-export const currentGraph = () => pathGraph(state.version, state.sliceRoot || state.selected, state.filter, state.pathResult);
+export const currentGraph = () => {
+  const path = state.pathResult;
+  const root = path?.status === 'found' && path.snapshotId === state.version.id && path.fromId === state.selected
+    ? path.fromId
+    : state.sliceRoot || state.selected;
+  return pathGraph(state.version, root, state.filter, path);
+};
 
 // The stored result feeds one shared state; whichever view is mounted
 // consumes it — a late response re-renders the open view instead of

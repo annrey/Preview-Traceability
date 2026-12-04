@@ -2,7 +2,6 @@ import { isRecord, nodeCaption, nodeColor } from '../graph';
 import { loadImpact } from '../impact';
 import { esc } from '../inspector';
 import { state } from '../state';
-import { wire } from './detail';
 import { impactPanel, ui } from '../shell';
 
 export function clearImpact() {
@@ -52,7 +51,6 @@ export function renderImpactControl() {
             <i class="dot" style="background:${nodeColor(byId.get(item.id)!)}"></i><span class="node-btn-label">${esc(item.label)}</span>
             <span class="node-btn-kind">${esc(item.kind)} · ${item.hops} ${item.hops === 1 ? 'hop' : 'hops'}</span>
           </button>`).join('')}</div>` : ''}`;
-      wire();
     } catch (error) {
       if (live()) status.textContent = error instanceof Error ? error.message : 'Dependency lookup unavailable.';
     }

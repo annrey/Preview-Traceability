@@ -11,7 +11,7 @@ use cap_fs_ext::OpenOptionsSyncExt;
 use cap_std::{ambient_authority, fs::{Dir as CapDir, OpenOptions as CapOpenOptions}};
 use axum::{
     body::Bytes,
-    extract::State,
+    extract::{Path as AxumPath, State},
     http::header::CONTENT_TYPE,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -92,12 +92,12 @@ use tower_http::services::ServeDir;
 
 mod adapters;
 mod assets;
-mod candidates;
 mod capture;
 mod confirm;
 mod findings;
 mod impact;
 mod path_query;
+mod export_walkthrough;
 mod project_index;
 mod scan;
 
@@ -105,9 +105,10 @@ const USAGE: &str = "Usage:
   preview-provenance validate <bundle.json> [--source-root <dir>] [--source-revision <rev>]
   preview-provenance migrate <input-bundle.json> <output-bundle.json>
   preview-provenance inspect <bundle.json> <version-id> <object-id>
+  preview-provenance export-walkthrough <bundle.json> <snapshot-id> <from-id> <to-id> <absolute-output.html>
   preview-provenance index <bundle.json> <snapshot-id> [query]
   preview-provenance impact <bundle.json> <snapshot-id> <object-id>
-  preview-provenance path <bundle.json> <snapshot-id> <from-id> <to-id>
+  preview-provenance path <bundle.json> <snapshot-id> <from-id> <to-id> [--max-hops 1..8]
   preview-provenance review <bundle.json> <finding.json> [--reproduction <finding.json>]
   preview-provenance import codex <run.jsonl>
   preview-provenance import opencode export <session.json>
@@ -116,8 +117,6 @@ const USAGE: &str = "Usage:
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json] [--bundle bundle.json --snapshot id]
   preview-provenance scan <source-dir> [snapshot-id] [--into <bundle.json>]
-  preview-provenance cache-candidate-model [--cache-dir <dir>]
-  preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
   preview-provenance check-mapping-proof <bundle.json> <snapshot-id> <object-id> [--finding <finding.json>]
   preview-provenance record-candidate-decision <ledger.json> <bundle.json> <snapshot-id> <object-id> <source-node-id> --decision confirmed|rejected [--note <text>]
   preview-provenance confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)
@@ -1078,14 +1077,17 @@ fn resolve_source_reference(
         return (
             "notChecked",
             Some(format!(
-                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
+                "language {} is not supported by the source syntax resolver",
                 link.language.as_deref().unwrap_or("<unspecified>")
             )),
         );
     }
     let mut text = String::new();
-    if let Err(error) = file.read_to_string(&mut text) {
+    if let Err(error) = Read::take(&mut file, MAX_BUNDLE_BYTES + 1).read_to_string(&mut text) {
         return ("missingSource", Some(format!("source file cannot be read as UTF-8: {error}")));
+    }
+    if text.len() as u64 > MAX_BUNDLE_BYTES {
+        return ("missingSource", Some("source file exceeded the readable ceiling".into()));
     }
     match scan::lookup_source_symbol(&text, &link.path, &link.symbol, link.language.as_deref()) {
         scan::SourceSymbolLookup::Found => ("resolved", None),
@@ -1093,16 +1095,17 @@ fn resolve_source_reference(
             "symbolNotFound",
             Some(format!("symbol {} is not declared in {}", link.symbol, link.path)),
         ),
+        scan::SourceSymbolLookup::Ambiguous => (
+            "ambiguousSymbol",
+            Some(format!("multiple declarations of {} in {}", link.symbol, link.path)),
+        ),
         scan::SourceSymbolLookup::Unparseable => (
             "invalidReference",
             Some(format!("source file {} cannot be completely parsed", link.path)),
         ),
         scan::SourceSymbolLookup::Unsupported => (
             "notChecked",
-            Some(format!(
-                "language {} is not supported by the TypeScript/JavaScript syntax resolver",
-                link.language.as_deref().unwrap_or("<unspecified>")
-            )),
+            Some("the syntax resolver does not support this symbol form".into()),
         ),
     }
 }
@@ -1118,6 +1121,7 @@ fn source_resolution_report(
         ("staleRevision", 0),
         ("missingSource", 0),
         ("symbolNotFound", 0),
+        ("ambiguousSymbol", 0),
         ("invalidReference", 0),
         ("notChecked", 0),
     ]);
@@ -2392,20 +2396,6 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
     }))
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        ma.dev() == mb.dev() && ma.ino() == mb.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (ma, mb);
-        fs::canonicalize(a).ok() == fs::canonicalize(b).ok()
-    }
-}
-
 fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     let result = (|| {
@@ -2443,65 +2433,6 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })();
     if result.is_err() { let _ = fs::remove_file(&tmp); }
     result
-}
-
-fn candidate_edge_key(edge: &Value) -> String {
-    format!("{}\u{1f}{}\u{1f}{}", edge["from"].as_str().unwrap_or(""), edge["to"].as_str().unwrap_or(""), edge["type"].as_str().unwrap_or(""))
-}
-
-fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &str, output_path: &str, provenance: &Value, preexisting_candidates: &BTreeSet<String>) -> Value {
-    let version = artifact["versions"].as_array().into_iter().flatten()
-        .find(|version| version["id"].as_str() == Some(artifact_snapshot));
-    let mut objects = Vec::new();
-    let mut count = 0usize;
-    if let Some(version) = version {
-        let object_ids: BTreeSet<&str> = version["edges"].as_array().into_iter().flatten()
-            .filter(|edge| edge.get("mappingCandidate").is_some())
-            .filter_map(|edge| edge["from"].as_str()).collect();
-        for object_id in object_ids {
-            let mut rows: Vec<_> = version["edges"].as_array().into_iter().flatten()
-                .filter(|edge| edge["from"].as_str() == Some(object_id) && edge.get("mappingCandidate").is_some())
-                .collect();
-            rows.sort_by(|a,b| b["mappingCandidate"]["score"].as_f64().partial_cmp(&a["mappingCandidate"]["score"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
-            let candidates: Vec<_> = rows.iter().enumerate().map(|(index, edge)| {
-                count += 1;
-                let state = edge["confirmation"]["state"].as_str().unwrap_or("candidate");
-                let mut row = serde_json::json!({
-                    "rank": index+1,
-                    "sourceNodeId": edge["to"],
-                    "path": edge["mappingCandidate"]["path"],
-                    "symbol": edge["mappingCandidate"]["symbol"],
-                    "score": edge["mappingCandidate"]["score"],
-                    "state": state,
-                    "matchedFields": edge["mappingCandidate"]["matchedFields"],
-                    "inputDigest": edge["mappingCandidate"]["inputDigest"],
-                    "modelRevision": edge["mappingCandidate"]["modelRevision"],
-                    "ranker": edge["mappingCandidate"]["ranker"],
-                    "rankerVersion": edge["mappingCandidate"]["rankerVersion"],
-                });
-                if let Some(note) = edge["confirmation"]["note"].as_str() { row["reason"] = note.into(); }
-                row
-            }).collect();
-            objects.push(serde_json::json!({"objectId":object_id,"candidates":candidates}));
-        }
-    }
-    let retained=artifact["versions"].as_array().into_iter().flatten()
-        .filter(|v| v["id"].as_str()==Some(artifact_snapshot))
-        .flat_map(|v| v["edges"].as_array().into_iter().flatten())
-        .filter(|e| e.get("mappingCandidate").is_some() && e["confirmation"]["state"].as_str()==Some("confirmed") && preexisting_candidates.contains(&candidate_edge_key(e)))
-        .count();
-    serde_json::json!({
-        "schemaVersion":1,
-        "status":"drafted",
-        "retainedCandidateCount":retained,
-        "artifactSnapshot":artifact_snapshot,
-        "scanSnapshot":scan_snapshot,
-        "outputPath":output_path,
-        "candidateCount":count,
-        "provenance":provenance,
-        "objects":objects,
-        "limits":"Candidate ranking is inferred ordering only; it never confirms implementation ownership or runtime behavior."
-    })
 }
 
 fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
@@ -2662,6 +2593,7 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
 fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError> {
     let command = args.first().and_then(|arg| arg.to_str()).ok_or_else(usage_error)?;
     match command {
+        "export-walkthrough" if args.len() == 6 => export_walkthrough::run(args),
         "migrate" if args.len() == 3 => {
             let input_path = Path::new(&args[1]);
             let output_path = Path::new(&args[2]);
@@ -2700,7 +2632,13 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
                 },
                 "sourceResolution":source_resolution,
             });
-            Ok(cli_success("validate", result, Some("Valid bundle".into())))
+            let summary = if validate_args.source_root.is_none() { "Valid bundle".into() } else { format!(
+                "Valid bundle structure. Source references: {} ({} resolved of {}).",
+                result["sourceResolution"]["status"].as_str().unwrap_or("unknown"),
+                result["sourceResolution"]["counts"]["resolved"],
+                result["sourceResolution"]["counts"]["total"],
+            ) };
+            Ok(cli_success("validate", result, Some(summary)))
         }
         "inspect" if args.len() == 4 => {
             let version = args[2].to_str().ok_or("version id must be valid UTF-8")?;
@@ -2724,12 +2662,16 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             let result = impact::trace(&bundle, Some(snapshot), Some(object)).map_err(classified_operation_error)?;
             Ok(cli_success("impact", serde_json::to_value(result)?, None))
         }
-        "path" if args.len() == 5 => {
+        "path" if args.len() == 5 || (args.len() == 7 && args[5] == "--max-hops") => {
+            let max_hops = if let Some(limit) = args.get(6) {
+                limit.to_str().and_then(|limit| limit.parse().ok())
+                    .ok_or_else(|| classified_operation_error("invalid_query"))?
+            } else { 1 };
             let snapshot = args[2].to_str().ok_or("snapshot id must be valid UTF-8")?;
             let from = args[3].to_str().ok_or("from id must be valid UTF-8")?;
             let to = args[4].to_str().ok_or("to id must be valid UTF-8")?;
             let bundle: Bundle = serde_json::from_slice(&read_bundle_cli(Path::new(&args[1]))?)?;
-            let result = path_query::query(&bundle, snapshot, from, to).map_err(classified_operation_error)?;
+            let result = path_query::query(&bundle, snapshot, from, to, max_hops).map_err(classified_operation_error)?;
             Ok(cli_success("path", serde_json::to_value(result)?, None))
         }
         "review" => Ok(cli_success("review", review_command(args)?, None)),
@@ -2740,97 +2682,10 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             let report = adapters::run(&args[1..]).map_err(import_cli_error)?;
             Ok(cli_success("import", serde_json::to_value(report)?, None))
         }
-        "cache-candidate-model" if args.len() == 1 || args.len() == 3 => {
-            let cache_dir = if args.len() == 1 {
-                candidates::candidate_model_cache_root(None)
-            } else if args.len() == 3 && args[1] == "--cache-dir" {
-                candidates::candidate_model_cache_root(args[2].to_str())
-            } else {
-                return Err(usage_error());
-            };
-            let model_revision = candidates::download_candidate_model(&cache_dir).map_err(|error| {
-                cli_error("unavailable", format!("could not cache candidate embedding model: {error}"))
-            })?;
-            Ok(cli_success("cache-candidate-model", serde_json::json!({
-                "status":"cached",
-                "model": candidates::CANDIDATE_MODEL,
-                "modelRevision": model_revision,
-                "cacheDir": cache_dir,
-            }), None))
-        }
-        "map-candidates" => {
-            if args.len() < 5 || !(args.len() - 5).is_multiple_of(2) { return Err(usage_error()) }
-            let mut cache_dir = None;
-            let mut top = 3usize;
-            let mut out = None;
-            let mut format = "bundle";
-            let mut index = 5;
-            while index < args.len() {
-                let flag = args[index].to_str().ok_or("option must be valid UTF-8")?;
-                let value = args.get(index + 1).and_then(|value| value.to_str()).ok_or("option value must be valid UTF-8")?;
-                match flag {
-                    "--cache-dir" => cache_dir = Some(value),
-                    "--top" => top = value.parse::<usize>().map_err(|_| invalid_input("--top must be a decimal integer"))?,
-                    "--out" => out = Some(value),
-                    "--format" => format = value,
-                    _ => return Err(usage_error()),
-                }
-                index += 2;
-            }
-            if top == 0 || top > 10 { return Err(invalid_input("--top must be between 1 and 10")) }
-            if !matches!(format,"bundle"|"summary") { return Err(invalid_input("--format must be bundle or summary")) }
-            if format=="summary" && out.is_none() { return Err(invalid_input("--format summary requires --out")) }
-            let artifact_path = Path::new(&args[1]);
-            let scan_path = Path::new(&args[3]);
-            let artifact_snapshot = args[2].to_str().ok_or("artifact snapshot must be valid UTF-8")?;
-            let scan_snapshot = args[4].to_str().ok_or("scan snapshot must be valid UTF-8")?;
-            let artifact_bytes = read_bundle_cli(artifact_path)?;
-            validate(&artifact_bytes).map_err(|error| invalid_bundle(format!("invalid artifact bundle: {error}")))?;
-            let scan_bytes = read_bundle_cli(scan_path)?;
-            validate(&scan_bytes).map_err(|error| invalid_bundle(format!("invalid scan bundle: {error}")))?;
-            let mut artifact: Value = serde_json::from_slice(&artifact_bytes)?;
-            let scan_bundle: Value = serde_json::from_slice(&scan_bytes)?;
-            let artifacts = candidates::artifact_objects(&artifact, artifact_snapshot).map_err(classified_operation_error)?;
-            let sources = candidates::source_symbols(&scan_bundle, scan_snapshot).map_err(classified_operation_error)?;
-            let cache = candidates::candidate_model_cache_root(cache_dir);
-            let mut embedder = candidates::fastembedder(&cache).map_err(|error| {
-                cli_error("unavailable", format!("cached candidate model is unavailable; run `preview-provenance cache-candidate-model` first: {error}"))
-            })?;
-            let digest = candidates::canonical_input_digest(&artifacts, &sources);
-            let ranked = candidates::rank_candidates(&mut embedder, &artifacts, &sources, top).map_err(classified_operation_error)?;
-            let provenance = serde_json::json!({
-                "extractor":"fastembed-rs",
-                "extractorVersion":candidates::CANDIDATE_EXTRACTOR_VERSION,
-                "model":candidates::CANDIDATE_MODEL,
-                "modelRevision":embedder.model_revision,
-                "inputDigest":digest,
-                "ranker":candidates::CANDIDATE_RANKER,
-                "rankerVersion":candidates::CANDIDATE_RANKER_VERSION,
-            });
-            let preexisting_candidates: BTreeSet<String>=artifact["versions"].as_array().into_iter().flatten()
-                .filter(|v| v["id"].as_str()==Some(artifact_snapshot))
-                .flat_map(|v| v["edges"].as_array().into_iter().flatten())
-                .filter(|e| e.get("mappingCandidate").is_some())
-                .map(candidate_edge_key)
-                .collect();
-            candidates::apply_candidate_edges(&mut artifact, artifact_snapshot, &scan_bundle, scan_snapshot, &ranked, &provenance).map_err(classified_operation_error)?;
-            let output = serde_json::to_vec_pretty(&artifact)?;
-            validate(&output).map_err(|error| operation_failed(format!("candidate mapping produced an invalid draft: {error}")))?;
-            let result = if let Some(out_path)=out {
-                for input in [artifact_path,scan_path] {
-                    if same_file(input,Path::new(out_path)) { return Err(cli_error("conflict","--out must not overwrite an input bundle")) }
-                }
-                write_file_atomic(Path::new(out_path),&output).map_err(write_failed)?;
-                if format=="summary" {
-                    candidate_summary(&artifact,artifact_snapshot,scan_snapshot,out_path,&provenance,&preexisting_candidates)
-                } else {
-                    serde_json::json!({"status":"drafted","outputPath":out_path})
-                }
-            } else {
-                artifact
-            };
-            Ok(cli_success("map-candidates", result, None))
-        }
+        "cache-candidate-model" | "map-candidates" => Err(cli_error(
+            "unavailable",
+            "Built-in model downloads and inference have been removed. Use Codex explicitly for AI assistance; local scan and review do not require a model.",
+        )),
         "scan" if args.len() == 2 || args.len() == 3 || args.len() == 5 => {
             let root = PathBuf::from(&args[1]);
             let into = if args.len() == 5 {
@@ -2909,7 +2764,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some((path.clone(), "read-only", Some(path)))
         }
         (Some(command), _) if command.starts_with('-') => None,
-        (Some("validate" | "migrate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
+        (Some("validate" | "migrate" | "inspect" | "export-walkthrough" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
         (Some(_), [_]) => args.first().map(|path| {
             let path = PathBuf::from(path);
             (path.clone(), "read-only", Some(path))
@@ -3092,8 +2947,11 @@ async fn confirm_edge(State(state): State<ServerState>, headers: axum::http::Hea
         .into_response()
 }
 
-fn board_file() -> PathBuf {
-    findings::store_root().join("board.json")
+fn board_file(state: &ServerState, store_root: &Path, digest: &str) -> Result<PathBuf, BundleSelectionError> {
+    // Require a known live bundle or a byte-verified archived original.
+    // Never fall back to the legacy unscoped board.json (left untouched).
+    select_bundle(state, store_root, Some(digest))?;
+    Ok(store_root.join("boards").join(format!("{}.json", digest.to_ascii_lowercase())))
 }
 
 fn validate_board(body: &[u8]) -> Result<String, String> {
@@ -3127,23 +2985,77 @@ fn validate_board(body: &[u8]) -> Result<String, String> {
     serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
 }
 
-async fn get_board() -> impl IntoResponse {
-    match fs::read(board_file()) {
-        Ok(bytes) => (axum::http::StatusCode::OK, [(CONTENT_TYPE, "application/json")], bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (
-            axum::http::StatusCode::OK,
-            [(CONTENT_TYPE, "application/json")],
-            br#"{"schemaVersion":1,"notes":[]}"#.to_vec(),
-        ),
-        Err(error) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
-            error.to_string().into_bytes(),
-        ),
+async fn get_board(State(state): State<ServerState>, AxumPath(digest): AxumPath<String>) -> Response {
+    let path = match board_file(&state, &findings::store_root(), &digest) {
+        Ok(path) => path,
+        Err(error) => return bundle_selection_response(error),
+    };
+    match read_board(&path) {
+        Ok(bytes) => board_response(bytes),
+        Err(error) => board_io_error(error),
     }
 }
 
-async fn put_board(headers: axum::http::HeaderMap, body: Bytes) -> impl IntoResponse {
+// Accessed only from the explicit local recovery UI. The old file stays
+// unscoped and read-only; knowing a digest never implies ownership of a note.
+async fn get_legacy_board(State(state): State<ServerState>, AxumPath(digest): AxumPath<String>) -> Response {
+    let root = findings::store_root();
+    if let Err(error) = board_file(&state, &root, &digest) {
+        return bundle_selection_response(error);
+    }
+    let mut bytes = Vec::new();
+    let result = match fs::File::open(root.join("board.json")) {
+        Ok(file) => file.take(512 * 1024 + 1).read_to_end(&mut bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return board_response(read_board_empty()),
+        Err(error) => return board_io_error(error),
+    };
+    if let Err(error) = result {
+        return board_io_error(error);
+    }
+    if bytes.len() > 512 * 1024 {
+        return (axum::http::StatusCode::UNPROCESSABLE_ENTITY, "legacy board exceeds 512 KiB").into_response();
+    }
+    match validate_board(&bytes) {
+        Ok(pretty) => board_response(pretty.into_bytes()),
+        Err(error) => (axum::http::StatusCode::UNPROCESSABLE_ENTITY, error).into_response(),
+    }
+}
+
+fn read_board_empty() -> Vec<u8> {
+    br#"{"schemaVersion":1,"notes":[]}"#.to_vec()
+}
+
+fn read_board(path: &Path) -> io::Result<Vec<u8>> {
+    match fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(read_board_empty())
+        }
+        other => other,
+    }
+}
+
+fn board_etag(bytes: &[u8]) -> String {
+    format!("\"{}\"", sha256_hex(bytes))
+}
+
+fn board_response(bytes: Vec<u8>) -> Response {
+    (axum::http::StatusCode::OK, [
+        (CONTENT_TYPE, "application/json".to_string()),
+        (axum::http::header::ETAG, board_etag(&bytes)),
+        (axum::http::header::CACHE_CONTROL, "no-store".to_string()),
+    ], bytes).into_response()
+}
+
+fn board_io_error(error: io::Error) -> Response {
+    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
+}
+
+async fn put_board(
+    State(state): State<ServerState>,
+    AxumPath(digest): AxumPath<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
     let json_type = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -3154,31 +3066,37 @@ async fn put_board(headers: axum::http::HeaderMap, body: Bytes) -> impl IntoResp
             axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
             [(CONTENT_TYPE, "text/plain; charset=utf-8")],
             b"board notes must be sent as application/json".to_vec(),
-        );
+        ).into_response();
     }
-    match validate_board(&body) {
-        Ok(pretty) => {
-            if let Some(parent) = board_file().parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Err(error) = write_file_atomic(&board_file(), pretty.as_bytes()) {
-                return (
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    [(CONTENT_TYPE, "text/plain; charset=utf-8")],
-                    error.to_string().into_bytes(),
-                );
-            }
-            (
-                axum::http::StatusCode::OK,
-                [(CONTENT_TYPE, "application/json")],
-                pretty.into_bytes(),
-            )
+    let path = match board_file(&state, &findings::store_root(), &digest) {
+        Ok(path) => path,
+        Err(error) => return bundle_selection_response(error),
+    };
+    let Some(expected) = headers.get(axum::http::header::IF_MATCH).and_then(|value| value.to_str().ok()) else {
+        return (axum::http::StatusCode::PRECONDITION_REQUIRED, "board writes require the version from GET").into_response();
+    };
+    let expected = expected.to_owned();
+    let pretty = match validate_board(&body) {
+        Ok(pretty) => pretty.into_bytes(),
+        Err(error) => return (axum::http::StatusCode::UNPROCESSABLE_ENTITY, error).into_response(),
+    };
+    // Lock a separate, stable file since the board is atomically replaced. A
+    // second local server using the same store must observe the same lock.
+    match tokio::task::spawn_blocking(move || -> io::Result<Response> {
+        fs::create_dir_all(path.parent().expect("scoped board has a parent"))?;
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true)
+            .truncate(false).open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let current = read_board(&path)?;
+        if expected != board_etag(&current) {
+            return Ok((axum::http::StatusCode::PRECONDITION_FAILED, "board changed; read again before saving").into_response());
         }
-        Err(error) => (
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
-            error.into_bytes(),
-        ),
+        write_file_atomic(&path, &pretty)?;
+        Ok(board_response(pretty))
+    }).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => board_io_error(error),
+        Err(error) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
 }
 
@@ -3467,7 +3385,8 @@ async fn serve(
         .route("/api/impact", get(impact::get_impact))
         .route("/api/path", get(path_query::get_path))
         .route("/api/findings", get(list_findings).post(save_finding))
-        .route("/api/board", get(get_board).put(put_board))
+        .route("/api/board/{digest}", get(get_board).put(put_board))
+        .route("/api/board/{digest}/legacy", get(get_legacy_board))
         .route("/api/confirm-edge", post(confirm_edge))
         .route("/api/findings/{id}", get(get_finding))
         .route("/api/findings/{id}/bundle", get(get_finding_bundle))

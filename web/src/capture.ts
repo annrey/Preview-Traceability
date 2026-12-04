@@ -1,6 +1,7 @@
 import type {Node} from './graph';
 
-type Box = {nodeId:string;x:number;y:number;width:number;height:number};
+export type Region = {x:number;y:number;width:number;height:number};
+type Box = Region & {nodeId:string};
 type Capture = {imageSrc:string;width:number;height:number;hotspots:Box[]};
 
 const maxSide=4096;
@@ -35,7 +36,7 @@ export function readCapture(value:unknown,nodes:readonly Node[]):Capture|undefin
   return {imageSrc:'data:image/png;base64,'+pngBase64,width,height,hotspots:valid};
 }
 
-export function hotspotPercent(box:Box,frame:Pick<Capture,'width'|'height'>){
+export function hotspotPercent(box:Region,frame:Pick<Capture,'width'|'height'>){
   return {left:100*box.x/frame.width,top:100*box.y/frame.height,
     width:100*box.width/frame.width,height:100*box.height/frame.height};
 }

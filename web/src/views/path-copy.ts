@@ -29,15 +29,18 @@ function gapMarkup(gap: PathResult['gaps'][number], nodes: Node[]): string {
 function anchorMarkup(node: Node, nodes: Node[]): string {
   const name = pathEndpointMarkup(nodes, node.id);
   const source = node.source != null
-    ? `<p>${name} source: ${esc(typeof node.source === 'string' ? node.source : JSON.stringify(node.source))}</p>`
+    ? `<p>${name} recorded source: ${esc(typeof node.source === 'string' ? node.source : JSON.stringify(node.source))}</p>`
     : '';
-  const links = (node.codeLinks ?? []).map(link => `<p>${name} code link: ${esc(link.path)} :: ${esc(link.symbol)}${link.language || link.revision ? ` (${esc([link.language, link.revision ? `rev ${link.revision}` : ''].filter(Boolean).join(', '))})` : ''}</p>`).join('');
+  const links = (node.codeLinks ?? []).map(link => `<p>${name} recorded code link: ${esc(link.path)} :: ${esc(link.symbol)}${link.language || link.revision ? ` (${esc([link.language, link.revision ? `rev ${link.revision}` : ''].filter(Boolean).join(', '))})` : ''}</p>`).join('');
   return source + links;
 }
 
 function foundMarkup(version: Version, result: PathResult): string {
   const nodes = catalog(version, result);
-  return `<strong>Declared calls path</strong><p>${pathEndpointMarkup(nodes, result.fromId)} → calls → ${pathEndpointMarkup(nodes, result.toId)}</p>${result.nodes.map(node => anchorMarkup(node, nodes)).join('')}<p>${result.gaps.map(gap => gapMarkup(gap, nodes)).join(' · ')}</p><p>Declared links do not verify source authenticity or causality.</p>`;
+  const chain = result.nodes.map(node => pathEndpointMarkup(nodes, node.id)).join(' → calls → ');
+  const notes = result.edges.flatMap(edge => typeof edge.note === 'string' && edge.note
+    ? [`<li>${pathEndpointMarkup(nodes, edge.from)} → ${pathEndpointMarkup(nodes, edge.to)}: ${esc(edge.note)}</li>`] : []);
+  return `<strong>Declared calls path · ${result.edges.length} hop(s)</strong><p>${chain}</p>${notes.length ? `<ul>${notes.join('')}</ul>` : ''}${result.nodes.map(node => anchorMarkup(node, nodes)).join('')}<p>${result.gaps.map(gap => gapMarkup(gap, nodes)).join(' · ')}</p><p>Source links are recorded, not checked here. This is not proof of execution or causality.</p>`;
 }
 
 function noPathMarkup(version: Version, selected: string, result: PathResult): string {
@@ -51,7 +54,8 @@ function noPathMarkup(version: Version, selected: string, result: PathResult): s
     ? `<p>Confirmed direct links on the selected object: ${confirmed.join(' · ')}</p>`
     : '<p>The selected object has no confirmed direct links in this snapshot.</p>';
   const candidates = unconfirmed ? `<p>${unconfirmed} unconfirmed candidate link(s) exist — not counted as confirmed.</p>` : '';
-  return `No direct call found (1 hop) from ${pathEndpointMarkup(version.nodes, result.fromId)} to ${pathEndpointMarkup(version.nodes, result.toId)}.${list}${candidates}<p>Unconfirmed candidates are never counted as a path.</p>`;
+  const scope = result.maxHops === 1 ? 'No direct call found (1 hop)' : `No declared calls path found within ${result.maxHops} hops`;
+  return `${scope} from ${pathEndpointMarkup(version.nodes, result.fromId)} to ${pathEndpointMarkup(version.nodes, result.toId)}.${list}${candidates}<p>Longer paths were not checked. Unconfirmed candidates do not count as a declared path.</p>`;
 }
 
 export function pathStatusMarkup(version: Version, selected: string, result: PathResult | null): string {
@@ -60,7 +64,7 @@ export function pathStatusMarkup(version: Version, selected: string, result: Pat
     case 'found':
       return foundMarkup(version, result);
     case 'inferred_only':
-      return 'Only unconfirmed calls edges exist; none is confirmed.';
+      return `Within ${result.maxHops} hop(s), reaching this destination would require at least one unconfirmed link. No declared path was found.`;
     case 'no_path':
       return noPathMarkup(version, selected, result);
     default: {

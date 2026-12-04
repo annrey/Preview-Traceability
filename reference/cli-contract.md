@@ -55,6 +55,10 @@ Query commands keep their existing result document inside `result`; HTTP parity 
 
 `import` keeps the compatibility `objectId` for the winning sidecar match and may add `record.mapping` with `basis`, ordered `candidates`, non-winning `conflicts`, `target`, and `confirmation`. Sidecar-derived mappings are always `confirmation: "unconfirmed"`; `target.status` is `unverified` unless optional paired `--bundle`/`--snapshot` arguments validate membership in that snapshot as `present` or `missing`, with `target.bundleSha256` identifying the exact bytes checked. A malformed target bundle is `invalid_bundle`, a missing target snapshot is `invalid_input`, and an oversized target bundle is `input_too_large`.
 
+## Standalone walkthrough
+
+`export-walkthrough <bundle.json> <snapshot-id> <from-id> <to-id> <new-absolute-output.html>` exports a selected directed path of at most eight declared `calls` or `dependsOn` edges. Inferred, unresolved, and stale edges are excluded unless explicitly confirmed according to the relationship rules. An unavailable route returns `no_path`; an occupied destination returns `conflict`. The command does not modify the source bundle or start a service. Its success receipt supplies the output path, hop count and bundle digest, with `runtimeEvidence: "notAssessed"`. It does not change the calls-only semantics of the separate `path` command.
+
 ## Failure
 
 ```json
@@ -71,10 +75,12 @@ Query commands keep their existing result document inside `result`; HTTP parity 
 
 A failing command exits nonzero and still prints the envelope to stdout. `error.details` is optional structured context. `check-mapping-proof` uses `check_failed` when evaluation completed but the proof failed; the complete proof report is in `error.details.report`.
 
-Stable codes are: `invalid_usage`, `invalid_input`, `input_unreadable`, `input_too_large`, `write_failed`, `invalid_bundle`, `invalid_finding`, `anchor_not_found`, `bundle_digest_mismatch`, `invalid_query`, `missing_snapshot`, `missing_object`, `snapshot_not_found`, `object_not_found`, `conflict`, `unavailable`, `check_failed`, and `operation_failed`. Messages are explanatory but not contractual.
+Stable codes are: `invalid_usage`, `invalid_input`, `input_unreadable`, `input_too_large`, `write_failed`, `invalid_bundle`, `invalid_finding`, `anchor_not_found`, `bundle_digest_mismatch`, `invalid_query`, `missing_snapshot`, `missing_object`, `snapshot_not_found`, `object_not_found`, `conflict`, `no_path`, `unavailable`, `check_failed`, and `operation_failed`. Messages are explanatory but not contractual.
+
+The retired `cache-candidate-model` and `map-candidates` commands return `unavailable` before reading inputs or touching a cache, even with legacy options. Use `scan` for local static facts and invoke Codex explicitly for AI assistance. Existing mapping evidence remains readable.
 
 ## Legacy escape
 
-`preview-provenance --output-format legacy <command> ...` preserves the pre-envelope success shape closely enough for migration: JSON commands print the unwrapped result, `validate` prints `Valid bundle`, scan warnings go to stderr, and `serve` prints `Preview available at ...`. The global flag must appear before the command. `map-candidates --format bundle|summary` remains a separate command-specific option.
+`preview-provenance --output-format legacy <command> ...` preserves the pre-envelope success shape closely enough for migration: JSON commands print the unwrapped result, `validate` prints `Valid bundle`, scan warnings go to stderr, and `serve` prints `Preview available at ...`. The global flag must appear before the command.
 
 The legacy escape is a migration aid, not a second stable machine contract. New automation should consume the default envelope.

@@ -1,3 +1,4 @@
+import { openReviewCards } from './views/review-card';
 import './style.css';
 import { compatibleBundleSchemaVersion } from './bundle-schema';
 import { bundleSha256Hex } from './finding';
@@ -5,14 +6,19 @@ import { esc } from './inspector';
 import { hideRecordedAnchor, showRecordedAnchor } from './anchor-tip';
 import { type Bundle, type InspectorTab, type ViewMode, state } from './state';
 import { chromeForMode, parseViewpoint, viewpointNoteText } from './viewpoint';
-import { renderAssembly } from './views/assembly';
+import { paintAssemblySurface } from './views/assembly-presentation';
 import { renderBottomDock } from './views/dock';
 import { pathQuery } from './views/paths';
 import { canRunAssembly, detail, setInspectorOpen, setInspectorTab, setNodesDrawerOpen, setRuntimePopoverOpen, toggleNodesBtn, viewer } from './shell';
-import { captureNotes, flushBoard, hydrateBoard, replaceNotes } from './board-live';
+import { captureNotes, hydrateBoard, replaceNotes, scheduleSave } from './board-live';
 import { adoptViewpointNote } from './board';
 import { renderView } from './views/view';
+import { renderDetail } from './views/detail';
+import { paintCanvasNotes, paintFindingNotes, renderReading } from './views/reading-panel';
+
 import { renderLayerTree } from './views/layers';
+
+document.querySelector<HTMLButtonElement>('#open-review-cards')!.onclick = () => openReviewCards();
 
 let anchorTipNode: HTMLElement | null = null;
 
@@ -66,7 +72,7 @@ window.addEventListener('keydown', e => {
   if ((state.mode === 'html' || state.mode === 'space') && state.canvasTool === 'mark') {
     state.canvasTool = 'select';
     renderBottomDock();
-    if (canRunAssembly()) renderAssembly();
+    if (canRunAssembly()) paintAssemblySurface();
     return;
   }
   if (state.runtimePopoverOpen) setRuntimePopoverOpen(false);
@@ -81,6 +87,13 @@ document.querySelectorAll<HTMLButtonElement>('[data-dimension]').forEach(button 
     state.mode = dimension;
     void renderView();
   };
+});
+
+window.addEventListener('board-note-replaced', () => {
+  paintCanvasNotes();
+  paintFindingNotes();
+  renderReading();
+  renderDetail();
 });
 
 document.querySelectorAll<HTMLButtonElement>('[data-board]').forEach(button => {
@@ -119,6 +132,7 @@ async function init() {
   try {
     const params = new URLSearchParams(window.location.search);
     const findingId = params.get('finding');
+    let serverBoard = false;
     let text: string;
     let previewMode: string | null;
     let archivedAnchor: { snapshotId: string; objectId: string } | null = null;
@@ -147,8 +161,9 @@ async function init() {
         throw new Error('Stored finding was not bound to exact bundle bytes when exported, so its archived bytes cannot be presented as the verified original.');
       }
       if (exportDigest !== expectedDigest) throw new Error('Stored finding digest does not match its archived bundle digest.');
-      text = await bundleResponse.text();
-      const actualDigest = await bundleSha256Hex(new TextEncoder().encode(text));
+      const bytes = await bundleResponse.arrayBuffer();
+      text = new TextDecoder().decode(bytes);
+      const actualDigest = await bundleSha256Hex(bytes);
       if (actualDigest !== expectedDigest) throw new Error('Archived original bundle bytes do not match their digest.');
       const snapshotId = saved?.finding?.anchor?.snapshotId;
       const objectId = saved?.finding?.anchor?.objectId;
@@ -157,6 +172,7 @@ async function init() {
       }
       archivedAnchor = { snapshotId, objectId };
       state.bundleSha256 = expectedDigest;
+      serverBoard = true;
       previewMode = 'archived-finding';
     } else {
       const response = await fetch('/api/bundle', { headers: { Accept: 'application/json' } });
@@ -166,10 +182,12 @@ async function init() {
       // receiver validates against. Standalone Vite dev serves no
       // header; fall back to hashing in the browser there.
       const headerDigest = response.headers.get('X-Bundle-Sha256');
-      text = await response.text();
+      serverBoard = headerDigest !== null;
+      const bytes = await response.arrayBuffer();
+      text = new TextDecoder().decode(bytes);
       state.bundleSha256 = headerDigest && /^[0-9a-f]{64}$/.test(headerDigest)
         ? headerDigest
-        : await bundleSha256Hex(new TextEncoder().encode(text)).catch(() => undefined);
+        : await bundleSha256Hex(bytes).catch(() => undefined);
       state.bundleWritable = response.headers.get('X-Bundle-Writable') === 'true';
       previewMode = response.headers.get('X-Preview-Mode');
     }
@@ -199,7 +217,9 @@ async function init() {
       state.activeCamPreset = viewpoint.camera.status === 'preset' ? viewpoint.camera.preset : 'hero';
       state.spacePose = viewpoint.camera.status === 'pose' ? viewpoint.camera.pose : null;
       state.sliceRoot = viewpoint.objectId;
-      state.viewpointNote = '';
+      state.viewpointNote = viewpoint.note && !viewpointNoteText(viewpoint, state.bundleSha256)
+        ? 'The carried note was not applied because its bundle identity is missing or does not match.'
+        : '';
       state.holdEmptySelection = false;
     } else if (viewpoint.status === 'missing-object') {
       const version = state.bundle.versions.find(v => v.id === viewpoint.snapshotId);
@@ -221,13 +241,13 @@ async function init() {
     const select = document.querySelector<HTMLSelectElement>('#version')!;
     select.innerHTML = state.bundle.versions.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
     select.value = state.version.id;
-    await hydrateBoard();
-    const carried = viewpointNoteText(viewpoint);
+    await hydrateBoard(serverBoard);
+    const carried = viewpointNoteText(viewpoint, state.bundleSha256);
     if (viewpoint.status === 'applied' && carried) {
       const next = adoptViewpointNote(captureNotes(), viewpoint.snapshotId, viewpoint.objectId, carried);
       if (next.outcome === 'adopted') {
         replaceNotes(next.notes);
-        await flushBoard();
+        await scheduleSave(viewpoint.snapshotId, viewpoint.objectId, true);
       }
     }
     await renderView();

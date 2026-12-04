@@ -2,7 +2,8 @@ import { nodeCaption } from '../graph';
 import { esc } from '../inspector';
 import { loadProjectIndex } from '../project-index';
 import { state } from '../state';
-import { choose, inspectLogic, wire } from './detail';
+import { choose } from './selection-actions';
+import { inspectLogic } from './assembly';
 import { ui, viewer } from '../shell';
 
 export function renderProjectMap() {
@@ -51,7 +52,6 @@ export function renderProjectMap() {
         <div class="project-items">${items.map(item => `<button type="button" data-node="${esc(item.id)}">
           <strong>${esc(nodeCaption(item))}</strong><code>${esc(item.id)}</code>
           ${item.source ? `<small>${esc(item.source)}</small>` : ''}</button>`).join('')}</div></section>`).join('');
-      wire();
       if (state.selected) choose(state.selected, false);
     } catch (error) {
       if (live()) status.textContent = error instanceof Error ? error.message : 'Project index unavailable.';

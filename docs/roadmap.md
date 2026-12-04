@@ -11,7 +11,7 @@ These milestones describe planned work. Synthetic tests establish mechanics but 
 ## Expand after the review loop works
 
 - Support visible outcomes beyond controls: status changes, motion, scene transitions, and gameplay outcomes. Test one web case and one scene or game case before generalizing adapters.
-- Add bounded multi-hop paths with typed edges and explicit evidence gaps. Keep CLI and board result meanings aligned.
+- Bring the workbench path controls and gap explanations in line with bounded CLI traversal. Standalone HTML already shows a declared path; extend guided review without treating that path as execution evidence.
 - Add node previews and focusable spatial layers. Measure whether they help reviewers locate the next useful step faster than a static graph; keep 2D available.
 - Add lightweight QA and follow-up around a finding. Marking a task done must not verify a link or a test.
 
