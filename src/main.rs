@@ -92,7 +92,6 @@ use tower_http::services::ServeDir;
 
 mod adapters;
 mod assets;
-mod candidates;
 mod capture;
 mod confirm;
 mod findings;
@@ -116,8 +115,6 @@ const USAGE: &str = "Usage:
   preview-provenance import devin <session.json|session.jsonl>
       [--map sidecar.json] [--bundle bundle.json --snapshot id]
   preview-provenance scan <source-dir> [snapshot-id] [--into <bundle.json>]
-  preview-provenance cache-candidate-model [--cache-dir <dir>]
-  preview-provenance map-candidates <artifact-bundle> <artifact-snapshot> <scan-bundle> <scan-snapshot> [--cache-dir <dir>] [--top <n>] [--out <path>] [--format bundle|summary]
   preview-provenance check-mapping-proof <bundle.json> <snapshot-id> <object-id> [--finding <finding.json>]
   preview-provenance record-candidate-decision <ledger.json> <bundle.json> <snapshot-id> <object-id> <source-node-id> --decision confirmed|rejected [--note <text>]
   preview-provenance confirm <bundle.json> <snapshot-id> (<from-id> <to-id> [--type <type>] | --all)
@@ -2397,20 +2394,6 @@ fn confirm_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
     }))
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        ma.dev() == mb.dev() && ma.ino() == mb.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (ma, mb);
-        fs::canonicalize(a).ok() == fs::canonicalize(b).ok()
-    }
-}
-
 fn write_new_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     let result = (|| {
@@ -2448,65 +2431,6 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })();
     if result.is_err() { let _ = fs::remove_file(&tmp); }
     result
-}
-
-fn candidate_edge_key(edge: &Value) -> String {
-    format!("{}\u{1f}{}\u{1f}{}", edge["from"].as_str().unwrap_or(""), edge["to"].as_str().unwrap_or(""), edge["type"].as_str().unwrap_or(""))
-}
-
-fn candidate_summary(artifact: &Value, artifact_snapshot: &str, scan_snapshot: &str, output_path: &str, provenance: &Value, preexisting_candidates: &BTreeSet<String>) -> Value {
-    let version = artifact["versions"].as_array().into_iter().flatten()
-        .find(|version| version["id"].as_str() == Some(artifact_snapshot));
-    let mut objects = Vec::new();
-    let mut count = 0usize;
-    if let Some(version) = version {
-        let object_ids: BTreeSet<&str> = version["edges"].as_array().into_iter().flatten()
-            .filter(|edge| edge.get("mappingCandidate").is_some())
-            .filter_map(|edge| edge["from"].as_str()).collect();
-        for object_id in object_ids {
-            let mut rows: Vec<_> = version["edges"].as_array().into_iter().flatten()
-                .filter(|edge| edge["from"].as_str() == Some(object_id) && edge.get("mappingCandidate").is_some())
-                .collect();
-            rows.sort_by(|a,b| b["mappingCandidate"]["score"].as_f64().partial_cmp(&a["mappingCandidate"]["score"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
-            let candidates: Vec<_> = rows.iter().enumerate().map(|(index, edge)| {
-                count += 1;
-                let state = edge["confirmation"]["state"].as_str().unwrap_or("candidate");
-                let mut row = serde_json::json!({
-                    "rank": index+1,
-                    "sourceNodeId": edge["to"],
-                    "path": edge["mappingCandidate"]["path"],
-                    "symbol": edge["mappingCandidate"]["symbol"],
-                    "score": edge["mappingCandidate"]["score"],
-                    "state": state,
-                    "matchedFields": edge["mappingCandidate"]["matchedFields"],
-                    "inputDigest": edge["mappingCandidate"]["inputDigest"],
-                    "modelRevision": edge["mappingCandidate"]["modelRevision"],
-                    "ranker": edge["mappingCandidate"]["ranker"],
-                    "rankerVersion": edge["mappingCandidate"]["rankerVersion"],
-                });
-                if let Some(note) = edge["confirmation"]["note"].as_str() { row["reason"] = note.into(); }
-                row
-            }).collect();
-            objects.push(serde_json::json!({"objectId":object_id,"candidates":candidates}));
-        }
-    }
-    let retained=artifact["versions"].as_array().into_iter().flatten()
-        .filter(|v| v["id"].as_str()==Some(artifact_snapshot))
-        .flat_map(|v| v["edges"].as_array().into_iter().flatten())
-        .filter(|e| e.get("mappingCandidate").is_some() && e["confirmation"]["state"].as_str()==Some("confirmed") && preexisting_candidates.contains(&candidate_edge_key(e)))
-        .count();
-    serde_json::json!({
-        "schemaVersion":1,
-        "status":"drafted",
-        "retainedCandidateCount":retained,
-        "artifactSnapshot":artifact_snapshot,
-        "scanSnapshot":scan_snapshot,
-        "outputPath":output_path,
-        "candidateCount":count,
-        "provenance":provenance,
-        "objects":objects,
-        "limits":"Candidate ranking is inferred ordering only; it never confirms implementation ownership or runtime behavior."
-    })
 }
 
 fn check_mapping_proof_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
@@ -2755,97 +2679,10 @@ fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError
             let report = adapters::run(&args[1..]).map_err(import_cli_error)?;
             Ok(cli_success("import", serde_json::to_value(report)?, None))
         }
-        "cache-candidate-model" if args.len() == 1 || args.len() == 3 => {
-            let cache_dir = if args.len() == 1 {
-                candidates::candidate_model_cache_root(None)
-            } else if args.len() == 3 && args[1] == "--cache-dir" {
-                candidates::candidate_model_cache_root(args[2].to_str())
-            } else {
-                return Err(usage_error());
-            };
-            let model_revision = candidates::download_candidate_model(&cache_dir).map_err(|error| {
-                cli_error("unavailable", format!("could not cache candidate embedding model: {error}"))
-            })?;
-            Ok(cli_success("cache-candidate-model", serde_json::json!({
-                "status":"cached",
-                "model": candidates::CANDIDATE_MODEL,
-                "modelRevision": model_revision,
-                "cacheDir": cache_dir,
-            }), None))
-        }
-        "map-candidates" => {
-            if args.len() < 5 || !(args.len() - 5).is_multiple_of(2) { return Err(usage_error()) }
-            let mut cache_dir = None;
-            let mut top = 3usize;
-            let mut out = None;
-            let mut format = "bundle";
-            let mut index = 5;
-            while index < args.len() {
-                let flag = args[index].to_str().ok_or("option must be valid UTF-8")?;
-                let value = args.get(index + 1).and_then(|value| value.to_str()).ok_or("option value must be valid UTF-8")?;
-                match flag {
-                    "--cache-dir" => cache_dir = Some(value),
-                    "--top" => top = value.parse::<usize>().map_err(|_| invalid_input("--top must be a decimal integer"))?,
-                    "--out" => out = Some(value),
-                    "--format" => format = value,
-                    _ => return Err(usage_error()),
-                }
-                index += 2;
-            }
-            if top == 0 || top > 10 { return Err(invalid_input("--top must be between 1 and 10")) }
-            if !matches!(format,"bundle"|"summary") { return Err(invalid_input("--format must be bundle or summary")) }
-            if format=="summary" && out.is_none() { return Err(invalid_input("--format summary requires --out")) }
-            let artifact_path = Path::new(&args[1]);
-            let scan_path = Path::new(&args[3]);
-            let artifact_snapshot = args[2].to_str().ok_or("artifact snapshot must be valid UTF-8")?;
-            let scan_snapshot = args[4].to_str().ok_or("scan snapshot must be valid UTF-8")?;
-            let artifact_bytes = read_bundle_cli(artifact_path)?;
-            validate(&artifact_bytes).map_err(|error| invalid_bundle(format!("invalid artifact bundle: {error}")))?;
-            let scan_bytes = read_bundle_cli(scan_path)?;
-            validate(&scan_bytes).map_err(|error| invalid_bundle(format!("invalid scan bundle: {error}")))?;
-            let mut artifact: Value = serde_json::from_slice(&artifact_bytes)?;
-            let scan_bundle: Value = serde_json::from_slice(&scan_bytes)?;
-            let artifacts = candidates::artifact_objects(&artifact, artifact_snapshot).map_err(classified_operation_error)?;
-            let sources = candidates::source_symbols(&scan_bundle, scan_snapshot).map_err(classified_operation_error)?;
-            let cache = candidates::candidate_model_cache_root(cache_dir);
-            let mut embedder = candidates::fastembedder(&cache).map_err(|error| {
-                cli_error("unavailable", format!("cached candidate model is unavailable; run `preview-provenance cache-candidate-model` first: {error}"))
-            })?;
-            let digest = candidates::canonical_input_digest(&artifacts, &sources);
-            let ranked = candidates::rank_candidates(&mut embedder, &artifacts, &sources, top).map_err(classified_operation_error)?;
-            let provenance = serde_json::json!({
-                "extractor":"fastembed-rs",
-                "extractorVersion":candidates::CANDIDATE_EXTRACTOR_VERSION,
-                "model":candidates::CANDIDATE_MODEL,
-                "modelRevision":embedder.model_revision,
-                "inputDigest":digest,
-                "ranker":candidates::CANDIDATE_RANKER,
-                "rankerVersion":candidates::CANDIDATE_RANKER_VERSION,
-            });
-            let preexisting_candidates: BTreeSet<String>=artifact["versions"].as_array().into_iter().flatten()
-                .filter(|v| v["id"].as_str()==Some(artifact_snapshot))
-                .flat_map(|v| v["edges"].as_array().into_iter().flatten())
-                .filter(|e| e.get("mappingCandidate").is_some())
-                .map(candidate_edge_key)
-                .collect();
-            candidates::apply_candidate_edges(&mut artifact, artifact_snapshot, &scan_bundle, scan_snapshot, &ranked, &provenance).map_err(classified_operation_error)?;
-            let output = serde_json::to_vec_pretty(&artifact)?;
-            validate(&output).map_err(|error| operation_failed(format!("candidate mapping produced an invalid draft: {error}")))?;
-            let result = if let Some(out_path)=out {
-                for input in [artifact_path,scan_path] {
-                    if same_file(input,Path::new(out_path)) { return Err(cli_error("conflict","--out must not overwrite an input bundle")) }
-                }
-                write_file_atomic(Path::new(out_path),&output).map_err(write_failed)?;
-                if format=="summary" {
-                    candidate_summary(&artifact,artifact_snapshot,scan_snapshot,out_path,&provenance,&preexisting_candidates)
-                } else {
-                    serde_json::json!({"status":"drafted","outputPath":out_path})
-                }
-            } else {
-                artifact
-            };
-            Ok(cli_success("map-candidates", result, None))
-        }
+        "cache-candidate-model" | "map-candidates" => Err(cli_error(
+            "unavailable",
+            "Built-in model downloads and inference have been removed. Use Codex explicitly for AI assistance; local scan and review do not require a model.",
+        )),
         "scan" if args.len() == 2 || args.len() == 3 || args.len() == 5 => {
             let root = PathBuf::from(&args[1]);
             let into = if args.len() == 5 {
