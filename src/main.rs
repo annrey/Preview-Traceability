@@ -98,6 +98,7 @@ mod confirm;
 mod findings;
 mod impact;
 mod path_query;
+mod export_walkthrough;
 mod project_index;
 mod scan;
 
@@ -105,6 +106,7 @@ const USAGE: &str = "Usage:
   preview-provenance validate <bundle.json> [--source-root <dir>] [--source-revision <rev>]
   preview-provenance migrate <input-bundle.json> <output-bundle.json>
   preview-provenance inspect <bundle.json> <version-id> <object-id>
+  preview-provenance export-walkthrough <bundle.json> <snapshot-id> <from-id> <to-id> <absolute-output.html>
   preview-provenance index <bundle.json> <snapshot-id> [query]
   preview-provenance impact <bundle.json> <snapshot-id> <object-id>
   preview-provenance path <bundle.json> <snapshot-id> <from-id> <to-id> [--max-hops 1..8]
@@ -2667,6 +2669,7 @@ fn review_command(args: &[std::ffi::OsString]) -> Result<Value, CliError> {
 fn run_batch_command(args: &[std::ffi::OsString]) -> Result<CliSuccess, CliError> {
     let command = args.first().and_then(|arg| arg.to_str()).ok_or_else(usage_error)?;
     match command {
+        "export-walkthrough" if args.len() == 6 => export_walkthrough::run(args),
         "migrate" if args.len() == 3 => {
             let input_path = Path::new(&args[1]);
             let output_path = Path::new(&args[2]);
@@ -2924,7 +2927,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some((path.clone(), "read-only", Some(path)))
         }
         (Some(command), _) if command.starts_with('-') => None,
-        (Some("validate" | "migrate" | "inspect" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
+        (Some("validate" | "migrate" | "inspect" | "export-walkthrough" | "index" | "impact" | "path" | "review" | "import" | "scan" | "cache-candidate-model" | "map-candidates" | "check-mapping-proof" | "record-candidate-decision" | "confirm"), _) => None,
         (Some(_), [_]) => args.first().map(|path| {
             let path = PathBuf::from(path);
             (path.clone(), "read-only", Some(path))

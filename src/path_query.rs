@@ -20,15 +20,13 @@ fn shortest<'a>(
     from: &'a str,
     to: &str,
     max_hops: usize,
-    allow_candidates: bool,
+    include: impl Fn(&super::Edge) -> bool,
 ) -> Option<Vec<&'a super::Edge>> {
     if from == to {
         return None;
     }
     let mut outgoing = HashMap::<&str, Vec<&super::Edge>>::new();
-    for edge in edges.iter().filter(|edge| {
-        edge.relation == Relation::Calls && (allow_candidates || !edge.is_unconfirmed())
-    }) {
+    for edge in edges.iter().filter(|edge| include(edge)) {
         outgoing.entry(&edge.from).or_default().push(edge);
     }
     let mut parents = HashMap::<&str, Option<&super::Edge>>::from([(from, None)]);
@@ -56,6 +54,16 @@ fn shortest<'a>(
         }
     }
     None
+}
+
+pub(super) fn declared_dependency_path<'a>(
+    edges: &'a [super::Edge],
+    from: &'a str,
+    to: &str,
+) -> Option<Vec<&'a super::Edge>> {
+    shortest(edges, from, to, MAX_HOPS, |edge| {
+        matches!(edge.relation, Relation::Calls | Relation::DependsOn) && !edge.is_unconfirmed()
+    })
 }
 
 pub(super) fn query(
@@ -90,10 +98,12 @@ pub(super) fn query(
     if !by_id.contains_key(to) {
         return Err("object_not_found");
     }
-    let explicit = shortest(&version.edges, from, to, max_hops, false);
+    let explicit = shortest(&version.edges, from, to, max_hops, |edge| {
+        edge.relation == Relation::Calls && !edge.is_unconfirmed()
+    });
     let status = if explicit.is_some() {
         "found"
-    } else if shortest(&version.edges, from, to, max_hops, true).is_some() {
+    } else if shortest(&version.edges, from, to, max_hops, |edge| edge.relation == Relation::Calls).is_some() {
         "inferred_only"
     } else {
         "no_path"
